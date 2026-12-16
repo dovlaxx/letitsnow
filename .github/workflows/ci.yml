@@ -10,7 +10,8 @@ jobs:
   build-and-test:
     runs-on: ubuntu-latest
     container:
-      image: archlinux:latest
+      # Official Arch Linux OCI image mirrored on quay.io; avoids Docker Hub anon pull rate limits
+      image: quay.io/archlinux/archlinux:latest
     steps:
       - name: Install dependencies
         run: |
