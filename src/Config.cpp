@@ -1,0 +1,657 @@
+#include "Config.h"
+
+#include <QColor>
+#include <QDir>
+#include <QFile>
+#include <QFileInfo>
+#include <QJsonArray>
+#include <QJsonDocument>
+#include <QJsonObject>
+#include <QSaveFile>
+#include <algorithm>
+#include <cmath>
+
+QString SnowConfig::configFilePath()
+{
+    const QString xdgConfig = qEnvironmentVariable("XDG_CONFIG_HOME",
+                                                   QDir::homePath() + QStringLiteral("/.config"));
+    return xdgConfig + QStringLiteral("/linux-snow/config.json");
+}
+
+QString SnowConfig::customPresetsDir()
+{
+    return QFileInfo(configFilePath()).absolutePath() + QStringLiteral("/presets");
+}
+
+void SnowConfig::clamp()
+{
+    flakeDensity = std::clamp(flakeDensity, 100, 4000);
+    flakeScale = std::clamp(flakeScale, 0.4f, 2.5f);
+    snowflakeStyle = std::clamp(snowflakeStyle, 0, 2);
+    fallSpeed = std::clamp(fallSpeed, 0.2f, 3.0f);
+    windStrength = std::clamp(windStrength, 0.0f, 3.0f);
+    windMode = std::clamp(windMode, 0, 3);
+    parallaxDepth = std::clamp(parallaxDepth, 0.0f, 2.0f);
+
+    mouseRepulsionRadius = std::clamp(mouseRepulsionRadius, 20.0f, 300.0f);
+    mouseRepulsionForce = std::clamp(mouseRepulsionForce, 0.0f, 1200.0f);
+
+    accumulationHeightLimit = std::clamp(accumulationHeightLimit, 0.0f, 120.0f);
+    taskbarOffset = std::clamp(taskbarOffset, 0, 200);
+    meltRate = std::clamp(meltRate, 0.0f, 10.0f);
+    icicleScale = std::clamp(icicleScale, 0.5f, 2.2f);
+
+    lightsTheme = std::clamp(lightsTheme, 0, 4);
+    lightsPattern = std::clamp(lightsPattern, 0, 3);
+    audioReactiveSensitivity = std::clamp(audioReactiveSensitivity, 0.25f, 2.5f);
+    lightsScale = std::clamp(lightsScale, 0.5f, 2.0f);
+    twinkleSpeed = std::clamp(twinkleSpeed, 0.2f, 8.0f);
+    cornerFrostOpacity = std::clamp(cornerFrostOpacity, 0.0f, 0.8f);
+    reindeerIntervalSec = std::clamp(reindeerIntervalSec, 10.0f, 300.0f);
+    sleighScale = std::clamp(sleighScale, 0.5f, 4.0f);
+    giftMaxCount = std::clamp(giftMaxCount, 1, 8);
+    giftScale = std::clamp(giftScale, 0.5f, 2.5f);
+    giftFallSpeed = std::clamp(giftFallSpeed, 0.4f, 2.2f);
+    treeScale = std::clamp(treeScale, 0.5f, 4.0f);
+    snowmanCorner = std::clamp(snowmanCorner, 0, 2);
+    overlayBrightness = std::clamp(overlayBrightness, 0.3f, 1.0f);
+    maxFps = (maxFps <= 0) ? 0 : std::clamp(maxFps, 30, 240);
+    idleTimeoutSec = std::clamp(idleTimeoutSec, 30, 900);
+    idleFpsCap = std::clamp(idleFpsCap, 10, 60);
+    const QColor accentCol(customAccentColor.trimmed());
+    customAccentColor = accentCol.isValid()
+                            ? accentCol.name(QColor::HexRgb)
+                            : QStringLiteral("#3daee9");
+    batteryPreset = batteryPreset.trimmed();
+    excludedAppClasses = excludedAppClasses.trimmed();
+    dimmedOverlayBrightness = std::clamp(dimmedOverlayBrightness, 0.15f, 1.0f);
+    QStringList cleanedDimmed;
+    for (const QString &cls : dimmedAppClasses) {
+        const QString trimmed = cls.trimmed().toLower();
+        if (!trimmed.isEmpty() && !cleanedDimmed.contains(trimmed)) {
+            cleanedDimmed.push_back(trimmed);
+        }
+    }
+    dimmedAppClasses = std::move(cleanedDimmed);
+    QMap<QString, MonitorOverride> cleanedOverrides;
+    for (auto it = monitorOverrides.cbegin(); it != monitorOverrides.cend(); ++it) {
+        const QString key = it.key().trimmed();
+        if (key.isEmpty()) {
+            continue;
+        }
+        MonitorOverride ov = it.value();
+        ov.behindWindowsMode = std::clamp(ov.behindWindowsMode, 0, 2);
+        ov.decorationsMode = std::clamp(ov.decorationsMode, 0, 2);
+        cleanedOverrides.insert(key, ov);
+    }
+
+    QStringList cleanedMonitors;
+    for (const QString &m : disabledMonitors) {
+        const QString trimmed = m.trimmed();
+        if (!trimmed.isEmpty() && !cleanedMonitors.contains(trimmed)) {
+            cleanedMonitors.push_back(trimmed);
+            if (!cleanedOverrides.contains(trimmed)) {
+                MonitorOverride legacyOv;
+                legacyOv.enabled = false;
+                cleanedOverrides.insert(trimmed, legacyOv);
+            }
+        }
+    }
+
+    QStringList syncedDisabled;
+    QMap<QString, MonitorOverride> prunedOverrides;
+    for (auto it = cleanedOverrides.cbegin(); it != cleanedOverrides.cend(); ++it) {
+        const MonitorOverride &ov = it.value();
+        if (!ov.enabled) {
+            syncedDisabled.push_back(it.key());
+        }
+        if (ov != MonitorOverride{}) {
+            prunedOverrides.insert(it.key(), ov);
+        }
+    }
+    monitorOverrides = std::move(prunedOverrides);
+    disabledMonitors = std::move(syncedDisabled);
+}
+
+SnowConfig SnowConfig::fromJsonObject(const QJsonObject &obj)
+{
+    SnowConfig cfg;
+    const int version = obj.value("configVersion").toInt(1);
+
+    if (obj.contains("flakeDensity")) {
+        int fd = obj["flakeDensity"].toInt(cfg.flakeDensity);
+        if (version < 6 && fd == 1200) {
+            fd = cfg.flakeDensity;
+        }
+        cfg.flakeDensity = fd;
+    }
+    if (obj.contains("flakeScale")) cfg.flakeScale = static_cast<float>(obj["flakeScale"].toDouble(cfg.flakeScale));
+    if (obj.contains("snowflakeStyle")) cfg.snowflakeStyle = obj["snowflakeStyle"].toInt(cfg.snowflakeStyle);
+    if (obj.contains("fallSpeed")) cfg.fallSpeed = static_cast<float>(obj["fallSpeed"].toDouble(cfg.fallSpeed));
+    if (obj.contains("windStrength")) cfg.windStrength = static_cast<float>(obj["windStrength"].toDouble(cfg.windStrength));
+    if (obj.contains("windMode")) cfg.windMode = obj["windMode"].toInt(cfg.windMode);
+    if (obj.contains("autoGustsEnabled")) cfg.autoGustsEnabled = obj["autoGustsEnabled"].toBool(cfg.autoGustsEnabled);
+    if (obj.contains("parallaxDepth")) cfg.parallaxDepth = static_cast<float>(obj["parallaxDepth"].toDouble(cfg.parallaxDepth));
+
+    if (version >= 2) {
+        if (obj.contains("mouseRepulsionRadius")) {
+            float mrr = static_cast<float>(obj["mouseRepulsionRadius"].toDouble(cfg.mouseRepulsionRadius));
+            if (version < 10 && std::abs(mrr - 52.0f) < 0.5f) {
+                mrr = cfg.mouseRepulsionRadius;
+            }
+            cfg.mouseRepulsionRadius = mrr;
+        }
+        if (obj.contains("mouseRepulsionForce")) {
+            float mrf = static_cast<float>(obj["mouseRepulsionForce"].toDouble(cfg.mouseRepulsionForce));
+            if (version < 10 && std::abs(mrf - 580.0f) < 1.0f) {
+                mrf = cfg.mouseRepulsionForce;
+            }
+            cfg.mouseRepulsionForce = mrf;
+        }
+        if (obj.contains("cursorAccumulationEnabled")) cfg.cursorAccumulationEnabled = obj["cursorAccumulationEnabled"].toBool(cfg.cursorAccumulationEnabled);
+
+        if (obj.contains("accumulationHeightLimit")) {
+            float ahl = static_cast<float>(obj["accumulationHeightLimit"].toDouble(cfg.accumulationHeightLimit));
+            if (version < 8 && (std::abs(ahl - 18.0f) < 0.5f || std::abs(ahl - 36.0f) < 0.5f)) {
+                ahl = cfg.accumulationHeightLimit;
+            }
+            cfg.accumulationHeightLimit = ahl;
+        }
+        if (obj.contains("autoDetectTaskbar")) cfg.autoDetectTaskbar = obj["autoDetectTaskbar"].toBool(cfg.autoDetectTaskbar);
+        if (obj.contains("meltRate")) {
+            float mr = static_cast<float>(obj["meltRate"].toDouble(cfg.meltRate));
+            if (version < 3 && std::abs(mr - 0.09f) < 0.005f) {
+                mr = cfg.meltRate;
+            } else if (version < 8 && (std::abs(mr - 0.045f) < 0.002f || std::abs(mr - 0.022f) < 0.001f)) {
+                mr = cfg.meltRate;
+            }
+            cfg.meltRate = mr;
+        }
+        if (obj.contains("linkMeltToFallRate")) cfg.linkMeltToFallRate = obj["linkMeltToFallRate"].toBool(cfg.linkMeltToFallRate);
+        if (obj.contains("maxFps")) cfg.maxFps = obj["maxFps"].toInt(cfg.maxFps);
+    }
+    if (obj.contains("vsyncEnabled")) cfg.vsyncEnabled = obj["vsyncEnabled"].toBool(cfg.vsyncEnabled);
+    if (obj.contains("computeShaderEnabled")) cfg.computeShaderEnabled = obj["computeShaderEnabled"].toBool(cfg.computeShaderEnabled);
+    if (obj.contains("perfDebugEnabled")) cfg.perfDebugEnabled = obj["perfDebugEnabled"].toBool(cfg.perfDebugEnabled);
+    if (obj.contains("behindWindows")) cfg.behindWindows = obj["behindWindows"].toBool(cfg.behindWindows);
+    if (obj.contains("decorPrimaryOnly")) cfg.decorPrimaryOnly = obj["decorPrimaryOnly"].toBool(cfg.decorPrimaryOnly);
+    if (obj.contains("taskbarOffset")) cfg.taskbarOffset = obj["taskbarOffset"].toInt(cfg.taskbarOffset);
+    if (obj.contains("windowSnowEnabled")) cfg.windowSnowEnabled = obj["windowSnowEnabled"].toBool(cfg.windowSnowEnabled);
+    if (obj.contains("windowShakeAvalanche")) cfg.windowShakeAvalanche = obj["windowShakeAvalanche"].toBool(cfg.windowShakeAvalanche);
+    if (obj.contains("iciclesEnabled")) cfg.iciclesEnabled = obj["iciclesEnabled"].toBool(cfg.iciclesEnabled);
+    if (obj.contains("topIciclesEnabled")) cfg.topIciclesEnabled = obj["topIciclesEnabled"].toBool(cfg.topIciclesEnabled);
+    if (obj.contains("windowIciclesEnabled")) cfg.windowIciclesEnabled = obj["windowIciclesEnabled"].toBool(cfg.windowIciclesEnabled);
+    if (obj.contains("icicleScale")) cfg.icicleScale = static_cast<float>(obj["icicleScale"].toDouble(cfg.icicleScale));
+
+    if (obj.contains("lightsTop")) {
+        cfg.lightsTop = obj["lightsTop"].toBool(cfg.lightsTop);
+    } else if (obj.contains("lightsEnabled")) {
+        cfg.lightsTop = obj["lightsEnabled"].toBool(cfg.lightsTop);
+    }
+    if (obj.contains("lightsBottom")) cfg.lightsBottom = obj["lightsBottom"].toBool(cfg.lightsBottom);
+    if (obj.contains("lightsLeft")) cfg.lightsLeft = obj["lightsLeft"].toBool(cfg.lightsLeft);
+    if (obj.contains("lightsRight")) cfg.lightsRight = obj["lightsRight"].toBool(cfg.lightsRight);
+    if (obj.contains("activeWindowLightsEnabled")) cfg.activeWindowLightsEnabled = obj["activeWindowLightsEnabled"].toBool(cfg.activeWindowLightsEnabled);
+    if (obj.contains("lightsTheme")) cfg.lightsTheme = obj["lightsTheme"].toInt(cfg.lightsTheme);
+    if (obj.contains("lightsPattern")) cfg.lightsPattern = obj["lightsPattern"].toInt(cfg.lightsPattern);
+    if (obj.contains("audioReactiveLightsEnabled")) {
+        cfg.audioReactiveLightsEnabled = obj["audioReactiveLightsEnabled"].toBool(cfg.audioReactiveLightsEnabled);
+    }
+    if (obj.contains("audioReactiveSensitivity")) {
+        cfg.audioReactiveSensitivity =
+            static_cast<float>(obj["audioReactiveSensitivity"].toDouble(cfg.audioReactiveSensitivity));
+    }
+    if (obj.contains("lightsScale")) cfg.lightsScale = static_cast<float>(obj["lightsScale"].toDouble(cfg.lightsScale));
+    if (obj.contains("twinkleSpeed")) cfg.twinkleSpeed = static_cast<float>(obj["twinkleSpeed"].toDouble(cfg.twinkleSpeed));
+    if (obj.contains("lightsWindEnabled")) cfg.lightsWindEnabled = obj["lightsWindEnabled"].toBool(cfg.lightsWindEnabled);
+    if (obj.contains("cornerFrostOpacity")) {
+        float cf = static_cast<float>(obj["cornerFrostOpacity"].toDouble(cfg.cornerFrostOpacity));
+        if (version < 4 && std::abs(cf - 0.22f) < 0.005f) {
+            cf = 0.0f;
+        }
+        cfg.cornerFrostOpacity = cf;
+    }
+    if (obj.contains("reindeerEnabled")) cfg.reindeerEnabled = obj["reindeerEnabled"].toBool(cfg.reindeerEnabled);
+    if (obj.contains("reindeerIntervalSec")) cfg.reindeerIntervalSec = static_cast<float>(obj["reindeerIntervalSec"].toDouble(cfg.reindeerIntervalSec));
+    if (obj.contains("sleighGiftDropEnabled")) cfg.sleighGiftDropEnabled = obj["sleighGiftDropEnabled"].toBool(cfg.sleighGiftDropEnabled);
+    if (obj.contains("giftMaxCount")) cfg.giftMaxCount = obj["giftMaxCount"].toInt(cfg.giftMaxCount);
+    if (obj.contains("giftScale")) cfg.giftScale = static_cast<float>(obj["giftScale"].toDouble(cfg.giftScale));
+    if (obj.contains("giftFallSpeed")) cfg.giftFallSpeed = static_cast<float>(obj["giftFallSpeed"].toDouble(cfg.giftFallSpeed));
+    if (obj.contains("giftClickEnabled")) cfg.giftClickEnabled = obj["giftClickEnabled"].toBool(cfg.giftClickEnabled);
+    if (obj.contains("treeEnabled")) cfg.treeEnabled = obj["treeEnabled"].toBool(cfg.treeEnabled);
+    if (obj.contains("treeWindEnabled")) cfg.treeWindEnabled = obj["treeWindEnabled"].toBool(cfg.treeWindEnabled);
+    if (obj.contains("treeScale")) {
+        float ts = static_cast<float>(obj["treeScale"].toDouble(cfg.treeScale));
+        if (version < 5 && std::abs(ts - 1.0f) < 0.005f) {
+            ts = cfg.treeScale;
+        }
+        cfg.treeScale = ts;
+    }
+    if (obj.contains("sleighScale")) {
+        cfg.sleighScale = static_cast<float>(obj["sleighScale"].toDouble(cfg.sleighScale));
+    } else if (obj.contains("treeScale")) {
+        cfg.sleighScale = cfg.treeScale;
+    }
+    if (obj.contains("treeOnLeft")) cfg.treeOnLeft = obj["treeOnLeft"].toBool(cfg.treeOnLeft);
+    if (obj.contains("snowmanEnabled")) cfg.snowmanEnabled = obj["snowmanEnabled"].toBool(cfg.snowmanEnabled);
+    if (obj.contains("snowmanWindEnabled")) cfg.snowmanWindEnabled = obj["snowmanWindEnabled"].toBool(cfg.snowmanWindEnabled);
+    if (obj.contains("snowmanCorner")) cfg.snowmanCorner = obj["snowmanCorner"].toInt(cfg.snowmanCorner);
+    if (obj.contains("overlayBrightness")) cfg.overlayBrightness = static_cast<float>(obj["overlayBrightness"].toDouble(cfg.overlayBrightness));
+
+    if (obj.contains("powerAwareThrottling")) cfg.powerAwareThrottling = obj["powerAwareThrottling"].toBool(cfg.powerAwareThrottling);
+    if (obj.contains("pauseOnScreenLock")) cfg.pauseOnScreenLock = obj["pauseOnScreenLock"].toBool(cfg.pauseOnScreenLock);
+    if (obj.contains("idleThrottleEnabled")) cfg.idleThrottleEnabled = obj["idleThrottleEnabled"].toBool(cfg.idleThrottleEnabled);
+    if (obj.contains("idleTimeoutSec")) cfg.idleTimeoutSec = obj["idleTimeoutSec"].toInt(cfg.idleTimeoutSec);
+    if (obj.contains("idleFpsCap")) cfg.idleFpsCap = obj["idleFpsCap"].toInt(cfg.idleFpsCap);
+    if (obj.contains("autoPauseOnMedia")) cfg.autoPauseOnMedia = obj["autoPauseOnMedia"].toBool(cfg.autoPauseOnMedia);
+    if (obj.contains("nightLightSync")) cfg.nightLightSync = obj["nightLightSync"].toBool(cfg.nightLightSync);
+    if (obj.contains("customAccentColor")) cfg.customAccentColor = obj["customAccentColor"].toString(cfg.customAccentColor);
+    if (obj.contains("accentColorSync")) {
+        bool ac = obj["accentColorSync"].toBool(cfg.accentColorSync);
+        if (version < 9 && !ac &&
+            cfg.customAccentColor.trimmed().compare(QStringLiteral("#3daee9"), Qt::CaseInsensitive) == 0) {
+            ac = cfg.accentColorSync;
+        }
+        cfg.accentColorSync = ac;
+    }
+    if (obj.contains("batteryPreset")) cfg.batteryPreset = obj["batteryPreset"].toString(cfg.batteryPreset);
+    if (obj.contains("excludedAppClasses")) cfg.excludedAppClasses = obj["excludedAppClasses"].toString(cfg.excludedAppClasses);
+    if (obj.contains("activeWindowDimmingEnabled")) {
+        cfg.activeWindowDimmingEnabled = obj["activeWindowDimmingEnabled"].toBool(cfg.activeWindowDimmingEnabled);
+    }
+    if (obj.contains("dimmedOverlayBrightness")) {
+        cfg.dimmedOverlayBrightness = static_cast<float>(obj["dimmedOverlayBrightness"].toDouble(cfg.dimmedOverlayBrightness));
+    }
+    if (obj.contains("dimmedAppClasses")) {
+        if (obj["dimmedAppClasses"].isArray()) {
+            cfg.dimmedAppClasses.clear();
+            for (const QJsonValue &val : obj["dimmedAppClasses"].toArray()) {
+                if (val.isString()) {
+                    cfg.dimmedAppClasses.push_back(val.toString());
+                }
+            }
+        } else if (obj["dimmedAppClasses"].isString()) {
+            cfg.dimmedAppClasses = obj["dimmedAppClasses"].toString().split(QLatin1Char(','), Qt::SkipEmptyParts);
+        }
+    }
+    if (obj.contains("disabledMonitors") && obj["disabledMonitors"].isArray()) {
+        cfg.disabledMonitors.clear();
+        for (const QJsonValue &val : obj["disabledMonitors"].toArray()) {
+            if (val.isString()) {
+                cfg.disabledMonitors.push_back(val.toString());
+            }
+        }
+    }
+    if (obj.contains("monitorOverrides") && obj["monitorOverrides"].isObject()) {
+        cfg.monitorOverrides.clear();
+        const QJsonObject monObj = obj["monitorOverrides"].toObject();
+        for (auto it = monObj.cbegin(); it != monObj.cend(); ++it) {
+            if (!it.value().isObject()) {
+                continue;
+            }
+            const QJsonObject entry = it.value().toObject();
+            MonitorOverride ov;
+            if (entry.contains("enabled")) ov.enabled = entry["enabled"].toBool(ov.enabled);
+            if (entry.contains("behindWindowsMode")) ov.behindWindowsMode = entry["behindWindowsMode"].toInt(ov.behindWindowsMode);
+            if (entry.contains("decorationsMode")) ov.decorationsMode = entry["decorationsMode"].toInt(ov.decorationsMode);
+            cfg.monitorOverrides.insert(it.key(), ov);
+        }
+    }
+    for (const QString &disabledName : cfg.disabledMonitors) {
+        const QString trimmed = disabledName.trimmed();
+        if (!trimmed.isEmpty() && !cfg.monitorOverrides.contains(trimmed)) {
+            MonitorOverride ov;
+            ov.enabled = false;
+            cfg.monitorOverrides.insert(trimmed, ov);
+        }
+    }
+
+    cfg.clamp();
+    return cfg;
+}
+
+QJsonObject SnowConfig::toJsonObject() const
+{
+    QJsonObject obj;
+    obj["configVersion"] = 10;
+    obj["flakeDensity"] = flakeDensity;
+    obj["flakeScale"] = static_cast<double>(flakeScale);
+    obj["snowflakeStyle"] = snowflakeStyle;
+    obj["fallSpeed"] = static_cast<double>(fallSpeed);
+    obj["windStrength"] = static_cast<double>(windStrength);
+    obj["windMode"] = windMode;
+    obj["autoGustsEnabled"] = autoGustsEnabled;
+    obj["parallaxDepth"] = static_cast<double>(parallaxDepth);
+
+    obj["mouseRepulsionRadius"] = static_cast<double>(mouseRepulsionRadius);
+    obj["mouseRepulsionForce"] = static_cast<double>(mouseRepulsionForce);
+    obj["cursorAccumulationEnabled"] = cursorAccumulationEnabled;
+
+    obj["accumulationHeightLimit"] = static_cast<double>(accumulationHeightLimit);
+    obj["taskbarOffset"] = taskbarOffset;
+    obj["autoDetectTaskbar"] = autoDetectTaskbar;
+    obj["meltRate"] = static_cast<double>(meltRate);
+    obj["linkMeltToFallRate"] = linkMeltToFallRate;
+    obj["windowSnowEnabled"] = windowSnowEnabled;
+    obj["windowShakeAvalanche"] = windowShakeAvalanche;
+    obj["iciclesEnabled"] = iciclesEnabled;
+    obj["topIciclesEnabled"] = topIciclesEnabled;
+    obj["windowIciclesEnabled"] = windowIciclesEnabled;
+    obj["icicleScale"] = static_cast<double>(icicleScale);
+
+    obj["lightsTop"] = lightsTop;
+    obj["lightsBottom"] = lightsBottom;
+    obj["lightsLeft"] = lightsLeft;
+    obj["lightsRight"] = lightsRight;
+    obj["activeWindowLightsEnabled"] = activeWindowLightsEnabled;
+    obj["lightsTheme"] = lightsTheme;
+    obj["lightsPattern"] = lightsPattern;
+    obj["audioReactiveLightsEnabled"] = audioReactiveLightsEnabled;
+    obj["audioReactiveSensitivity"] = static_cast<double>(audioReactiveSensitivity);
+    obj["lightsScale"] = static_cast<double>(lightsScale);
+    obj["twinkleSpeed"] = static_cast<double>(twinkleSpeed);
+    obj["lightsWindEnabled"] = lightsWindEnabled;
+    obj["cornerFrostOpacity"] = static_cast<double>(cornerFrostOpacity);
+    obj["reindeerEnabled"] = reindeerEnabled;
+    obj["reindeerIntervalSec"] = static_cast<double>(reindeerIntervalSec);
+    obj["sleighScale"] = static_cast<double>(sleighScale);
+    obj["sleighGiftDropEnabled"] = sleighGiftDropEnabled;
+    obj["giftMaxCount"] = giftMaxCount;
+    obj["giftScale"] = static_cast<double>(giftScale);
+    obj["giftFallSpeed"] = static_cast<double>(giftFallSpeed);
+    obj["giftClickEnabled"] = giftClickEnabled;
+    obj["treeEnabled"] = treeEnabled;
+    obj["treeWindEnabled"] = treeWindEnabled;
+    obj["treeScale"] = static_cast<double>(treeScale);
+    obj["treeOnLeft"] = treeOnLeft;
+    obj["snowmanEnabled"] = snowmanEnabled;
+    obj["snowmanWindEnabled"] = snowmanWindEnabled;
+    obj["snowmanCorner"] = snowmanCorner;
+    obj["overlayBrightness"] = static_cast<double>(overlayBrightness);
+
+    obj["maxFps"] = maxFps;
+    obj["vsyncEnabled"] = vsyncEnabled;
+    obj["computeShaderEnabled"] = computeShaderEnabled;
+    obj["perfDebugEnabled"] = perfDebugEnabled;
+    obj["behindWindows"] = behindWindows;
+    obj["decorPrimaryOnly"] = decorPrimaryOnly;
+    obj["powerAwareThrottling"] = powerAwareThrottling;
+    obj["pauseOnScreenLock"] = pauseOnScreenLock;
+    obj["idleThrottleEnabled"] = idleThrottleEnabled;
+    obj["idleTimeoutSec"] = idleTimeoutSec;
+    obj["idleFpsCap"] = idleFpsCap;
+    obj["autoPauseOnMedia"] = autoPauseOnMedia;
+    obj["nightLightSync"] = nightLightSync;
+    obj["accentColorSync"] = accentColorSync;
+    obj["customAccentColor"] = customAccentColor;
+    obj["batteryPreset"] = batteryPreset;
+    obj["excludedAppClasses"] = excludedAppClasses;
+    obj["activeWindowDimmingEnabled"] = activeWindowDimmingEnabled;
+    obj["dimmedAppClasses"] = QJsonArray::fromStringList(dimmedAppClasses);
+    obj["dimmedOverlayBrightness"] = static_cast<double>(dimmedOverlayBrightness);
+    obj["disabledMonitors"] = QJsonArray::fromStringList(disabledMonitors);
+    QJsonObject monOverridesObj;
+    for (auto it = monitorOverrides.cbegin(); it != monitorOverrides.cend(); ++it) {
+        QJsonObject entry;
+        entry["enabled"] = it.value().enabled;
+        entry["behindWindowsMode"] = it.value().behindWindowsMode;
+        entry["decorationsMode"] = it.value().decorationsMode;
+        monOverridesObj.insert(it.key(), entry);
+    }
+    obj["monitorOverrides"] = monOverridesObj;
+    return obj;
+}
+
+SnowConfig SnowConfig::load()
+{
+    SnowConfig cfg;
+    QFile file(configFilePath());
+    if (!file.open(QIODevice::ReadOnly)) {
+        cfg.clamp();
+        return cfg;
+    }
+
+    const QJsonDocument doc = QJsonDocument::fromJson(file.readAll());
+    if (!doc.isObject()) {
+        cfg.clamp();
+        return cfg;
+    }
+
+    const QJsonObject obj = doc.object();
+    const int version = obj.value("configVersion").toInt(1);
+    cfg = fromJsonObject(obj);
+    if (version < 2 && file.exists()) {
+        cfg.save();
+    }
+    return cfg;
+}
+
+bool SnowConfig::save() const
+{
+    const QString path = configFilePath();
+    QDir().mkpath(QFileInfo(path).absolutePath());
+
+    QSaveFile file(path);
+    if (!file.open(QIODevice::WriteOnly)) {
+        return false;
+    }
+    file.write(QJsonDocument(toJsonObject()).toJson(QJsonDocument::Indented));
+    return file.commit();
+}
+
+namespace {
+QString sanitizePresetName(const QString &name)
+{
+    QString clean = name.trimmed();
+    clean.replace(QLatin1Char('/'), QLatin1Char('_'));
+    clean.replace(QLatin1Char('\\'), QLatin1Char('_'));
+    clean.replace(QStringLiteral(".."), QStringLiteral("_"));
+    return clean;
+}
+} // namespace
+
+QStringList SnowConfig::builtInPresetNames()
+{
+    return {
+        QStringLiteral("Light Flurry"),
+        QStringLiteral("Classic Snowfall"),
+        QStringLiteral("Blizzard"),
+        QStringLiteral("Cozy Cabin"),
+    };
+}
+
+bool SnowConfig::resolvePreset(const QString &name, SnowConfig &outCfg, bool *outIsBuiltIn)
+{
+    const QString key = name.trimmed();
+    if (key.isEmpty()) {
+        return false;
+    }
+    SnowConfig cfg;
+    bool builtIn = true;
+    if (key.compare(QStringLiteral("Light Flurry"), Qt::CaseInsensitive) == 0) {
+        cfg.flakeDensity = 300;
+        cfg.fallSpeed = 0.75f;
+        cfg.windStrength = 0.45f;
+        cfg.parallaxDepth = 0.90f;
+        cfg.accumulationHeightLimit = 18.0f;
+        cfg.meltRate = 0.08f;
+    } else if (key.compare(QStringLiteral("Classic Snowfall"), Qt::CaseInsensitive) == 0 ||
+               key.compare(QStringLiteral("Classic"), Qt::CaseInsensitive) == 0 ||
+               key.compare(QStringLiteral("Default"), Qt::CaseInsensitive) == 0) {
+        // Default SnowConfig values
+    } else if (key.compare(QStringLiteral("Blizzard"), Qt::CaseInsensitive) == 0) {
+        cfg.flakeDensity = 2400;
+        cfg.fallSpeed = 1.95f;
+        cfg.windStrength = 2.40f;
+        cfg.parallaxDepth = 1.35f;
+        cfg.accumulationHeightLimit = 64.0f;
+        cfg.meltRate = 0.04f;
+        cfg.twinkleSpeed = 4.2f;
+    } else if (key.compare(QStringLiteral("Cozy Cabin"), Qt::CaseInsensitive) == 0) {
+        cfg.flakeDensity = 420;
+        cfg.fallSpeed = 0.60f;
+        cfg.windStrength = 0.25f;
+        cfg.parallaxDepth = 1.25f;
+        cfg.accumulationHeightLimit = 0.0f;
+        cfg.lightsTop = true;
+        cfg.twinkleSpeed = 1.4f;
+        cfg.lightsTheme = 1; // Warm White
+    } else {
+        builtIn = false;
+        if (!loadCustomPreset(key, cfg)) {
+            return false;
+        }
+    }
+    cfg.clamp();
+    outCfg = cfg;
+    if (outIsBuiltIn) {
+        *outIsBuiltIn = builtIn;
+    }
+    return true;
+}
+
+QStringList SnowConfig::listCustomPresets()
+{
+    QDir dir(customPresetsDir());
+    if (!dir.exists()) {
+        return {};
+    }
+    QStringList names;
+    const QFileInfoList files = dir.entryInfoList(QStringList{QStringLiteral("*.json")}, QDir::Files, QDir::Name);
+    for (const QFileInfo &fi : files) {
+        names << fi.completeBaseName();
+    }
+    return names;
+}
+
+bool SnowConfig::saveCustomPreset(const QString &name, const SnowConfig &cfg)
+{
+    const QString clean = sanitizePresetName(name);
+    if (clean.isEmpty()) {
+        return false;
+    }
+    QDir().mkpath(customPresetsDir());
+    const QString path = customPresetsDir() + QLatin1Char('/') + clean + QStringLiteral(".json");
+    QSaveFile file(path);
+    if (!file.open(QIODevice::WriteOnly)) {
+        return false;
+    }
+    file.write(QJsonDocument(cfg.toJsonObject()).toJson(QJsonDocument::Indented));
+    return file.commit();
+}
+
+bool SnowConfig::loadCustomPreset(const QString &name, SnowConfig &outCfg)
+{
+    const QString clean = sanitizePresetName(name);
+    if (clean.isEmpty()) {
+        return false;
+    }
+    QFile file(customPresetsDir() + QLatin1Char('/') + clean + QStringLiteral(".json"));
+    if (!file.open(QIODevice::ReadOnly)) {
+        return false;
+    }
+    const QJsonDocument doc = QJsonDocument::fromJson(file.readAll());
+    if (!doc.isObject()) {
+        return false;
+    }
+    outCfg = fromJsonObject(doc.object());
+    return true;
+}
+
+bool SnowConfig::deleteCustomPreset(const QString &name)
+{
+    const QString clean = sanitizePresetName(name);
+    if (clean.isEmpty()) {
+        return false;
+    }
+    return QFile::remove(customPresetsDir() + QLatin1Char('/') + clean + QStringLiteral(".json"));
+}
+
+KWinButtonLayout loadKWinButtonLayout(const QString &kwinrcPath)
+{
+    KWinButtonLayout layout;
+    const QString path = kwinrcPath.isEmpty()
+                             ? (qEnvironmentVariable("XDG_CONFIG_HOME",
+                                                     QDir::homePath() + QStringLiteral("/.config")) +
+                                QStringLiteral("/kwinrc"))
+                             : kwinrcPath;
+    QFile f(path);
+    if (!f.open(QIODevice::ReadOnly | QIODevice::Text)) {
+        return layout;
+    }
+
+    bool inDecorSection = false;
+    while (!f.atEnd()) {
+        const QString line = QString::fromUtf8(f.readLine()).trimmed();
+        if (line.isEmpty() || line.startsWith(QLatin1Char('#')) || line.startsWith(QLatin1Char(';'))) {
+            continue;
+        }
+        if (line.startsWith(QLatin1Char('[')) && line.endsWith(QLatin1Char(']'))) {
+            inDecorSection = (line == QLatin1String("[org.kde.kdecoration2]"));
+            continue;
+        }
+        if (!inDecorSection) {
+            continue;
+        }
+        if (line.startsWith(QLatin1String("ButtonsOnLeft="))) {
+            layout.left = line.mid(14).trimmed();
+        } else if (line.startsWith(QLatin1String("ButtonsOnRight="))) {
+            layout.right = line.mid(15).trimmed();
+        }
+    }
+    return layout;
+}
+
+void computeTitlebarButtonReserves(const KWinButtonLayout &layout,
+                                   int titlebarMask,
+                                   float &outLeftReservePx,
+                                   float &outRightReservePx)
+{
+    outLeftReservePx = 2.0f;
+    outRightReservePx = 2.0f;
+    if (titlebarMask == 0 ||
+        (titlebarMask > 0 && (titlebarMask & 1) == 0 && (titlebarMask & 16) == 0)) {
+        return;
+    }
+
+    auto measureSide = [titlebarMask](const QString &buttons) -> float {
+        float w = 0.0f;
+        int spacers = 0;
+        const bool hasSsd = (titlebarMask < 0 || (titlebarMask & 1) != 0);
+        for (const QChar ch : buttons) {
+            switch (ch.toLatin1()) {
+            case 'X':
+                if (titlebarMask < 0 || (titlebarMask & 2) != 0) w += 24.0f;
+                break;
+            case 'I':
+                if (titlebarMask < 0 || (titlebarMask & 4) != 0) w += 24.0f;
+                break;
+            case 'A':
+                if (titlebarMask < 0 || (titlebarMask & 8) != 0) w += 24.0f;
+                break;
+            case 'H':
+                if (titlebarMask < 0 || (titlebarMask & 32) != 0) w += 22.0f;
+                break;
+            case 'F':
+            case 'B':
+            case 'S':
+            case 'L':
+            case 'N':
+                if (hasSsd) w += 22.0f;
+                break;
+            case '_':
+                ++spacers;
+                break;
+            default:
+                break;
+            }
+        }
+        if (w <= 0.0f) {
+            return 2.0f;
+        }
+        return w + static_cast<float>(spacers) * 8.0f + 4.0f;
+    };
+
+    outLeftReservePx = measureSide(layout.left);
+    outRightReservePx = measureSide(layout.right);
+}

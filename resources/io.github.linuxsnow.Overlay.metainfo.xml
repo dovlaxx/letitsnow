@@ -1,0 +1,42 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="desktop-application">
+  <id>io.github.linuxsnow.Overlay</id>
+  <name>Linux Snow</name>
+  <developer id="io.github.linuxsnow">
+    <name>Linux Snow Contributors</name>
+  </developer>
+  <summary>Hardware-accelerated Wayland snow and festive overlay for KDE Plasma 6</summary>
+  <metadata_license>MIT</metadata_license>
+  <project_license>MIT</project_license>
+  <description>
+    <p>
+      Linux Snow renders a multi-monitor, 120Hz+ VSync-paced OpenGL 3.3 Core snowfall,
+      Christmas lights, and flying sleigh overlay on KDE Plasma 6 Wayland using LayerShellQt.
+    </p>
+    <p>
+      Paired with a lightweight KWin 6 D-Bus script, snowflakes swirl around your cursor and
+      accumulate naturally along window titlebars and your bottom panel while staying 100%
+      click-through.
+    </p>
+  </description>
+  <launchable type="desktop-id">linux-snow.desktop</launchable>
+  <provides>
+    <binary>linux-snow</binary>
+  </provides>
+  <categories>
+    <category>Utility</category>
+    <category>Amusement</category>
+  </categories>
+  <keywords>
+    <keyword>snow</keyword>
+    <keyword>christmas</keyword>
+    <keyword>wayland</keyword>
+    <keyword>kde</keyword>
+    <keyword>plasma</keyword>
+  </keywords>
+  <url type="homepage">https://github.com/linux-snow/linux-snow</url>
+  <releases>
+    <release version="1.0.0" date="2026-12-11"/>
+  </releases>
+  <content_rating type="oars-1.1"/>
+</component>

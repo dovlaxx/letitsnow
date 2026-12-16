@@ -1,0 +1,557 @@
+#include "../SettingsDialog.h"
+#include "SettingsWidgets.h"
+
+#include <QColorDialog>
+#include <QDesktopServices>
+#include <QDir>
+#include <QFile>
+#include <QFileDialog>
+#include <QFrame>
+#include <QHBoxLayout>
+#include <QJsonDocument>
+#include <QLabel>
+#include <QLineEdit>
+#include <QMessageBox>
+#include <QPushButton>
+#include <QSaveFile>
+#include <QUrl>
+#include <QVBoxLayout>
+#include <cmath>
+
+using namespace LinuxSnowUi;
+
+void SettingsDialog::buildPerfSystemPage(QVBoxLayout *catPerfSystem)
+{
+    QVBoxLayout *perfCard = makeSection(catPerfSystem, QStringLiteral("Performance, Power & KDE Sync"));
+    addSettingRow(4, perfCard,
+                  QStringLiteral("Frame Rate Limit"),
+                  QString(),
+                  QStringLiteral("Caps overlay rendering FPS to match your monitor or save GPU/battery power."),
+                  QStringLiteral("fps refresh rate"),
+                  [this](QWidget *row, QHBoxLayout *layout) {
+                      m_maxFpsCombo = new SelectionComboBox(row);
+                      m_maxFpsCombo->setMinimumWidth(210);
+                      m_maxFpsCombo->addItem(QStringLiteral("Screen Refresh Rate"), 0);
+                      m_maxFpsCombo->addItem(QStringLiteral("240 FPS"), 240);
+                      m_maxFpsCombo->addItem(QStringLiteral("144 FPS"), 144);
+                      m_maxFpsCombo->addItem(QStringLiteral("120 FPS"), 120);
+                      m_maxFpsCombo->addItem(QStringLiteral("90 FPS (Smooth & Light)"), 90);
+                      m_maxFpsCombo->addItem(QStringLiteral("60 FPS (Battery Saver)"), 60);
+                      layout->addWidget(m_maxFpsCombo);
+                      connect(m_maxFpsCombo, &QComboBox::currentIndexChanged, this, [this]() {
+                          if (!m_updatingUi) {
+                              emitUpdatedConfig();
+                          }
+                      });
+                  },
+                  [](const SnowConfig &c, const SnowConfig &d) { return c.maxFps != d.maxFps; },
+                  [](SnowConfig &c) { c.maxFps = SnowConfig{}.maxFps; });
+
+    addSwitchRow(4, perfCard,
+                 QStringLiteral("VSync (Sync to display refresh)"),
+                 QStringLiteral("Wait for compositor VSync; turn off to pace with Frame Rate Limit or Screen Refresh Rate"),
+                 QStringLiteral("Synchronizes frames to Wayland/display VSync. Turn off to bypass compositor frame callbacks and pace to Frame Rate Limit (or Screen Refresh Rate)."),
+                 QStringLiteral("vsync tear refresh frame sync unlock 60fps"),
+                 &m_vsyncCheck,
+                 [](const SnowConfig &c, const SnowConfig &d) { return c.vsyncEnabled != d.vsyncEnabled; },
+                 [](SnowConfig &c) { c.vsyncEnabled = SnowConfig{}.vsyncEnabled; });
+
+    addSwitchRow(4, perfCard,
+                 QStringLiteral("OpenGL 4.3 GPU compute simulation"),
+                 QStringLiteral("Uses compute shaders for snow simulation when supported by your GPU driver"),
+                 QStringLiteral("Runs particle simulation and surface accumulation on the GPU via OpenGL 4.3 compute shaders instead of CPU."),
+                 QStringLiteral("gpu compute shader pipeline"),
+                 &m_computeShaderCheck,
+                 [](const SnowConfig &c, const SnowConfig &d) { return c.computeShaderEnabled != d.computeShaderEnabled; },
+                 [](SnowConfig &c) { c.computeShaderEnabled = SnowConfig{}.computeShaderEnabled; });
+
+    addSettingRow(4, perfCard,
+                  QStringLiteral("KDE Sync"),
+                  QString(),
+                  QStringLiteral("Dims overlay brightness with KDE Night Light and syncs festive colors with your Plasma accent color."),
+                  QStringLiteral("night light dim plasma accent color"),
+                  [this](QWidget *row, QHBoxLayout *layout) {
+                      auto *nlLabel = new QLabel(QStringLiteral("Night Light dim"), row);
+                      nlLabel->setStyleSheet(QStringLiteral("font-size: 9pt;"));
+                      m_nightLightCheck = new BreezeSwitch(row);
+                      m_nightLightCheck->setAccessibleName(QStringLiteral("Night Light dim"));
+
+                      auto *acLabel = new QLabel(QStringLiteral("Plasma accent color"), row);
+                      acLabel->setStyleSheet(QStringLiteral("font-size: 9pt; margin-left: 8px;"));
+                      m_accentSyncCheck = new BreezeSwitch(row);
+                      m_accentSyncCheck->setAccessibleName(QStringLiteral("Plasma accent color"));
+
+                      layout->addWidget(nlLabel);
+                      layout->addWidget(m_nightLightCheck);
+                      layout->addWidget(acLabel);
+                      layout->addWidget(m_accentSyncCheck);
+
+                      for (QCheckBox *cb : {m_nightLightCheck, m_accentSyncCheck}) {
+                          connect(cb, &QCheckBox::toggled, this, [this]() {
+                              if (!m_updatingUi) {
+                                  emitUpdatedConfig();
+                              }
+                          });
+                      }
+                  },
+                  [](const SnowConfig &c, const SnowConfig &d) {
+                      return c.nightLightSync != d.nightLightSync ||
+                             c.accentColorSync != d.accentColorSync;
+                  },
+                  [](SnowConfig &c) {
+                      const SnowConfig d{};
+                      c.nightLightSync = d.nightLightSync;
+                      c.accentColorSync = d.accentColorSync;
+                  });
+
+    m_customAccentRow = addSettingRow(
+        4, perfCard,
+        QStringLiteral("Custom Accent Color"),
+        QStringLiteral("Used for settings UI and accent-synced effects when Plasma accent sync is off"),
+        QStringLiteral("Pick any custom accent color when Plasma accent color sync is disabled."),
+        QStringLiteral("theme palette color picker custom accent"),
+        [this](QWidget *row, QHBoxLayout *layout) {
+            m_customAccentBtn = new QPushButton(QStringLiteral("Choose Color..."), row);
+            m_customAccentBtn->setMinimumWidth(175);
+            layout->addWidget(m_customAccentBtn);
+            connect(m_customAccentBtn, &QPushButton::clicked, this, [this]() {
+                const QColor initial(m_config.customAccentColor);
+                const QColor chosen = QColorDialog::getColor(
+                    initial.isValid() ? initial : QColor(61, 174, 233),
+                    this,
+                    QStringLiteral("Choose Accent Color"));
+                if (chosen.isValid()) {
+                    m_config.customAccentColor = chosen.name(QColor::HexRgb);
+                    syncWidgetsFromConfig();
+                    Q_EMIT configChanged(m_config);
+                }
+            });
+        },
+        [](const SnowConfig &c, const SnowConfig &d) { return c.customAccentColor != d.customAccentColor; },
+        [](SnowConfig &c) { c.customAccentColor = SnowConfig{}.customAccentColor; },
+        false, true);
+
+    addSwitchRow(4, perfCard,
+                 QStringLiteral("Save battery (60 FPS unplugged)"),
+                 QString(),
+                 QStringLiteral("Automatically throttles rendering when running on laptop battery power."),
+                 QStringLiteral("power throttling unplugged"),
+                 &m_powerAwareCheck,
+                 [](const SnowConfig &c, const SnowConfig &d) { return c.powerAwareThrottling != d.powerAwareThrottling; },
+                 [](SnowConfig &c) { c.powerAwareThrottling = SnowConfig{}.powerAwareThrottling; });
+
+    m_batteryPresetRow = addSettingRow(
+        4, perfCard,
+        QStringLiteral("Battery Preset"),
+        QStringLiteral("Preset activated automatically on battery power"),
+        QStringLiteral("Selects which preset profile is automatically applied while unplugged on battery."),
+        QStringLiteral("unplugged profile"),
+        [this](QWidget *row, QHBoxLayout *layout) {
+            m_batteryPresetCombo = new SelectionComboBox(row);
+            m_batteryPresetCombo->setMinimumWidth(235);
+            refreshBatteryPresetChoices();
+            layout->addWidget(m_batteryPresetCombo);
+            connect(m_batteryPresetCombo, &QComboBox::currentIndexChanged, this, [this]() {
+                if (!m_updatingUi) {
+                    emitUpdatedConfig();
+                }
+            });
+        },
+        [](const SnowConfig &c, const SnowConfig &d) { return c.batteryPreset != d.batteryPreset; },
+        [](SnowConfig &c) { c.batteryPreset = SnowConfig{}.batteryPreset; },
+        false, true);
+
+    addSwitchRow(4, perfCard,
+                 QStringLiteral("Pause on screen lock"),
+                 QStringLiteral("Automatically pauses animations while KDE Plasma screen locker is active"),
+                 QStringLiteral("Monitors org.freedesktop.ScreenSaver so GPU/CPU work pauses while locked."),
+                 QStringLiteral("screen lock locker pause screensaver"),
+                 &m_pauseScreenLockCheck,
+                 [](const SnowConfig &c, const SnowConfig &d) { return c.pauseOnScreenLock != d.pauseOnScreenLock; },
+                 [](SnowConfig &c) { c.pauseOnScreenLock = SnowConfig{}.pauseOnScreenLock; });
+
+    addSwitchRow(4, perfCard,
+                 QStringLiteral("Throttle when idle"),
+                 QStringLiteral("Lowers FPS cap automatically after user inactivity"),
+                 QStringLiteral("Uses Wayland ext-idle-notify-v1 (or cursor/window inactivity) to drop FPS when you step away."),
+                 QStringLiteral("idle throttle inactive fps power save"),
+                 &m_idleThrottleCheck,
+                 [](const SnowConfig &c, const SnowConfig &d) { return c.idleThrottleEnabled != d.idleThrottleEnabled; },
+                 [](SnowConfig &c) { c.idleThrottleEnabled = SnowConfig{}.idleThrottleEnabled; });
+
+    m_idleTimeoutRow = addSliderRow(
+        4, perfCard,
+        QStringLiteral("Idle Timeout (sec)"),
+        QString(),
+        QStringLiteral("Seconds without input before idle FPS throttling engages (30\u2013900 s)."),
+        QStringLiteral("idle timeout seconds delay"),
+        30, 900, &m_idleTimeoutSlider, &m_idleTimeoutLabel,
+        [](const SnowConfig &c, const SnowConfig &d) { return c.idleTimeoutSec != d.idleTimeoutSec; },
+        [](SnowConfig &c) { c.idleTimeoutSec = SnowConfig{}.idleTimeoutSec; },
+        false, true);
+
+    m_idleFpsCapRow = addSliderRow(
+        4, perfCard,
+        QStringLiteral("Idle FPS Cap"),
+        QString(),
+        QStringLiteral("Maximum overlay frame rate while idle (10\u201360 FPS)."),
+        QStringLiteral("idle fps cap limit"),
+        10, 60, &m_idleFpsCapSlider, &m_idleFpsCapLabel,
+        [](const SnowConfig &c, const SnowConfig &d) { return c.idleFpsCap != d.idleFpsCap; },
+        [](SnowConfig &c) { c.idleFpsCap = SnowConfig{}.idleFpsCap; },
+        false, true);
+
+    addSwitchRow(4, perfCard,
+                 QStringLiteral("Hide over fullscreen apps & media"),
+                 QString(),
+                 QStringLiteral("Pauses and hides the overlay when a fullscreen game, video, or excluded app is active."),
+                 QStringLiteral("fullscreen video game pause"),
+                 &m_autoPauseMediaCheck,
+                 [](const SnowConfig &c, const SnowConfig &d) { return c.autoPauseOnMedia != d.autoPauseOnMedia; },
+                 [](SnowConfig &c) { c.autoPauseOnMedia = SnowConfig{}.autoPauseOnMedia; });
+
+    m_excludedAppsRow = addSettingRow(
+        4, perfCard,
+        QStringLiteral("Always Hide For"),
+        QStringLiteral("Comma-separated window classes or wildcards"),
+        QStringLiteral("Comma-separated list of X11/Wayland window classes (supports * wildcards) that always hide the overlay."),
+        QStringLiteral("excluded apps mpv vlc kodi steam"),
+        [this](QWidget *row, QHBoxLayout *layout) {
+            m_excludedAppsEdit = new QLineEdit(row);
+            m_excludedAppsEdit->setMinimumWidth(235);
+            m_excludedAppsEdit->setPlaceholderText(QStringLiteral("mpv, vlc, kodi, steam_app_*"));
+            layout->addWidget(m_excludedAppsEdit);
+            connect(m_excludedAppsEdit, &QLineEdit::editingFinished, this, [this]() {
+                if (!m_updatingUi) {
+                    emitUpdatedConfig();
+                }
+            });
+        },
+        [](const SnowConfig &c, const SnowConfig &d) { return c.excludedAppClasses != d.excludedAppClasses; },
+        [](SnowConfig &c) { c.excludedAppClasses = SnowConfig{}.excludedAppClasses; },
+        false, true);
+
+    addSwitchRow(4, perfCard,
+                 QStringLiteral("Dim over focused coding/terminal apps"),
+                 QStringLiteral("Smoothly fades snow brightness when working inside terminals or IDEs"),
+                 QStringLiteral("Smoothly fades overlay brightness while a matching window is focused instead of hiding completely."),
+                 QStringLiteral("active window focus dim coding ide terminal"),
+                 &m_activeDimmingCheck,
+                 [](const SnowConfig &c, const SnowConfig &d) {
+                     return c.activeWindowDimmingEnabled != d.activeWindowDimmingEnabled;
+                 },
+                 [](SnowConfig &c) {
+                     c.activeWindowDimmingEnabled = SnowConfig{}.activeWindowDimmingEnabled;
+                 });
+
+    m_dimmedAppsRow = addSettingRow(
+        4, perfCard,
+        QStringLiteral("Dimmed Apps"),
+        QStringLiteral("Comma-separated window classes or wildcards"),
+        QStringLiteral("Window classes (e.g. konsole, alacritty, kitty, code, kdevelop, jetbrains-*) that gently dim the overlay when focused."),
+        QStringLiteral("konsole alacritty kitty code kdevelop jetbrains dim class"),
+        [this](QWidget *row, QHBoxLayout *layout) {
+            m_dimmedAppsEdit = new QLineEdit(row);
+            m_dimmedAppsEdit->setMinimumWidth(235);
+            m_dimmedAppsEdit->setPlaceholderText(QStringLiteral("konsole, alacritty, kitty, code, kdevelop, jetbrains-*"));
+            layout->addWidget(m_dimmedAppsEdit);
+            connect(m_dimmedAppsEdit, &QLineEdit::editingFinished, this, [this]() {
+                if (!m_updatingUi) {
+                    emitUpdatedConfig();
+                }
+            });
+        },
+        [](const SnowConfig &c, const SnowConfig &d) { return c.dimmedAppClasses != d.dimmedAppClasses; },
+        [](SnowConfig &c) { c.dimmedAppClasses = SnowConfig{}.dimmedAppClasses; },
+        false, true);
+
+    m_dimmedBrightnessRow = addSliderRow(
+        4, perfCard,
+        QStringLiteral("Dimmed Brightness"),
+        QStringLiteral("Overlay opacity multiplier while a dimmed app is focused"),
+        QStringLiteral("Target brightness factor applied when a matching coding/terminal window has focus (15%\u2013100%)."),
+        QStringLiteral("focus dim opacity brightness fade"),
+        15, 100, &m_dimmedBrightnessSlider, &m_dimmedBrightnessLabel,
+        [](const SnowConfig &c, const SnowConfig &d) {
+            return std::abs(c.dimmedOverlayBrightness - d.dimmedOverlayBrightness) > 0.005f;
+        },
+        [](SnowConfig &c) { c.dimmedOverlayBrightness = SnowConfig{}.dimmedOverlayBrightness; },
+        true, true);
+
+    m_installBridgeBtn = new QPushButton(QStringLiteral("Install / Reload KWin 6 Bridge"), this);
+    m_installBridgeBtn->setToolTip(QStringLiteral("Install or reload the KWin 6 script required for cursor tracking and window-top snow piling."));
+    connect(m_installBridgeBtn, &QPushButton::clicked, this, &SettingsDialog::installOrReloadKWinBridge);
+
+    QVBoxLayout *sysCard = makeSection(catPerfSystem, QStringLiteral("System & Compositor Bridge"), m_installBridgeBtn);
+    addSettingRow(4, sysCard,
+                  QStringLiteral("Start automatically on login"),
+                  QString(),
+                  QStringLiteral("Creates or removes ~/.config/autostart/linux-snow.desktop for automatic KDE Plasma startup."),
+                  QStringLiteral("autostart login boot"),
+                  [this](QWidget *row, QHBoxLayout *layout) {
+                      m_autostartCheck = new BreezeSwitch(row);
+                      m_autostartCheck->setAccessibleName(QStringLiteral("Start automatically on login"));
+                      layout->addWidget(m_autostartCheck);
+                      connect(m_autostartCheck, &QCheckBox::toggled, this, [this](bool checked) {
+                          if (m_updatingUi) {
+                              return;
+                          }
+                          if (setAutostartEnabled(checked)) {
+                              m_autostartEnabledCached = checked;
+                          } else {
+                              m_updatingUi = true;
+                              m_autostartCheck->setChecked(!checked);
+                              m_updatingUi = false;
+                          }
+                      });
+                  });
+
+    addSettingRow(4, sysCard,
+                  QStringLiteral("Compositor Bridge"),
+                  QString(),
+                  QStringLiteral("Shows live connection status with the KWin 6 script providing cursor coordinates and window geometry."),
+                  QStringLiteral("kwin status cursor swirl window-top"),
+                  [this](QWidget *row, QHBoxLayout *layout) {
+                      m_bridgeStatusLabel = new QLabel(
+                          QStringLiteral("Waiting for updates (bottom-only snow active)"), row);
+                      m_bridgeStatusLabel->setObjectName(QStringLiteral("statusPill"));
+                      m_bridgeStatusLabel->setProperty("statusState", QStringLiteral("warn"));
+                      m_bridgeStatusLabel->setWordWrap(true);
+                      layout->addWidget(m_bridgeStatusLabel);
+                  });
+
+    addSettingRow(4, sysCard,
+                  QStringLiteral("OpenGL Renderer"),
+                  QString(),
+                  QStringLiteral("Active hardware-accelerated graphics backend used for rendering particles and shaders."),
+                  QStringLiteral("graphics gpu mesa egl"),
+                  [this](QWidget *row, QHBoxLayout *layout) {
+                      m_rendererStatusLabel = new QLabel(QStringLiteral("Initializing..."), row);
+                      m_rendererStatusLabel->setObjectName(QStringLiteral("statusPill"));
+                      m_rendererStatusLabel->setWordWrap(true);
+                      layout->addWidget(m_rendererStatusLabel);
+                  });
+
+    addSettingRow(4, sysCard,
+                  QStringLiteral("Power Profile"),
+                  QString(),
+                  QStringLiteral("Current system AC/Battery state detected via UPower / systemd."),
+                  QStringLiteral("ac battery balanced status"),
+                  [this](QWidget *row, QHBoxLayout *layout) {
+                      m_powerStatusLabel = new QLabel(QStringLiteral("AC / Balanced"), row);
+                      m_powerStatusLabel->setObjectName(QStringLiteral("statusPill"));
+                      m_powerStatusLabel->setWordWrap(true);
+                      layout->addWidget(m_powerStatusLabel);
+                  });
+
+    addSwitchRow(4, sysCard,
+                 QStringLiteral("Performance diagnostics"),
+                 QStringLiteral("Logs 2s frame breakdowns and [SLOW] spikes to terminal/journal and shows live telemetry"),
+                 QStringLiteral("Measures frame interval, GPU shader time, CPU physics, individual passes, swap wait, and Wayland presentation gaps to pinpoint lag."),
+                 QStringLiteral("debug perf fps lag timing profiler bottleneck telemetry"),
+                 &m_perfDebugCheck,
+                 [](const SnowConfig &c, const SnowConfig &d) { return c.perfDebugEnabled != d.perfDebugEnabled; },
+                 [](SnowConfig &c) { c.perfDebugEnabled = SnowConfig{}.perfDebugEnabled; });
+
+    addSettingRow(4, sysCard,
+                  QStringLiteral("Frame Telemetry"),
+                  QString(),
+                  QStringLiteral("Live readout when Performance diagnostics is enabled (updates every 2s)."),
+                  QStringLiteral("fps gpu cpu swap lag telemetry profiler"),
+                  [this](QWidget *row, QHBoxLayout *layout) {
+                      auto *col = new QVBoxLayout();
+                      col->setContentsMargins(0, 0, 0, 0);
+                      col->setSpacing(6);
+
+                      m_perfStatsLabel = new QLabel(
+                          QStringLiteral("Off (enable Performance diagnostics to measure frame, GPU, CPU & swap timings)"),
+                          row);
+                      m_perfStatsLabel->setObjectName(QStringLiteral("statusPill"));
+                      m_perfStatsLabel->setWordWrap(true);
+                      col->addWidget(m_perfStatsLabel);
+
+                      m_perfHealthBox = new QWidget(row);
+                      m_perfHealthBox->setVisible(false);
+                      auto *healthLayout = new QHBoxLayout(m_perfHealthBox);
+                      healthLayout->setContentsMargins(0, 0, 0, 0);
+                      healthLayout->setSpacing(6);
+
+                      m_perfHealthLabel = new QLabel(m_perfHealthBox);
+                      m_perfHealthLabel->setObjectName(QStringLiteral("statusPill"));
+                      m_perfHealthLabel->setProperty("statusState", QStringLiteral("warn"));
+                      m_perfHealthLabel->setWordWrap(true);
+
+                      m_matchHzBtn = new QPushButton(QStringLiteral("Match Display Hz"), m_perfHealthBox);
+                      m_matchHzBtn->setAutoDefault(false);
+                      m_matchHzBtn->setDefault(false);
+                      connect(m_matchHzBtn, &QPushButton::clicked, this, [this]() {
+                          int snapped = 0;
+                          if (m_recommendedHz > 0) {
+                              if (m_recommendedHz <= 65) snapped = 60;
+                              else if (m_recommendedHz <= 95) snapped = 90;
+                              else if (m_recommendedHz <= 125) snapped = 120;
+                              else if (m_recommendedHz <= 155) snapped = 144;
+                              else snapped = 240;
+                          }
+                          m_config.maxFps = snapped;
+                          syncWidgetsFromConfig();
+                          Q_EMIT configChanged(m_config);
+                      });
+
+                      m_enableVsyncBtn = new QPushButton(QStringLiteral("Enable VSync"), m_perfHealthBox);
+                      m_enableVsyncBtn->setAutoDefault(false);
+                      m_enableVsyncBtn->setDefault(false);
+                      connect(m_enableVsyncBtn, &QPushButton::clicked, this, [this]() {
+                          m_config.vsyncEnabled = true;
+                          syncWidgetsFromConfig();
+                          Q_EMIT configChanged(m_config);
+                      });
+
+                      healthLayout->addWidget(m_perfHealthLabel, 1);
+                      healthLayout->addWidget(m_matchHzBtn);
+                      healthLayout->addWidget(m_enableVsyncBtn);
+                      col->addWidget(m_perfHealthBox);
+
+                      layout->addLayout(col);
+                  });
+
+    addSettingRow(4, sysCard,
+                  QStringLiteral("Active Monitors"),
+                  QStringLiteral("Per-display enable, layer, and decorations overrides"),
+                  QStringLiteral("Configure enabled state, window stacking layer, and decorations independently for each connected display."),
+                  QStringLiteral("screen display output multi-monitor override layer decor"),
+                  [this](QWidget *row, QHBoxLayout *layout) {
+                      m_monitorsSegGroup = new QFrame(row);
+                      m_monitorsSegGroup->setObjectName(QStringLiteral("segGroup"));
+                      auto *monLayout = new QVBoxLayout(m_monitorsSegGroup);
+                      monLayout->setContentsMargins(8, 6, 8, 6);
+                      monLayout->setSpacing(6);
+                      layout->addWidget(m_monitorsSegGroup, 1);
+                      refreshMonitorChoices();
+                  },
+                  [](const SnowConfig &c, const SnowConfig &d) {
+                      return c.monitorOverrides != d.monitorOverrides ||
+                             c.disabledMonitors != d.disabledMonitors;
+                  },
+                  [](SnowConfig &c) {
+                      c.monitorOverrides.clear();
+                      c.disabledMonitors.clear();
+                  });
+
+    addSwitchRow(4, sysCard,
+                 QStringLiteral("Primary display decor only"),
+                 QStringLiteral("Show lights, tree, snowman, and corner frost only on the primary screen"),
+                 QStringLiteral("Limits festive decorations to your primary display while keeping snowfall on all active screens."),
+                 QStringLiteral("multi-monitor primary screen decor"),
+                 &m_decorPrimaryOnlyCheck,
+                 [](const SnowConfig &c, const SnowConfig &d) { return c.decorPrimaryOnly != d.decorPrimaryOnly; },
+                 [](SnowConfig &c) { c.decorPrimaryOnly = SnowConfig{}.decorPrimaryOnly; });
+
+    addSettingRow(4, sysCard,
+                  QStringLiteral("Display Layer"),
+                  QString(),
+                  QStringLiteral("Choose whether snow floats above open desktop windows or stays behind windows over your wallpaper."),
+                  QStringLiteral("wallpaper behind above windows layer"),
+                  [this](QWidget *row, QHBoxLayout *layout) {
+                      m_overlayLayerCombo = new SelectionComboBox(row);
+                      m_overlayLayerCombo->setMinimumWidth(220);
+                      m_overlayLayerCombo->addItem(QStringLiteral("Above Windows (Overlay)"), false);
+                      m_overlayLayerCombo->addItem(QStringLiteral("Behind Windows (Desktop)"), true);
+                      layout->addWidget(m_overlayLayerCombo);
+                      connect(m_overlayLayerCombo, &QComboBox::currentIndexChanged, this, [this]() {
+                          if (!m_updatingUi) {
+                              emitUpdatedConfig();
+                          }
+                      });
+                  },
+                  [](const SnowConfig &c, const SnowConfig &d) { return c.behindWindows != d.behindWindows; },
+                  [](SnowConfig &c) { c.behindWindows = SnowConfig{}.behindWindows; });
+
+    addSettingRow(4, sysCard,
+                  QStringLiteral("Custom Art Assets"),
+                  QString(),
+                  QStringLiteral("Shows whether built-in GLSL shaders or custom PNG overrides from ~/.config/linux-snow/assets are active."),
+                  QStringLiteral("shaders png glsl open folder assets"),
+                  [this](QWidget *row, QHBoxLayout *layout) {
+                      m_assetsStatusLabel = new QLabel(QStringLiteral("Built-in shaders"), row);
+                      m_assetsStatusLabel->setObjectName(QStringLiteral("statusPill"));
+                      m_assetsStatusLabel->setWordWrap(true);
+                      auto *openAssetsBtn = new QPushButton(QStringLiteral("Open Folder"), row);
+                      openAssetsBtn->setFixedWidth(116);
+                      openAssetsBtn->setToolTip(QStringLiteral("Open ~/.config/linux-snow/assets to add custom PNG overrides."));
+                      layout->addWidget(m_assetsStatusLabel);
+                      layout->addWidget(openAssetsBtn);
+                      connect(openAssetsBtn, &QPushButton::clicked, this, []() {
+                          const QString xdgConfig = qEnvironmentVariable(
+                              "XDG_CONFIG_HOME",
+                              QDir::homePath() + QStringLiteral("/.config"));
+                          const QString dir = xdgConfig + QStringLiteral("/linux-snow/assets");
+                          QDir().mkpath(dir);
+                          QDesktopServices::openUrl(QUrl::fromLocalFile(dir));
+                      });
+                  });
+
+    addSettingRow(4, sysCard,
+                  QStringLiteral("Configuration File"),
+                  QString(),
+                  QStringLiteral("Export or import your full configuration as a portable JSON file."),
+                  QStringLiteral("export import backup json share config"),
+                  [this](QWidget *row, QHBoxLayout *layout) {
+                      auto *exportBtn = new QPushButton(QStringLiteral("Export..."), row);
+                      exportBtn->setFixedWidth(106);
+                      exportBtn->setToolTip(QStringLiteral("Save all current settings to a JSON file."));
+                      auto *importBtn = new QPushButton(QStringLiteral("Import..."), row);
+                      importBtn->setFixedWidth(106);
+                      importBtn->setToolTip(QStringLiteral("Load settings from a previously exported JSON file."));
+                      layout->addWidget(exportBtn);
+                      layout->addWidget(importBtn);
+                      connect(exportBtn, &QPushButton::clicked, this, [this]() {
+                          const QString path = QFileDialog::getSaveFileName(
+                              this,
+                              QStringLiteral("Export Configuration"),
+                              QDir::homePath() + QStringLiteral("/linux-snow-config.json"),
+                              QStringLiteral("JSON Files (*.json)"));
+                          if (path.isEmpty()) {
+                              return;
+                          }
+                          QSaveFile file(path);
+                          if (!file.open(QIODevice::WriteOnly)) {
+                              QMessageBox::warning(this, QStringLiteral("Export Failed"),
+                                                   QStringLiteral("Could not write to the selected file."));
+                              return;
+                          }
+                          file.write(QJsonDocument(m_config.toJsonObject()).toJson(QJsonDocument::Indented));
+                          if (!file.commit()) {
+                              QMessageBox::warning(this, QStringLiteral("Export Failed"),
+                                                   QStringLiteral("Could not save the exported file."));
+                          }
+                      });
+                      connect(importBtn, &QPushButton::clicked, this, [this]() {
+                          const QString path = QFileDialog::getOpenFileName(
+                              this,
+                              QStringLiteral("Import Configuration"),
+                              QDir::homePath(),
+                              QStringLiteral("JSON Files (*.json);;All Files (*)"));
+                          if (path.isEmpty()) {
+                              return;
+                          }
+                          QFile file(path);
+                          if (!file.open(QIODevice::ReadOnly)) {
+                              QMessageBox::warning(this, QStringLiteral("Import Failed"),
+                                                   QStringLiteral("Could not open the selected file."));
+                              return;
+                          }
+                          const QJsonDocument doc = QJsonDocument::fromJson(file.readAll());
+                          if (!doc.isObject()) {
+                              QMessageBox::warning(this, QStringLiteral("Invalid Configuration"),
+                                                   QStringLiteral("The selected file does not contain a valid JSON object."));
+                              return;
+                          }
+                          m_config = SnowConfig::fromJsonObject(doc.object());
+                          syncWidgetsFromConfig();
+                          Q_EMIT configChanged(m_config);
+                      });
+                  },
+                  nullptr, nullptr, true);
+    catPerfSystem->addStretch(1);
+}

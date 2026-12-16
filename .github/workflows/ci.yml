@@ -1,0 +1,40 @@
+name: Arch Linux CI
+
+on:
+  push:
+    branches: [ main, master ]
+  pull_request:
+    branches: [ main, master ]
+
+jobs:
+  build-and-test:
+    runs-on: ubuntu-latest
+    container:
+      image: archlinux:latest
+    steps:
+      - name: Install dependencies
+        run: |
+          pacman -Syu --noconfirm --needed \
+            base-devel cmake ninja pkgconf \
+            qt6-base qt6-wayland layer-shell-qt \
+            mesa egl-wayland python desktop-file-utils appstream
+
+      - uses: actions/checkout@v4
+
+      - name: Configure and build
+        run: |
+          cmake -B build -S . -G Ninja -DCMAKE_BUILD_TYPE=Release
+          cmake --build build
+
+      - name: Run unit tests and benchmark
+        run: |
+          ctest --test-dir build --output-on-failure
+          ./build/linux-snow --benchmark
+
+      - name: Validate packaging and metadata
+        run: |
+          python3 -m json.tool kwin-bridge/metadata.json >/dev/null
+          bash -n kwin-bridge/install.sh
+          desktop-file-validate resources/linux-snow.desktop
+          appstreamcli validate --no-net resources/io.github.linuxsnow.Overlay.metainfo.xml
+          DESTDIR=/tmp/stage cmake --install build --prefix /usr

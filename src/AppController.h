@@ -1,0 +1,146 @@
+#pragma once
+
+#include "AudioReactiveMonitor.h"
+#include "Config.h"
+#include "DBusBridge.h"
+#include "IdleMonitor.h"
+#include "OverlayWindow.h"
+#include "SettingsDialog.h"
+#include "TextureManager.h"
+#include "TrayController.h"
+#include "WlrootsBridge.h"
+
+#include <QColor>
+#include <QElapsedTimer>
+#include <QEvent>
+#include <QFileSystemWatcher>
+#include <QList>
+#include <QMap>
+#include <QObject>
+#include <QRegularExpression>
+#include <QScreen>
+#include <QTimer>
+#include <QVariantMap>
+#include <memory>
+#include <vector>
+
+class AppController : public QObject
+{
+    Q_OBJECT
+
+public:
+    explicit AppController(QObject *parent = nullptr);
+    ~AppController() override;
+
+    void start(bool startPaused = false,
+               bool openSettingsOnStart = false,
+               int computeCliOverride = -1,
+               const QString &initialPreset = QString(),
+               bool perfDebugCliOverride = false);
+
+protected:
+    bool eventFilter(QObject *watched, QEvent *event) override;
+
+private Q_SLOTS:
+    void onScreenAdded(QScreen *screen);
+    void onScreenRemoved(QScreen *screen);
+    void onTogglePause();
+    void setManualPaused(bool paused);
+    void onScreenLockChanged(bool locked);
+    void onActiveWindowRectChanged(const QString &resourceClass, bool isFullScreen, const QRectF &rect);
+    void onUPowerPropertiesChanged(const QString &iface, const QVariantMap &changed, const QStringList &invalidated);
+    void onPowerProfilesChanged(const QString &iface, const QVariantMap &changed, const QStringList &invalidated);
+    void onGameModePropertiesChanged(const QString &iface, const QVariantMap &changed, const QStringList &invalidated);
+    void onNightLightPropertiesChanged(const QString &iface, const QVariantMap &changed, const QStringList &invalidated);
+    void onPaletteChanged();
+    void onOpenSettings();
+    void onClearSnow();
+    void onTriggerReindeer();
+    void onTriggerGust();
+    void onPresetRequested(const QString &name);
+    void onCustomPresetSelected(const QString &name);
+    void onReloadAssets();
+    void onReloadConfigFromDisk();
+    void onConfigChanged(const SnowConfig &newConfig);
+    void onStartSleighFlight();
+    void onFinishSleighFlight();
+
+private:
+    void applyWeatherPresetMerged(const SnowConfig &preset);
+    SnowConfig effectiveOverlayConfig() const;
+    void createOverlayForScreen(QScreen *screen);
+    void setupFileWatchers();
+    void setupPowerAndGameModeMonitors();
+    void ensureKWinBridgeLoaded();
+    void unloadDynamicKWinBridge();
+    void applyPowerProfileToOverlays();
+    void evaluateMediaAutoPause();
+    bool isOverlaySuppressed(const OverlayWindow *overlay) const;
+    void updateNightLightBrightness();
+    QColor currentAccentColor() const;
+    void updateEffectivePauseState();
+    void updateAudioMonitorState();
+    void scheduleNextSleighFlight(int delayMs = -1);
+    bool isClassExcluded(const QString &resourceClass) const;
+    void rebuildExcludedRegexCache();
+    bool isClassDimmed(const QString &resourceClass) const;
+    void rebuildDimmedRegexCache();
+    void updateActiveWindowDimming();
+    QRectF virtualDesktopBounds() const;
+    QString formatAssetsStatus() const;
+    QString formatPowerStatus() const;
+    QString formatPerfStatsText() const;
+    QString formatPerfHealthText(bool &outWarn, int &outRecommendedHz) const;
+    void reloadKWinButtonLayout();
+
+    SnowConfig m_config;
+    KWinButtonLayout m_kwinButtonLayout;
+    TextureManager m_textures;
+    DBusBridge m_dbusBridge;
+    WlrootsBridge m_wlrootsBridge;
+    IdleMonitor m_idleMonitor;
+    AudioReactiveMonitor m_audioMonitor;
+    TrayController m_tray;
+    std::unique_ptr<SettingsDialog> m_settingsDialog;
+
+    std::vector<std::unique_ptr<OverlayWindow>> m_overlays;
+    int m_computeCliOverride = -1; // -1 = follow config, 0 = force off, 1 = force on
+    bool m_perfDebugCliOverride = false;
+    QMap<QString, QString> m_perfStatsByScreen;
+    struct PerfHealthEntry {
+        QString text;
+        int recommendedHz = 0;
+    };
+    QMap<QString, PerfHealthEntry> m_perfHealthByScreen;
+    bool m_manualPaused = false;
+    bool m_effectivePaused = false;
+    bool m_glFailureNotified = false;
+    bool m_screenLocked = false;
+    bool m_autoPausedByMedia = false;
+    bool m_gameModeActive = false;
+    bool m_userIdle = false;
+    QString m_activeWindowClass;
+    bool m_activeWindowFullScreen = false;
+    QRectF m_activeWindowRect;
+    QList<QRegularExpression> m_excludedRegexes;
+    QList<QRegularExpression> m_dimmedRegexes;
+
+    bool m_onBattery = false;
+    QString m_powerProfile = QStringLiteral("balanced");
+    bool m_nightLightRunning = false;
+    uint m_nightLightTemp = 6500;
+    float m_nightBrightness = 1.0f;
+    QString m_gpuRendererInfo = QStringLiteral("Detecting...");
+
+    QFileSystemWatcher m_fileWatcher;
+    QTimer m_assetsReloadDebounce;
+    QTimer m_configReloadDebounce;
+    QElapsedTimer m_lastSelfSaveTimer;
+    bool m_dynamicallyLoadedKWinScript = false;
+    int m_loadedKWinScriptId = -1;
+
+    // Global reindeer/sleigh flight state across all monitors (analytical VSync evaluation)
+    QTimer m_sleighWaitTimer;
+    bool m_sleighLeftToRight = true;
+    SleighFlightSpec m_sleighFlight;
+};

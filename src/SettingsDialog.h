@@ -1,0 +1,339 @@
+#pragma once
+
+#include "Config.h"
+
+#include <QCheckBox>
+#include <QComboBox>
+#include <QDialog>
+#include <QFrame>
+#include <QLabel>
+#include <QLineEdit>
+#include <QPushButton>
+#include <QScrollArea>
+#include <QSlider>
+#include <QString>
+#include <QStringList>
+#include <QToolButton>
+#include <functional>
+#include <vector>
+
+class QHBoxLayout;
+class QHideEvent;
+class QTimer;
+class QVBoxLayout;
+
+class SettingsDialog : public QDialog
+{
+    Q_OBJECT
+
+public:
+    explicit SettingsDialog(const SnowConfig &initialConfig, QWidget *parent = nullptr);
+
+    void setConfig(const SnowConfig &config);
+    void setPaused(bool paused);
+    void refreshMonitorChoices();
+    void setKWinBridgeConnected(bool connected);
+    void setAssetsStatusText(const QString &statusText);
+    void setRendererInfoText(const QString &rendererText);
+    void setPowerStatusText(const QString &powerText);
+    void setPerfStatsText(const QString &perfText);
+    void setPerfHealthHint(bool hasWarning, const QString &hintText, int recommendedHz);
+
+    Q_SIGNALS:
+    void configChanged(const SnowConfig &config);
+    void clearSnowRequested();
+    void reloadAssetsRequested();
+    void triggerReindeerRequested();
+    void triggerGustRequested();
+    void presetSelected(const QString &name);
+    void togglePauseRequested();
+    void quitRequested();
+    void customPresetsChanged();
+
+protected:
+    void hideEvent(QHideEvent *event) override;
+    void changeEvent(QEvent *event) override;
+
+private:
+    void buildUi();
+    void buildSnowWindPage(QVBoxLayout *page);
+    void buildPilingIciclesPage(QVBoxLayout *page);
+    void buildDecorLightsPage(QVBoxLayout *page);
+    void buildSleighGiftsPage(QVBoxLayout *page);
+    void buildPerfSystemPage(QVBoxLayout *page);
+    QVBoxLayout *makeSection(QVBoxLayout *targetCol, const QString &title, QWidget *headerRightWidget = nullptr);
+    void addResetButton(QHBoxLayout *rowLayout,
+                        std::function<bool(const SnowConfig &, const SnowConfig &)> isModified,
+                        std::function<void(SnowConfig &)> resetFn);
+    QFrame *addSettingRow(int catIndex,
+                          QVBoxLayout *containerLayout,
+                          const QString &title,
+                          const QString &hint,
+                          const QString &tooltip,
+                          const QString &extraKeywords,
+                          std::function<void(QWidget *, QHBoxLayout *)> buildControls,
+                          std::function<bool(const SnowConfig &, const SnowConfig &)> isModified = nullptr,
+                          std::function<void(SnowConfig &)> resetFn = nullptr,
+                          bool isLastRow = false,
+                          bool indented = false);
+    QFrame *addSliderRow(int catIndex,
+                         QVBoxLayout *containerLayout,
+                         const QString &title,
+                         const QString &hint,
+                         const QString &tooltip,
+                         const QString &keywords,
+                         int minVal,
+                         int maxVal,
+                         QSlider **outSlider,
+                         QLabel **outLabel,
+                         std::function<bool(const SnowConfig &, const SnowConfig &)> isModified,
+                         std::function<void(SnowConfig &)> resetFn,
+                         bool isLastRow = false,
+                         bool indented = false);
+    QFrame *addSwitchRow(int catIndex,
+                         QVBoxLayout *containerLayout,
+                         const QString &title,
+                         const QString &hint,
+                         const QString &tooltip,
+                         const QString &keywords,
+                         QCheckBox **outCheck,
+                         std::function<bool(const SnowConfig &, const SnowConfig &)> isModified,
+                         std::function<void(SnowConfig &)> resetFn,
+                         bool isLastRow = false,
+                         bool indented = false);
+    void applyTheme();
+    void updateNavIcons();
+    void selectCategory(int index);
+    void applySearchFilter(const QString &query);
+    void updateResetButtons();
+    void refreshPresetChoices();
+    void refreshBatteryPresetChoices();
+    void syncWidgetsFromConfig();
+    void emitUpdatedConfig(bool immediate = true);
+
+    static QString autostartFilePath();
+    static bool isAutostartEnabled();
+    static bool setAutostartEnabled(bool enabled);
+    static QString findKWinBridgeInstaller();
+    void installOrReloadKWinBridge();
+
+    SnowConfig m_config;
+    bool m_updatingUi = false;
+    bool m_applyingTheme = false;
+    bool m_appliedAccentSync = false;
+    QString m_appliedCustomAccent;
+    bool m_configDirty = false;
+    int m_activeCategory = 0;
+    QTimer *m_updateTimer = nullptr;
+    QStringList m_cachedPresets;
+    bool m_autostartEnabledCached = false;
+
+    struct ResetBinding {
+        QToolButton *button = nullptr;
+        std::function<bool(const SnowConfig &, const SnowConfig &)> isModified;
+        std::function<void(SnowConfig &)> reset;
+    };
+    std::vector<ResetBinding> m_resetBindings;
+
+    struct SearchableRow {
+        int categoryIndex = 0;
+        QWidget *rowWidget = nullptr;
+        QString searchText;
+    };
+    std::vector<SearchableRow> m_searchableRows;
+
+    struct CategoryNavEntry {
+        QPushButton *navButton = nullptr;
+        QLabel *iconLabel = nullptr;
+        QLabel *badgeLabel = nullptr;
+        QWidget *pageWidget = nullptr;
+        QLabel *searchHeaderLabel = nullptr;
+        int iconKind = 0;
+    };
+    std::vector<CategoryNavEntry> m_categories;
+    std::vector<QWidget *> m_sections;
+
+    // Header & Footer Controls
+    QLineEdit *m_searchEdit = nullptr;
+    QScrollArea *m_scrollArea = nullptr;
+    QFrame *m_searchBanner = nullptr;
+    QLabel *m_searchBannerLabel = nullptr;
+    QLabel *m_emptySearchLabel = nullptr;
+    QPushButton *m_deletePresetBtn = nullptr;
+    QComboBox *m_loadPresetCombo = nullptr;
+    QPushButton *m_pauseBtn = nullptr;
+    QPushButton *m_resetDefaultsBtn = nullptr;
+
+    // Dependent Rows (indented & enabled/disabled cleanly without nested boxes)
+    QFrame *m_gustsRow = nullptr;
+    QFrame *m_windowSnowRow = nullptr;
+    QFrame *m_windowShakeRow = nullptr;
+    QFrame *m_taskbarOffsetRow = nullptr;
+    QFrame *m_topIciclesRow = nullptr;
+    QFrame *m_windowIciclesRow = nullptr;
+    QFrame *m_icicleScaleRow = nullptr;
+    QFrame *m_treeLeftRow = nullptr;
+    QFrame *m_treeWindRow = nullptr;
+    QFrame *m_snowmanCornerRow = nullptr;
+    QFrame *m_snowmanWindRow = nullptr;
+    QFrame *m_treeScaleRow = nullptr;
+    QFrame *m_lightsThemeRow = nullptr;
+    QFrame *m_lightsScaleRow = nullptr;
+    QFrame *m_twinkleRow = nullptr;
+    QFrame *m_lightsWindRow = nullptr;
+    QFrame *m_lightsActiveWindowRow = nullptr;
+    QFrame *m_audioReactiveRow = nullptr;
+    QFrame *m_audioSensitivityRow = nullptr;
+    QFrame *m_sleighIntervalRow = nullptr;
+    QFrame *m_sleighScaleRow = nullptr;
+    QFrame *m_giftDropRow = nullptr;
+    QFrame *m_giftClickRow = nullptr;
+    QFrame *m_giftMaxCountRow = nullptr;
+    QFrame *m_giftScaleRow = nullptr;
+    QFrame *m_giftFallSpeedRow = nullptr;
+    QFrame *m_batteryPresetRow = nullptr;
+    QFrame *m_customAccentRow = nullptr;
+    QFrame *m_excludedAppsRow = nullptr;
+    QFrame *m_dimmedAppsRow = nullptr;
+    QFrame *m_dimmedBrightnessRow = nullptr;
+    QFrame *m_idleTimeoutRow = nullptr;
+    QFrame *m_idleFpsCapRow = nullptr;
+
+    // Category 1: Snow & Wind
+    QSlider *m_densitySlider = nullptr;
+    QLabel *m_densityLabel = nullptr;
+
+    QSlider *m_flakeScaleSlider = nullptr;
+    QLabel *m_flakeScaleLabel = nullptr;
+    QComboBox *m_flakeStyleCombo = nullptr;
+
+    QSlider *m_speedSlider = nullptr;
+    QLabel *m_speedLabel = nullptr;
+
+    QSlider *m_windSlider = nullptr;
+    QLabel *m_windLabel = nullptr;
+    QComboBox *m_windModeCombo = nullptr;
+    QCheckBox *m_autoGustsCheck = nullptr;
+
+    QSlider *m_parallaxSlider = nullptr;
+    QLabel *m_parallaxLabel = nullptr;
+
+    QSlider *m_repulsionRadiusSlider = nullptr;
+    QLabel *m_repulsionRadiusLabel = nullptr;
+
+    QSlider *m_repulsionForceSlider = nullptr;
+    QLabel *m_repulsionForceLabel = nullptr;
+    QCheckBox *m_cursorAccumCheck = nullptr;
+
+    // Category 2: Piling & Icicles
+    QSlider *m_accumLimitSlider = nullptr;
+    QLabel *m_accumLimitLabel = nullptr;
+
+    QSlider *m_taskbarOffsetSlider = nullptr;
+    QLabel *m_taskbarOffsetLabel = nullptr;
+    QCheckBox *m_autoTaskbarCheck = nullptr;
+
+    QSlider *m_meltRateSlider = nullptr;
+    QLabel *m_meltRateLabel = nullptr;
+    QCheckBox *m_linkMeltCheck = nullptr;
+    QCheckBox *m_windowSnowCheck = nullptr;
+    QCheckBox *m_windowShakeCheck = nullptr;
+    QCheckBox *m_iciclesCheck = nullptr;
+    QCheckBox *m_topIciclesCheck = nullptr;
+    QCheckBox *m_windowIciclesCheck = nullptr;
+    QSlider *m_icicleScaleSlider = nullptr;
+    QLabel *m_icicleScaleLabel = nullptr;
+
+    // Category 3: Decor & Lights
+    QPushButton *m_lightsTopCheck = nullptr;
+    QPushButton *m_lightsBottomCheck = nullptr;
+    QPushButton *m_lightsLeftCheck = nullptr;
+    QPushButton *m_lightsRightCheck = nullptr;
+    QCheckBox *m_lightsActiveWindowCheck = nullptr;
+    QComboBox *m_lightsThemeCombo = nullptr;
+    QComboBox *m_lightsPatternCombo = nullptr;
+    QSlider *m_lightsScaleSlider = nullptr;
+    QLabel *m_lightsScaleLabel = nullptr;
+    QCheckBox *m_lightsWindCheck = nullptr;
+    QCheckBox *m_audioReactiveCheck = nullptr;
+    QSlider *m_audioSensitivitySlider = nullptr;
+    QLabel *m_audioSensitivityLabel = nullptr;
+    QSlider *m_twinkleSlider = nullptr;
+    QLabel *m_twinkleLabel = nullptr;
+    QSlider *m_frostSlider = nullptr;
+    QLabel *m_frostLabel = nullptr;
+    QSlider *m_brightnessSlider = nullptr;
+    QLabel *m_brightnessLabel = nullptr;
+
+    QCheckBox *m_treeCheck = nullptr;
+    QCheckBox *m_treeWindCheck = nullptr;
+    QSlider *m_treeScaleSlider = nullptr;
+    QLabel *m_treeScaleLabel = nullptr;
+    QCheckBox *m_treeLeftCheck = nullptr;
+    QCheckBox *m_snowmanCheck = nullptr;
+    QCheckBox *m_snowmanWindCheck = nullptr;
+    QComboBox *m_snowmanCornerCombo = nullptr;
+
+    // Category 4: Sleigh & Gifts
+    QCheckBox *m_reindeerCheck = nullptr;
+    QCheckBox *m_giftDropCheck = nullptr;
+    QCheckBox *m_giftClickCheck = nullptr;
+    QPushButton *m_flyReindeerBtn = nullptr;
+    QSlider *m_reindeerIntervalSlider = nullptr;
+    QLabel *m_reindeerIntervalLabel = nullptr;
+    QSlider *m_sleighScaleSlider = nullptr;
+    QLabel *m_sleighScaleLabel = nullptr;
+    QSlider *m_giftMaxCountSlider = nullptr;
+    QLabel *m_giftMaxCountLabel = nullptr;
+    QSlider *m_giftScaleSlider = nullptr;
+    QLabel *m_giftScaleLabel = nullptr;
+    QSlider *m_giftFallSpeedSlider = nullptr;
+    QLabel *m_giftFallSpeedLabel = nullptr;
+
+    // Category 5: Performance & System
+    QComboBox *m_maxFpsCombo = nullptr;
+    QCheckBox *m_vsyncCheck = nullptr;
+    QCheckBox *m_computeShaderCheck = nullptr;
+    QComboBox *m_overlayLayerCombo = nullptr;
+    QCheckBox *m_decorPrimaryOnlyCheck = nullptr;
+    QCheckBox *m_powerAwareCheck = nullptr;
+    QCheckBox *m_pauseScreenLockCheck = nullptr;
+    QCheckBox *m_idleThrottleCheck = nullptr;
+    QSlider *m_idleTimeoutSlider = nullptr;
+    QLabel *m_idleTimeoutLabel = nullptr;
+    QSlider *m_idleFpsCapSlider = nullptr;
+    QLabel *m_idleFpsCapLabel = nullptr;
+    QComboBox *m_batteryPresetCombo = nullptr;
+    QCheckBox *m_autoPauseMediaCheck = nullptr;
+    QCheckBox *m_nightLightCheck = nullptr;
+    QCheckBox *m_accentSyncCheck = nullptr;
+    QPushButton *m_customAccentBtn = nullptr;
+    QLineEdit *m_excludedAppsEdit = nullptr;
+    QCheckBox *m_activeDimmingCheck = nullptr;
+    QLineEdit *m_dimmedAppsEdit = nullptr;
+    QSlider *m_dimmedBrightnessSlider = nullptr;
+    QLabel *m_dimmedBrightnessLabel = nullptr;
+
+    QCheckBox *m_autostartCheck = nullptr;
+    QFrame *m_monitorsSegGroup = nullptr;
+    struct MonitorRowWidgets {
+        QString screenName;
+        QCheckBox *enabledCheck = nullptr;
+        QComboBox *layerCombo = nullptr;
+        QComboBox *decorCombo = nullptr;
+    };
+    std::vector<MonitorRowWidgets> m_monitorRows;
+    QStringList m_cachedMonitorSignatures;
+    QLabel *m_bridgeStatusLabel = nullptr;
+    QPushButton *m_installBridgeBtn = nullptr;
+    QLabel *m_rendererStatusLabel = nullptr;
+    QLabel *m_powerStatusLabel = nullptr;
+    QLabel *m_assetsStatusLabel = nullptr;
+    QCheckBox *m_perfDebugCheck = nullptr;
+    QLabel *m_perfStatsLabel = nullptr;
+    QWidget *m_perfHealthBox = nullptr;
+    QLabel *m_perfHealthLabel = nullptr;
+    QPushButton *m_matchHzBtn = nullptr;
+    QPushButton *m_enableVsyncBtn = nullptr;
+    int m_recommendedHz = 0;
+};

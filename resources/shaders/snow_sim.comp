@@ -1,0 +1,288 @@
+#version 430 core
+
+layout(local_size_x = 128, local_size_y = 1, local_size_z = 1) in;
+
+struct GpuParticle {
+    vec4 posVel; // x, y, vx, vy
+    vec4 phys;   // baseSpeed, size, rotation, rotSpeed
+    vec4 style;  // alpha, softness, phase, flutterFreq
+    vec4 extra;  // flutterAmp, depth, layer (float), spriteIndex
+};
+
+struct SnowInstance {
+    vec4 posSizeRot; // x, y, size, rotation
+    vec4 style;      // alpha, softness, spriteIndex, depth
+};
+
+struct GpuSurface {
+    vec4 rect;  // localX, localY, width, prevLocalY
+    ivec4 meta; // bins, active, isCursor, pad
+};
+
+layout(std430, binding = 0) buffer ParticleBuffer {
+    GpuParticle particles[];
+};
+
+layout(std430, binding = 1) writeonly buffer InstanceBuffer {
+    SnowInstance instances[];
+};
+
+layout(std430, binding = 2) readonly buffer SurfaceBuffer {
+    GpuSurface surfaces[];
+};
+
+layout(std430, binding = 3) buffer DepositBuffer {
+    uint deposits[];
+};
+
+layout(std430, binding = 4) readonly buffer SurfaceHeightBuffer {
+    vec2 surfaceData[]; // x = height, y = scratch
+};
+
+layout(std430, binding = 5) readonly buffer SurfaceVisibilityBuffer {
+    float surfaceVis[]; // 0.0 (occluded) or 1.0 (exposed)
+};
+
+uniform uint uParticleCount;
+uniform float uDt;
+uniform float uTime;
+uniform uint uFrameSeed;
+uniform vec2 uScreenSize;
+uniform int uSurfaceCount;
+uniform int uMaxBins;
+uniform float uBinWidth;
+
+// Simulation parameters
+uniform float uFallSpeed;
+uniform float uFlakeScale;
+uniform float uWindStrength;
+uniform float uTimeWindBase;
+uniform float uParallaxFactor;
+uniform float uRelaxFactor;
+uniform float uAccumLimit;
+uniform int uWindowSnowEnabled;
+
+// Cursor interaction
+uniform int uCursorActive;
+uniform vec2 uCursorPos;
+uniform vec2 uCursorVel;
+uniform float uRepulsionRadius;
+uniform float uRepulsionForce;
+
+uint pcgHash(uint v)
+{
+    uint state = v * 747796405u + 2891336453u;
+    uint word = ((state >> ((state >> 28u) + 4u)) ^ state) * 277803737u;
+    return (word >> 22u) ^ word;
+}
+
+float rand01(inout uint seed)
+{
+    seed = pcgHash(seed);
+    return float(seed & 0x00FFFFFFu) / float(0x01000000u);
+}
+
+void main()
+{
+    uint gid = gl_GlobalInvocationID.x;
+    if (gid >= uParticleCount) {
+        return;
+    }
+
+    GpuParticle p = particles[gid];
+    float x = p.posVel.x;
+    float y = p.posVel.y;
+    float vx = p.posVel.z;
+    float vy = p.posVel.w;
+
+    float baseSpeed = p.phys.x;
+    float size = p.phys.y;
+    float rotation = p.phys.z;
+    float rotSpeed = p.phys.w;
+
+    float alpha = p.style.x;
+    float softness = p.style.y;
+    float phase = p.style.z;
+    float flutterFreq = p.style.w;
+
+    float flutterAmp = p.extra.x;
+    float depth = p.extra.y;
+    int layer = int(p.extra.z + 0.5);
+    float spriteIndex = p.extra.w;
+
+    // Paused / slot-sync pass: write current instances without integrating, depositing, or respawning
+    if (uDt <= 0.0) {
+        float outSize;
+        if (layer == 0) {
+            outSize = size * 0.78 * uFlakeScale;
+        } else {
+            float depthScale = clamp(0.55 + (depth - 0.55) * uParallaxFactor, 0.20, 1.35);
+            outSize = size * (0.72 + 0.28 * depthScale) * uFlakeScale;
+        }
+        SnowInstance inst;
+        inst.posSizeRot = vec4(x, y, outSize, rotation);
+        inst.style = vec4(alpha, softness, spriteIndex, depth);
+        instances[gid] = inst;
+        return;
+    }
+
+    // Shared distant microscopic background layer: skip drag relax, cursor repulsion, rotation, and accumulation
+    if (layer == 0) {
+        float bgWindX = uTimeWindBase * uWindStrength * 0.42;
+        float bgFlutter = sin(uTime * flutterFreq + phase) * flutterAmp * (0.45 + 0.55 * uWindStrength);
+        float bgVx = bgWindX + bgFlutter;
+        float bgVy = baseSpeed * uFallSpeed * 0.56;
+        x += bgVx * uDt;
+        y += bgVy * uDt;
+
+        float margin = 48.0;
+        if (x < -margin) {
+            x += uScreenSize.x + margin * 2.0;
+        } else if (x > uScreenSize.x + margin) {
+            x -= uScreenSize.x + margin * 2.0;
+        }
+        if (y > uScreenSize.y + size + 12.0) {
+            uint rngSeed = gid * 1664525u + uFrameSeed * 2246822519u + 1013904223u;
+            float rx = rand01(rngSeed);
+            float ry = rand01(rngSeed);
+            x = rx * (uScreenSize.x + 80.0) - 40.0;
+            y = -size - ry * 26.0;
+        }
+
+        p.posVel = vec4(x, y, bgVx, bgVy);
+        particles[gid] = p;
+
+        SnowInstance inst;
+        inst.posSizeRot = vec4(x, y, size * 0.78 * uFlakeScale, rotation);
+        inst.style = vec4(alpha, softness, spriteIndex, depth);
+        instances[gid] = inst;
+        return;
+    }
+
+    float prevY = y;
+    float depthScale = clamp(0.55 + (depth - 0.55) * uParallaxFactor, 0.20, 1.35);
+
+    float windAtY = (uTimeWindBase + 11.0 * sin(uTime * 0.28 + y * 0.0038)) * uWindStrength;
+    float windX = windAtY * (0.45 + 0.70 * depthScale);
+    float flutterX = sin(uTime * flutterFreq + phase) * flutterAmp * (0.45 + 0.55 * uWindStrength);
+    float targetVx = windX + flutterX;
+    float targetVy = baseSpeed * uFallSpeed * (0.55 + 0.55 * depthScale);
+
+    vx += (targetVx - vx) * uRelaxFactor;
+    vy += (targetVy - vy) * uRelaxFactor;
+
+    if (uCursorActive == 1 && uRepulsionForce > 0.1) {
+        vec2 d = vec2(x, y) - uCursorPos;
+        float distSq = dot(d, d);
+        float radiusSq = uRepulsionRadius * uRepulsionRadius;
+        if (distSq < radiusSq && distSq > 1e-3) {
+            float dist = sqrt(distSq);
+            vec2 n = d / dist;
+            float falloff = 1.0 - (dist / uRepulsionRadius);
+            falloff *= falloff;
+            float reactivity = 0.35 + 0.65 * depth;
+            float pushPx = clamp(uRepulsionForce * 0.085 * falloff * reactivity * uDt, 0.0, 18.0);
+            x += n.x * pushPx;
+            y += n.y * pushPx;
+
+            vx += n.x * uRepulsionForce * falloff * reactivity * uDt * 5.2;
+            vy += n.y * uRepulsionForce * falloff * reactivity * uDt * 4.5;
+
+            // phase is spawned in [0, 2*pi), so its sine sign is a simple compare
+            float swirlSign = (phase < 3.14159265) ? 1.0 : -1.0;
+            vx += (-n.y * swirlSign) * uRepulsionForce * 0.85 * falloff * reactivity * uDt * 4.0;
+            vy += ( n.x * swirlSign) * uRepulsionForce * 0.85 * falloff * reactivity * uDt * 4.0;
+
+            vx += uCursorVel.x * 0.85 * falloff * reactivity * uDt * 7.0;
+            vy += uCursorVel.y * 0.85 * falloff * reactivity * uDt * 7.0;
+            vx = clamp(vx, -1200.0, 1200.0);
+            vy = clamp(vy, -900.0, 1200.0);
+        }
+    }
+
+    x += vx * uDt;
+    y += vy * uDt;
+    rotation += rotSpeed * uDt;
+
+    float margin = 48.0;
+    if (x < -margin) {
+        x += uScreenSize.x + margin * 2.0;
+    } else if (x > uScreenSize.x + margin) {
+        x -= uScreenSize.x + margin * 2.0;
+    }
+
+    bool respawn = (y > uScreenSize.y + size + 12.0);
+
+    // Accumulation collision test against visible surfaces (top-down order)
+    if (!respawn && uAccumLimit > 0.5) {
+        for (int s = uSurfaceCount - 1; s >= 0; --s) {
+            GpuSurface surf = surfaces[s];
+            if (surf.meta.y == 0 || surf.meta.x <= 0) {
+                continue;
+            }
+            bool isBottom = (s == 0);
+            bool isCursorCap = (surf.meta.z == 1);
+            if (!isBottom && !isCursorCap && (uWindowSnowEnabled == 0 || layer != 2)) {
+                continue;
+            }
+            float surfLimit = isCursorCap ? min(uAccumLimit, 12.0) : uAccumLimit;
+            // Cheap vertical rejection before touching the height/visibility buffers.
+            if (y < surf.rect.y - surfLimit || prevY > max(surf.rect.y, surf.rect.w) + 3.0) {
+                continue;
+            }
+            if (x < surf.rect.x || x >= surf.rect.x + surf.rect.z) {
+                continue;
+            }
+            int bins = surf.meta.x;
+            int bin = clamp(int((x - surf.rect.x) / uBinWidth), 0, bins - 1);
+            int idx = s * uMaxBins + bin;
+            float h = surfaceData[idx].x;
+            float vis = surfaceVis[idx];
+            if (vis < 0.5) {
+                continue;
+            }
+            float surfaceTopY = surf.rect.y - h;
+            float prevSurfaceTopY = surf.rect.w - h;
+            if (prevY <= prevSurfaceTopY + 3.0 && y >= surfaceTopY) {
+                if (h < surfLimit) {
+                    float roleBoost = isBottom ? 1.0 : 2.0;
+                    float gain = (0.75 + 0.55 * depth) * roleBoost * 1000.0;
+                    atomicAdd(deposits[idx], uint(gain * 0.36));
+                    if (bin > 0 && surfaceVis[idx - 1] > 0.5) {
+                        atomicAdd(deposits[idx - 1], uint(gain * 0.22));
+                    }
+                    if (bin + 1 < bins && surfaceVis[idx + 1] > 0.5) {
+                        atomicAdd(deposits[idx + 1], uint(gain * 0.22));
+                    }
+                    if (bin > 1 && surfaceVis[idx - 2] > 0.5) {
+                        atomicAdd(deposits[idx - 2], uint(gain * 0.10));
+                    }
+                    if (bin + 2 < bins && surfaceVis[idx + 2] > 0.5) {
+                        atomicAdd(deposits[idx + 2], uint(gain * 0.10));
+                    }
+                }
+                respawn = true;
+                break;
+            }
+        }
+    }
+
+    if (respawn) {
+        uint rngSeed = gid * 1664525u + uFrameSeed * 2246822519u + 1013904223u;
+        float rx = rand01(rngSeed);
+        float ry = rand01(rngSeed);
+        x = rx * (uScreenSize.x + 80.0) - 40.0;
+        y = -size - ry * 26.0;
+        vx = (uTimeWindBase + 11.0 * sin(uTime * 0.28 + y * 0.0038)) * uWindStrength;
+        vy = baseSpeed * uFallSpeed;
+    }
+
+    p.posVel = vec4(x, y, vx, vy);
+    p.phys.z = rotation;
+    particles[gid] = p;
+
+    SnowInstance inst;
+    inst.posSizeRot = vec4(x, y, size * (0.72 + 0.28 * depthScale) * uFlakeScale, rotation);
+    inst.style = vec4(alpha, softness, spriteIndex, depth);
+    instances[gid] = inst;
+}

@@ -1,0 +1,303 @@
+#version 430 core
+
+layout(local_size_x = 128, local_size_y = 1, local_size_z = 1) in;
+
+struct GpuSurface {
+    vec4 rect;  // localX, localY, width, pad
+    ivec4 meta; // bins, active, isCursor, pad
+};
+
+layout(std430, binding = 2) readonly buffer SurfaceBuffer {
+    GpuSurface surfaces[];
+};
+
+layout(std430, binding = 3) buffer DepositBuffer {
+    uint deposits[];
+};
+
+layout(std430, binding = 4) buffer SurfaceHeightBuffer {
+    vec2 surfaceData[]; // x = height, y = scratch
+};
+
+layout(std430, binding = 5) readonly buffer SurfaceVisibilityBuffer {
+    float surfaceVis[]; // 0.0 (occluded) or 1.0 (exposed)
+};
+
+layout(std430, binding = 6) readonly buffer HeightBackupBuffer {
+    vec2 backupData[];
+};
+
+layout(std430, binding = 7) readonly buffer DepositBackupBuffer {
+    uint backupDeposits[];
+};
+
+layout(rg32f, binding = 0) writeonly uniform image2D uHeightImage;
+
+uniform int uPass; // 0 = consume/melt/drift, 1 = relax/blow-off/store, 2 = resample resized window rows
+uniform ivec4 uResampleInfo[24]; // prevRow, prevBins, newBins, needsResample
+uniform int uSurfaceCount;
+uniform int uMaxBins;
+uniform float uBinWidth;
+uniform float uDt;
+uniform float uTime;
+uniform float uTimeWindBase;
+uniform float uWindStrength;
+uniform float uMeltStep;
+uniform float uGustFactor;
+uniform float uAccumLimit;
+uniform int uCursorActive;
+uniform vec2 uCursorPos;
+uniform float uPlowRadius;
+uniform uint uAvalancheRowBits;
+uniform int uForceStore;
+uniform int uExtraDepositCount;
+uniform ivec2 uExtraDeposits[32];
+
+shared float s_rowWind;
+
+void main()
+{
+    int bin = int(gl_GlobalInvocationID.x);
+    int row = int(gl_GlobalInvocationID.y);
+    // One sin per workgroup (row) instead of one per bin; all invocations must
+    // reach the barrier before any early return.
+    if (gl_LocalInvocationID.x == 0) {
+        if (row < uSurfaceCount) {
+            GpuSurface surf0 = surfaces[row];
+            s_rowWind = (uTimeWindBase + 11.0 * sin(uTime * 0.28 + surf0.rect.y * 0.0038)) * uWindStrength;
+        } else {
+            s_rowWind = 0.0;
+        }
+    }
+    memoryBarrierShared();
+    barrier();
+    if (row >= uSurfaceCount || bin >= uMaxBins) {
+        return;
+    }
+
+    GpuSurface surf = surfaces[row];
+    int bins = surf.meta.x;
+    int idx = row * uMaxBins + bin;
+
+    if (uPass == 2) {
+        ivec4 rInfo = uResampleInfo[row];
+        if (rInfo.w == 0) {
+            return;
+        }
+        int prevRow = rInfo.x;
+        int prevBins = rInfo.y;
+        int newBins = max(1, rInfo.z);
+        if (bin >= newBins) {
+            deposits[idx] = 0u;
+            surfaceData[idx] = vec2(0.0);
+            return;
+        }
+        float h = 0.0;
+        uint dep = 0u;
+        if (prevBins > 0) {
+            if (newBins == 1 || prevBins == 1) {
+                int srcIdx = prevRow * uMaxBins;
+                h = backupData[srcIdx].x;
+                dep = backupDeposits[srcIdx];
+            } else {
+                float srcPos = (float(bin) / float(newBins - 1)) * float(prevBins - 1);
+                int idx0 = clamp(int(floor(srcPos)), 0, prevBins - 1);
+                int idx1 = min(idx0 + 1, prevBins - 1);
+                float f = srcPos - float(idx0);
+                int baseOff = prevRow * uMaxBins;
+                h = mix(backupData[baseOff + idx0].x, backupData[baseOff + idx1].x, f);
+                dep = backupDeposits[baseOff + ((f < 0.5) ? idx0 : idx1)];
+            }
+        }
+        surfaceData[idx] = vec2(h, 0.0);
+        deposits[idx] = dep;
+        return;
+    }
+
+    if (surf.meta.y == 0 || bin >= bins) {
+        if (uPass == 0) {
+            atomicExchange(deposits[idx], 0u);
+            surfaceData[idx].y = 0.0;
+        } else {
+            bool wasNonZero = (surfaceData[idx].x != 0.0);
+            surfaceData[idx] = vec2(0.0);
+            if (uForceStore != 0 || wasNonZero) {
+                imageStore(uHeightImage, ivec2(bin, row), vec4(0.0));
+            }
+        }
+        return;
+    }
+
+    bool isCursorCap = (surf.meta.z == 1);
+    bool isWindow = (row > 0 && !isCursorCap);
+    float surfLimit = isCursorCap ? min(uAccumLimit, 12.0) : uAccumLimit;
+
+    if (uPass == 0) {
+        uint depFixed = atomicExchange(deposits[idx], 0u);
+        bool rowAvalanched = (row > 0 && row < 32 && ((uAvalancheRowBits >> uint(row)) & 1u) != 0u);
+        if (rowAvalanched) {
+            // Skip wind-drift reads from un-cleared neighbor bins so no ghost snow survives an avalanche
+            surfaceData[idx].y = 0.0;
+            return;
+        }
+
+        float depPx = float(depFixed) * 0.001;
+        float vis = surfaceVis[idx];
+
+        // Spread CPU-landed clump deposits across the same 5-bin kernel as SnowSimulation::depositToSurface
+        if (row == 0 && vis > 0.5 && uExtraDepositCount > 0) {
+            int extraCount = min(uExtraDepositCount, 32);
+            for (int k = 0; k < extraCount; ++k) {
+                int dist = abs(bin - uExtraDeposits[k].x);
+                if (dist <= 2) {
+                    float w = (dist == 0) ? 0.36 : ((dist == 1) ? 0.22 : 0.10);
+                    depPx += float(uExtraDeposits[k].y) * 0.001 * w;
+                }
+            }
+        }
+
+        float prevH = surfaceData[idx].x;
+        float heightFactor = 0.08 + 0.92 * clamp(prevH / 6.0, 0.0, 1.35);
+        float h = max(0.0, prevH + depPx - uMeltStep * heightFactor);
+
+        if (uDt > 0.0) {
+            // Wind-driven snowdrift erosion along the surface (amplified during strong gusts)
+            float wind = s_rowWind;
+            float gustMult = (row > 0 && uGustFactor > 0.1) ? (1.0 + 3.8 * uGustFactor) : 1.0;
+            float driftRate = clamp(abs(wind) * 0.0045 * gustMult * uDt, 0.0, 0.24);
+            if (driftRate > 0.0005 && vis > 0.5) {
+                if (wind > 0.0) {
+                    if (bin > 0 && surfaceVis[idx - 1] > 0.5) {
+                        float hPrev = surfaceData[idx - 1].x;
+                        if (hPrev > 0.6) {
+                            h += hPrev * driftRate * 0.92;
+                        }
+                    }
+                    if (prevH > 0.6 && bin + 1 < bins && surfaceVis[idx + 1] > 0.5) {
+                        h = max(0.0, h - prevH * driftRate);
+                    }
+                } else if (wind < 0.0) {
+                    if (bin + 1 < bins && surfaceVis[idx + 1] > 0.5) {
+                        float hNext = surfaceData[idx + 1].x;
+                        if (hNext > 0.6) {
+                            h += hNext * driftRate * 0.92;
+                        }
+                    }
+                    if (prevH > 0.6 && bin > 0 && surfaceVis[idx - 1] > 0.5) {
+                        h = max(0.0, h - prevH * driftRate);
+                    }
+                }
+            }
+
+            if (uCursorActive == 1 && !isCursorCap && uPlowRadius > 1.0 && h > 0.01) {
+                float binX = surf.rect.x + (float(bin) + 0.5) * uBinWidth;
+                float dx = abs(binX - uCursorPos.x);
+                if (dx < uPlowRadius &&
+                    uCursorPos.y >= surf.rect.y - h - 18.0 &&
+                    uCursorPos.y <= surf.rect.y + 22.0) {
+                    float t = clamp(dx / uPlowRadius, 0.0, 1.0);
+                    float vertT = clamp(abs(uCursorPos.y - (surf.rect.y - h * 0.5)) / 24.0, 0.0, 1.0);
+                    float warmth = (1.0 - t) * (1.0 - t) * (1.0 - 0.5 * vertT * vertT);
+                    h = max(0.0, h - 8.6 * warmth * uDt);
+                }
+            }
+        }
+
+        h = clamp(h, 0.0, surfLimit);
+        surfaceData[idx].y = h;
+    } else {
+        float hCenter = surfaceData[idx].y;
+        float finalH = hCenter;
+        float vis = surfaceVis[idx];
+
+        if (uDt > 0.0) {
+            float hLeft = (bin > 0) ? surfaceData[idx - 1].y : hCenter;
+            float hRight = (bin + 1 < bins) ? surfaceData[idx + 1].y : hCenter;
+
+            const float maxSlope = 0.52;
+            float relaxRate = clamp(12.5 * uDt, 0.0, 0.24);
+            float delta = 0.0;
+            if (hLeft - hCenter > maxSlope) {
+                delta += (hLeft - hCenter - maxSlope) * relaxRate;
+            } else if (hCenter - hLeft > maxSlope) {
+                delta -= (hCenter - hLeft - maxSlope) * relaxRate;
+            }
+            if (hRight - hCenter > maxSlope) {
+                delta += (hRight - hCenter - maxSlope) * relaxRate;
+            } else if (hCenter - hRight > maxSlope) {
+                delta -= (hCenter - hRight - maxSlope) * relaxRate;
+            }
+
+            finalH = clamp(hCenter + delta, 0.0, surfLimit);
+
+            // Strong gust blow-off from open windows down to taskbar (row 0)
+            if (isWindow && uGustFactor > 0.25 && finalH > 0.45 && vis > 0.5) {
+                float blowOffRate = clamp(0.45 * uGustFactor * uWindStrength * uDt, 0.0, 0.06);
+                float loss = finalH * blowOffRate;
+                finalH -= loss;
+                GpuSurface bottomSurf = surfaces[0];
+                if ((bin & 1) == 0 && bottomSurf.meta.x > 0 && loss > 0.004) {
+                    float worldX = surf.rect.x + (float(bin) + 0.5) * uBinWidth;
+                    if (worldX >= bottomSurf.rect.x && worldX < bottomSurf.rect.x + bottomSurf.rect.z) {
+                        int bBin = clamp(int((worldX - bottomSurf.rect.x) / uBinWidth), 0, bottomSurf.meta.x - 1);
+                        atomicAdd(deposits[bBin], uint(loss * 1700.0));
+                    }
+                }
+            }
+        }
+
+        // Natural parabolic height rounding on open window ends + rounded-corner inset + edge spilloff
+        if (row > 0) {
+            if (isWindow && bins >= 14) {
+                int endDist = min(bin, bins - 1 - bin);
+                if (endDist < 6) {
+                    float capH = 0.0;
+                    if (endDist >= 2) {
+                        float tEnd = float(endDist - 1) / 5.0;
+                        capH = uAccumLimit * tEnd * (2.0 - tEnd);
+                    } else if (endDist == 1) {
+                        capH = uAccumLimit * 0.08;
+                    }
+                    float excess = max(0.0, finalH - capH);
+                    finalH = min(finalH, capH);
+                    if (uDt > 0.0 && excess > 0.005 && vis > 0.5) {
+                        GpuSurface bottomSurf = surfaces[0];
+                        if (bottomSurf.meta.x > 0) {
+                            float halfBin = 0.5 * uBinWidth;
+                            float edgeX = (bin < 6) ? (surf.rect.x + halfBin)
+                                                    : (surf.rect.x + surf.rect.z - halfBin);
+                            if (edgeX >= bottomSurf.rect.x && edgeX < bottomSurf.rect.x + bottomSurf.rect.z) {
+                                int bBin = clamp(int((edgeX - bottomSurf.rect.x) / uBinWidth), 0, bottomSurf.meta.x - 1);
+                                atomicAdd(deposits[bBin], uint(excess * 900.0));
+                            }
+                        }
+                    }
+                }
+            } else if (uDt > 0.0 && (bin == 0 || bin == bins - 1) && finalH > 0.9 && vis > 0.5) {
+                float spill = (finalH - 0.9) * clamp(3.6 * uDt, 0.0, 0.25);
+                finalH -= spill;
+                if (isWindow && spill > 0.005) {
+                    GpuSurface bottomSurf = surfaces[0];
+                    if (bottomSurf.meta.x > 0) {
+                        float halfBin = 0.5 * uBinWidth;
+                        float edgeX = (bin == 0) ? (surf.rect.x + halfBin)
+                                                 : (surf.rect.x + surf.rect.z - halfBin);
+                        if (edgeX >= bottomSurf.rect.x && edgeX < bottomSurf.rect.x + bottomSurf.rect.z) {
+                            int bBin = clamp(int((edgeX - bottomSurf.rect.x) / uBinWidth), 0, bottomSurf.meta.x - 1);
+                            atomicAdd(deposits[bBin], uint(spill * 900.0));
+                        }
+                    }
+                }
+            }
+        }
+
+        float oldFinalH = surfaceData[idx].x;
+        surfaceData[idx].x = finalH;
+        // Dry cells are by far the common case on most surfaces; skip the image
+        // store when the final height did not change, unless a visibility/layout
+        // refresh requires rewriting the whole image row.
+        if (uForceStore != 0 || finalH != oldFinalH) {
+            imageStore(uHeightImage, ivec2(bin, row), vec4(finalH, vis, 0.0, 0.0));
+        }
+    }
+}

@@ -1,0 +1,12 @@
+[Desktop Entry]
+Type=Application
+Name=Linux Snow
+GenericName=Desktop Snow Overlay
+Comment=Hardware-accelerated Wayland snow and festive lights overlay for KDE Plasma 6
+Exec=linux-snow
+Icon=linux-snow
+Terminal=false
+Categories=Utility;Amusement;Qt;KDE;
+Keywords=snow;christmas;winter;overlay;wayland;kde;
+StartupNotify=false
+SingleMainWindow=true

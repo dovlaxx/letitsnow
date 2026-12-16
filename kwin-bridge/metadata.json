@@ -1,0 +1,17 @@
+{
+    "KPackageStructure": "KWin/Script",
+    "KPlugin": {
+        "Authors": [
+            {
+                "Name": "Linux Snow Contributors"
+            }
+        ],
+        "Description": "Forwards cursor coordinates and visible window top edges to the Linux Snow Wayland overlay via D-Bus.",
+        "Icon": "weather-snow",
+        "Id": "linux-snow-bridge",
+        "License": "MIT",
+        "Name": "Linux Snow KWin Bridge",
+        "Version": "1.0.0"
+    },
+    "X-Plasma-API": "javascript"
+}

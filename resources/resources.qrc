@@ -1,0 +1,17 @@
+<RCC>
+    <qresource prefix="/">
+        <file>shaders/snow.vert</file>
+        <file>shaders/snow.frag</file>
+        <file>shaders/snow_sim.comp</file>
+        <file>shaders/snow_accum.comp</file>
+        <file>shaders/accumulation.vert</file>
+        <file>shaders/accumulation.frag</file>
+        <file>shaders/sprite.vert</file>
+        <file>shaders/sprite.frag</file>
+        <file>shaders/lights.frag</file>
+        <file>shaders/tree.frag</file>
+        <file>shaders/frost.frag</file>
+        <file>shaders/icicles.frag</file>
+        <file>shaders/gift.frag</file>
+    </qresource>
+</RCC>

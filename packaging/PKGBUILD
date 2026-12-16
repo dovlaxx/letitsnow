@@ -1,0 +1,40 @@
+# Maintainer: Linux Snow Contributors
+pkgname=linux-snow
+pkgver=1.0.0
+pkgrel=1
+pkgdesc="Hardware-accelerated OpenGL 3.3 Core snow & festive overlay for KDE Plasma 6 Wayland"
+arch=('x86_64')
+url="https://github.com/linux-snow/linux-snow"
+license=('MIT')
+depends=(
+    'qt6-base'
+    'qt6-wayland'
+    'layer-shell-qt'
+    'mesa'
+    'egl-wayland'
+)
+makedepends=(
+    'cmake'
+    'ninja'
+    'pkgconf'
+)
+optdepends=(
+    'kwin: KDE Plasma 6 window & cursor D-Bus bridge support'
+)
+
+build() {
+    cmake -B "$srcdir/build" -S "$startdir/.." \
+        -G Ninja \
+        -DCMAKE_BUILD_TYPE=Release \
+        -DCMAKE_INSTALL_PREFIX=/usr
+    cmake --build "$srcdir/build"
+}
+
+check() {
+    ctest --test-dir "$srcdir/build" --output-on-failure
+}
+
+package() {
+    DESTDIR="$pkgdir" cmake --install "$srcdir/build"
+    install -Dm644 "$startdir/../LICENSE" "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
+}

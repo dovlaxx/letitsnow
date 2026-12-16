@@ -1,0 +1,1556 @@
+#include "AppController.h"
+
+#include <QApplication>
+#include <QDBusConnection>
+#include <QDBusConnectionInterface>
+#include <QDBusMessage>
+#include <QDBusPendingCall>
+#include <QDBusPendingCallWatcher>
+#include <QDBusPendingReply>
+#include <QDBusVariant>
+#include <QDebug>
+#include <QDir>
+#include <QFile>
+#include <QFileInfo>
+#include <QSaveFile>
+#include <QGuiApplication>
+#include <QRegularExpression>
+#include <QStringList>
+#include <algorithm>
+#include <chrono>
+#include <cmath>
+
+namespace {
+
+template <typename Callback>
+void readDBusPropertyAsync(QObject *context,
+                           const QDBusConnection &bus,
+                           const QString &service,
+                           const QString &path,
+                           const QString &iface,
+                           const QString &prop,
+                           Callback &&onValue)
+{
+    if (!bus.isConnected()) {
+        return;
+    }
+    QDBusMessage msg = QDBusMessage::createMethodCall(
+        service, path, QStringLiteral("org.freedesktop.DBus.Properties"), QStringLiteral("Get"));
+    msg << iface << prop;
+    QDBusPendingCall pending = bus.asyncCall(msg, 500);
+    auto *watcher = new QDBusPendingCallWatcher(pending, context);
+    QObject::connect(watcher, &QDBusPendingCallWatcher::finished, context,
+                     [watcher, fn = std::forward<Callback>(onValue)](QDBusPendingCallWatcher *) {
+                         watcher->deleteLater();
+                         QDBusPendingReply<QDBusVariant> reply = *watcher;
+                         if (!reply.isError()) {
+                             fn(reply.value().variant());
+                         }
+                     });
+}
+
+} // namespace
+
+AppController::AppController(QObject *parent)
+    : QObject(parent)
+    , m_config(SnowConfig::load())
+    , m_dbusBridge(this)
+    , m_wlrootsBridge(this)
+    , m_idleMonitor(this)
+    , m_tray(this)
+{
+    m_kwinButtonLayout = loadKWinButtonLayout();
+    rebuildExcludedRegexCache();
+    rebuildDimmedRegexCache();
+}
+
+AppController::~AppController()
+{
+    unloadDynamicKWinBridge();
+    m_overlays.clear();
+}
+
+void AppController::start(bool startPaused,
+                          bool openSettingsOnStart,
+                          int computeCliOverride,
+                          const QString &initialPreset,
+                          bool perfDebugCliOverride)
+{
+    m_computeCliOverride = computeCliOverride;
+    m_perfDebugCliOverride = perfDebugCliOverride;
+    m_manualPaused = startPaused;
+    m_tray.setPaused(m_manualPaused);
+    if (!initialPreset.isEmpty()) {
+        SnowConfig resolved;
+        bool isBuiltIn = false;
+        if (SnowConfig::resolvePreset(initialPreset, resolved, &isBuiltIn)) {
+            if (isBuiltIn) {
+                SnowConfig merged = resolved;
+                merged.flakeScale = m_config.flakeScale;
+                merged.snowflakeStyle = m_config.snowflakeStyle;
+                merged.autoGustsEnabled = m_config.autoGustsEnabled;
+                merged.windowSnowEnabled = m_config.windowSnowEnabled;
+                merged.topIciclesEnabled = m_config.topIciclesEnabled;
+                merged.windowIciclesEnabled = m_config.windowIciclesEnabled;
+                merged.icicleScale = m_config.icicleScale;
+                merged.taskbarOffset = m_config.taskbarOffset;
+                merged.autoDetectTaskbar = m_config.autoDetectTaskbar;
+                merged.lightsScale = m_config.lightsScale;
+                merged.lightsWindEnabled = m_config.lightsWindEnabled;
+                merged.audioReactiveLightsEnabled = m_config.audioReactiveLightsEnabled;
+                merged.audioReactiveSensitivity = m_config.audioReactiveSensitivity;
+                merged.reindeerEnabled = m_config.reindeerEnabled;
+                merged.reindeerIntervalSec = m_config.reindeerIntervalSec;
+                merged.sleighScale = m_config.sleighScale;
+                merged.sleighGiftDropEnabled = m_config.sleighGiftDropEnabled;
+                merged.giftMaxCount = m_config.giftMaxCount;
+                merged.giftScale = m_config.giftScale;
+                merged.giftFallSpeed = m_config.giftFallSpeed;
+                merged.giftClickEnabled = m_config.giftClickEnabled;
+                merged.treeEnabled = m_config.treeEnabled;
+                merged.treeWindEnabled = m_config.treeWindEnabled;
+                merged.treeScale = m_config.treeScale;
+                merged.treeOnLeft = m_config.treeOnLeft;
+                merged.snowmanEnabled = m_config.snowmanEnabled;
+                merged.snowmanWindEnabled = m_config.snowmanWindEnabled;
+                merged.snowmanCorner = m_config.snowmanCorner;
+                merged.overlayBrightness = m_config.overlayBrightness;
+                merged.nightLightSync = m_config.nightLightSync;
+                merged.accentColorSync = m_config.accentColorSync;
+                merged.customAccentColor = m_config.customAccentColor;
+                merged.maxFps = m_config.maxFps;
+                merged.vsyncEnabled = m_config.vsyncEnabled;
+                merged.computeShaderEnabled = m_config.computeShaderEnabled;
+                merged.perfDebugEnabled = m_config.perfDebugEnabled;
+                merged.behindWindows = m_config.behindWindows;
+                merged.decorPrimaryOnly = m_config.decorPrimaryOnly;
+                merged.powerAwareThrottling = m_config.powerAwareThrottling;
+                merged.batteryPreset = m_config.batteryPreset;
+                merged.autoPauseOnMedia = m_config.autoPauseOnMedia;
+                merged.excludedAppClasses = m_config.excludedAppClasses;
+                merged.activeWindowDimmingEnabled = m_config.activeWindowDimmingEnabled;
+                merged.dimmedAppClasses = m_config.dimmedAppClasses;
+                merged.dimmedOverlayBrightness = m_config.dimmedOverlayBrightness;
+                merged.pauseOnScreenLock = m_config.pauseOnScreenLock;
+                merged.idleThrottleEnabled = m_config.idleThrottleEnabled;
+                merged.idleTimeoutSec = m_config.idleTimeoutSec;
+                merged.idleFpsCap = m_config.idleFpsCap;
+                merged.disabledMonitors = m_config.disabledMonitors;
+                merged.monitorOverrides = m_config.monitorOverrides;
+                m_config = merged;
+            } else {
+                m_config = resolved;
+            }
+            m_config.clamp();
+            m_config.save();
+            rebuildExcludedRegexCache();
+            rebuildDimmedRegexCache();
+        }
+    }
+    m_dbusBridge.setTelemetryProvider([this]() {
+        if (m_overlays.empty()) {
+            return QStringLiteral("No active overlay windows.");
+        }
+        QStringList parts;
+        parts.reserve(static_cast<int>(m_overlays.size()));
+        for (const auto &overlay : m_overlays) {
+            parts.push_back(overlay->telemetrySnapshot());
+        }
+        return parts.join(QStringLiteral("\n"));
+    });
+    m_dbusBridge.registerService();
+
+    connect(&m_dbusBridge, &DBusBridge::cursorMoved, this, [this](const QPointF &pos) {
+        m_idleMonitor.reportActivity();
+        for (auto &overlay : m_overlays) {
+            overlay->setCursorGlobal(pos);
+        }
+    });
+
+    connect(&m_dbusBridge, &DBusBridge::windowsChanged, this, [this](const QVector<WindowSurfaceInfo> &windows) {
+        for (auto &overlay : m_overlays) {
+            overlay->setWindowsGlobal(windows);
+        }
+    });
+
+    connect(&m_dbusBridge, &DBusBridge::docksChanged, this, [this](const QVector<QRectF> &docks) {
+        for (auto &overlay : m_overlays) {
+            overlay->setDocksGlobal(docks);
+        }
+    });
+
+    connect(&m_dbusBridge, &DBusBridge::activeWindowRectChanged,
+            this, &AppController::onActiveWindowRectChanged);
+
+    connect(&m_dbusBridge, &DBusBridge::bridgeConnectedChanged, this, [this](bool connected) {
+        if (m_settingsDialog) {
+            m_settingsDialog->setKWinBridgeConnected(connected);
+        }
+    });
+
+    connect(&m_dbusBridge, &DBusBridge::togglePauseRequested, this, &AppController::onTogglePause);
+    connect(&m_dbusBridge, &DBusBridge::setPausedRequested, this, &AppController::setManualPaused);
+    connect(&m_dbusBridge, &DBusBridge::clearSnowRequested, this, &AppController::onClearSnow);
+    connect(&m_dbusBridge, &DBusBridge::triggerReindeerRequested, this, &AppController::onTriggerReindeer);
+    connect(&m_dbusBridge, &DBusBridge::triggerGustRequested, this, &AppController::onTriggerGust);
+    connect(&m_dbusBridge, &DBusBridge::presetRequested, this, &AppController::onPresetRequested);
+    connect(&m_dbusBridge, &DBusBridge::openSettingsRequested, this, &AppController::onOpenSettings);
+    connect(&m_dbusBridge, &DBusBridge::quitRequested, qApp, &QCoreApplication::quit);
+
+    connect(&m_wlrootsBridge, &WlrootsBridge::cursorMoved, this, [this](const QPointF &pos) {
+        m_idleMonitor.reportActivity();
+        for (auto &overlay : m_overlays) {
+            overlay->setCursorGlobal(pos);
+        }
+    });
+    connect(&m_wlrootsBridge, &WlrootsBridge::windowsChanged, this, [this](const QVector<WindowSurfaceInfo> &windows) {
+        for (auto &overlay : m_overlays) {
+            overlay->setWindowsGlobal(windows);
+        }
+    });
+    connect(&m_wlrootsBridge, &WlrootsBridge::docksChanged, this, [this](const QVector<QRectF> &docks) {
+        for (auto &overlay : m_overlays) {
+            overlay->setDocksGlobal(docks);
+        }
+    });
+    connect(&m_wlrootsBridge, &WlrootsBridge::activeWindowRectChanged,
+            this, &AppController::onActiveWindowRectChanged);
+    connect(&m_wlrootsBridge, &WlrootsBridge::bridgeConnectedChanged, this, [this](bool connected) {
+        if (m_settingsDialog) {
+            m_settingsDialog->setKWinBridgeConnected(connected || m_dbusBridge.hasKWinBridgeTraffic());
+        }
+    });
+
+    // Pause automatically while KDE session / screen locker is active
+    QDBusConnection::sessionBus().connect(
+        QStringLiteral("org.freedesktop.ScreenSaver"),
+        QStringLiteral("/ScreenSaver"),
+        QStringLiteral("org.freedesktop.ScreenSaver"),
+        QStringLiteral("ActiveChanged"),
+        this,
+        SLOT(onScreenLockChanged(bool)));
+
+    connect(&m_idleMonitor, &IdleMonitor::idleChanged, this, [this](bool idle) {
+        if (m_userIdle == idle) {
+            return;
+        }
+        m_userIdle = idle;
+        applyPowerProfileToOverlays();
+    });
+    m_idleMonitor.configure(m_config.idleThrottleEnabled, m_config.idleTimeoutSec);
+
+    setupPowerAndGameModeMonitors();
+    ensureKWinBridgeLoaded();
+    {
+        QDBusConnection bus = QDBusConnection::sessionBus();
+        const bool hasKWin = bus.isConnected() && bus.interface() &&
+                             bus.interface()->isServiceRegistered(QStringLiteral("org.kde.KWin"));
+        if (!hasKWin && m_wlrootsBridge.start()) {
+            qInfo() << "[linux-snow] Compositor IPC bridge active:" << m_wlrootsBridge.backendName();
+        }
+    }
+    setupFileWatchers();
+
+    // Tray actions
+    connect(&m_tray, &TrayController::togglePauseRequested, this, &AppController::onTogglePause);
+    connect(&m_tray, &TrayController::openSettingsRequested, this, &AppController::onOpenSettings);
+    connect(&m_tray, &TrayController::clearSnowRequested, this, &AppController::onClearSnow);
+    connect(&m_tray, &TrayController::triggerReindeerRequested, this, &AppController::onTriggerReindeer);
+    connect(&m_tray, &TrayController::triggerGustRequested, this, &AppController::onTriggerGust);
+    connect(&m_tray, &TrayController::reloadAssetsRequested, this, &AppController::onReloadAssets);
+    connect(&m_tray, &TrayController::presetSelected, this, &AppController::applyWeatherPresetMerged);
+    connect(&m_tray, &TrayController::customPresetSelected,
+            this, &AppController::onCustomPresetSelected);
+    connect(&m_tray, &TrayController::vsyncToggled, this, [this](bool enabled) {
+        if (m_config.vsyncEnabled != enabled) {
+            SnowConfig next = m_config;
+            next.vsyncEnabled = enabled;
+            onConfigChanged(next);
+            if (m_settingsDialog) {
+                m_settingsDialog->setConfig(m_config);
+            }
+        }
+    });
+    connect(&m_tray, &TrayController::perfDebugToggled, this, [this](bool enabled) {
+        if (m_config.perfDebugEnabled != enabled) {
+            SnowConfig next = m_config;
+            next.perfDebugEnabled = enabled;
+            onConfigChanged(next);
+            if (m_settingsDialog) {
+                m_settingsDialog->setConfig(m_config);
+            }
+        }
+    });
+    connect(&m_tray, &TrayController::maxFpsSelected, this, [this](int maxFps) {
+        if (m_config.maxFps != maxFps) {
+            SnowConfig next = m_config;
+            next.maxFps = maxFps;
+            onConfigChanged(next);
+            if (m_settingsDialog) {
+                m_settingsDialog->setConfig(m_config);
+            }
+        }
+    });
+    connect(&m_tray, &TrayController::quitRequested, qApp, &QCoreApplication::quit);
+    m_tray.syncConfig(m_config);
+    m_tray.show();
+
+    qApp->installEventFilter(this);
+
+    // Multi-monitor setup + hotplugging
+    const QList<QScreen *> screens = QGuiApplication::screens();
+    for (QScreen *screen : screens) {
+        createOverlayForScreen(screen);
+    }
+
+    connect(qGuiApp, &QGuiApplication::screenAdded, this, &AppController::onScreenAdded);
+    connect(qGuiApp, &QGuiApplication::screenRemoved, this, &AppController::onScreenRemoved);
+
+    // Idle-zero analytical sleigh scheduling (single-shot wait/finish timer, no 16ms polling)
+    m_sleighWaitTimer.setSingleShot(true);
+    connect(&m_sleighWaitTimer, &QTimer::timeout, this, [this]() {
+        if (m_sleighFlight.active) {
+            onFinishSleighFlight();
+        } else {
+            onStartSleighFlight();
+        }
+    });
+
+    if (m_config.reindeerEnabled && !m_manualPaused && !m_autoPausedByMedia && !m_gameModeActive) {
+        scheduleNextSleighFlight(5000);
+    }
+    updateAudioMonitorState();
+    if (openSettingsOnStart) {
+        QTimer::singleShot(0, this, &AppController::onOpenSettings);
+    }
+
+    QTimer::singleShot(3000, this, [this]() {
+        if (!m_dbusBridge.hasKWinBridgeTraffic() && !m_wlrootsBridge.isConnected()) {
+            qInfo() << "[linux-snow] KWin 6 bridge not detected yet — run ./kwin-bridge/install.sh "
+                       "(or click 'Install / Reload KWin 6 Bridge' in Settings) for mouse swirl & window-top snow.";
+        }
+    });
+}
+
+void AppController::ensureKWinBridgeLoaded()
+{
+    QDBusConnection bus = QDBusConnection::sessionBus();
+    if (!bus.isConnected() || !bus.interface() ||
+        !bus.interface()->isServiceRegistered(QStringLiteral("org.kde.KWin"))) {
+        return;
+    }
+
+    QFile resFile(QStringLiteral(":/kwin-bridge/main.js"));
+    if (!resFile.open(QIODevice::ReadOnly)) {
+        return;
+    }
+    const QByteArray scriptBytes = resFile.readAll();
+
+    const QString scriptDir = QFileInfo(SnowConfig::configFilePath()).absolutePath() +
+                              QStringLiteral("/kwin-bridge");
+    QDir().mkpath(scriptDir);
+    const QString scriptPath = scriptDir + QStringLiteral("/main.js");
+
+    QSaveFile out(scriptPath);
+    if (!out.open(QIODevice::WriteOnly)) {
+        return;
+    }
+    out.write(scriptBytes);
+    if (!out.commit()) {
+        return;
+    }
+
+    const QString runtimePluginId = QStringLiteral("linux-snow-runtime");
+    auto unloadById = [&bus](const QString &id) {
+        QDBusMessage unloadMsg = QDBusMessage::createMethodCall(
+            QStringLiteral("org.kde.KWin"),
+            QStringLiteral("/Scripting"),
+            QStringLiteral("org.kde.kwin.Scripting"),
+            QStringLiteral("unloadScript"));
+        unloadMsg << id;
+        bus.call(unloadMsg, QDBus::NoBlock);
+    };
+    unloadById(QStringLiteral("linux-snow-bridge"));
+    unloadById(runtimePluginId);
+
+    auto startLoadedScript = [this, bus, scriptPath](int scriptId) mutable {
+        m_dynamicallyLoadedKWinScript = true;
+        m_loadedKWinScriptId = scriptId;
+        const QString scriptObjPath = QStringLiteral("/Scripting/Script%1").arg(scriptId);
+        QDBusMessage runMsg = QDBusMessage::createMethodCall(
+            QStringLiteral("org.kde.KWin"),
+            scriptObjPath,
+            QStringLiteral("org.kde.kwin.Script"),
+            QStringLiteral("run"));
+        QDBusPendingCall runPending = bus.asyncCall(runMsg, 500);
+        auto *runWatcher = new QDBusPendingCallWatcher(runPending, this);
+        connect(runWatcher, &QDBusPendingCallWatcher::finished, this,
+                [bus, scriptObjPath, scriptPath](QDBusPendingCallWatcher *w) {
+                    w->deleteLater();
+                    if (w->reply().type() == QDBusMessage::ErrorMessage) {
+                        qWarning() << "[linux-snow] KWin Script.run() error on" << scriptObjPath << ":"
+                                   << w->reply().errorMessage();
+                        QDBusMessage startMsg = QDBusMessage::createMethodCall(
+                            QStringLiteral("org.kde.KWin"),
+                            QStringLiteral("/Scripting"),
+                            QStringLiteral("org.kde.kwin.Scripting"),
+                            QStringLiteral("start"));
+                        QDBusConnection copyBus = bus;
+                        copyBus.call(startMsg, QDBus::NoBlock);
+                    } else {
+                        qInfo() << "[linux-snow] Auto-loaded and started KWin 6 bridge script:"
+                                << scriptObjPath << scriptPath;
+                    }
+                });
+    };
+
+    QDBusMessage loadMsg = QDBusMessage::createMethodCall(
+        QStringLiteral("org.kde.KWin"),
+        QStringLiteral("/Scripting"),
+        QStringLiteral("org.kde.kwin.Scripting"),
+        QStringLiteral("loadScript"));
+    loadMsg << scriptPath << runtimePluginId;
+    QDBusPendingCall loadPending = bus.asyncCall(loadMsg, 500);
+    auto *loadWatcher = new QDBusPendingCallWatcher(loadPending, this);
+    connect(loadWatcher, &QDBusPendingCallWatcher::finished, this,
+            [this, bus, scriptPath, startLoadedScript](QDBusPendingCallWatcher *w) mutable {
+                w->deleteLater();
+                const QDBusMessage reply = w->reply();
+                const int scriptId = (reply.type() == QDBusMessage::ReplyMessage && !reply.arguments().isEmpty())
+                                         ? reply.arguments().at(0).toInt()
+                                         : -1;
+                if (scriptId >= 0) {
+                    startLoadedScript(scriptId);
+                    return;
+                }
+
+                QDBusMessage fallbackLoad = QDBusMessage::createMethodCall(
+                    QStringLiteral("org.kde.KWin"),
+                    QStringLiteral("/Scripting"),
+                    QStringLiteral("org.kde.kwin.Scripting"),
+                    QStringLiteral("loadScript"));
+                fallbackLoad << scriptPath;
+                QDBusPendingCall fbPending = bus.asyncCall(fallbackLoad, 500);
+                auto *fbWatcher = new QDBusPendingCallWatcher(fbPending, this);
+                connect(fbWatcher, &QDBusPendingCallWatcher::finished, this,
+                        [startLoadedScript](QDBusPendingCallWatcher *fw) mutable {
+                            fw->deleteLater();
+                            const QDBusMessage fbReply = fw->reply();
+                            const int fbId = (fbReply.type() == QDBusMessage::ReplyMessage && !fbReply.arguments().isEmpty())
+                                                 ? fbReply.arguments().at(0).toInt()
+                                                 : -1;
+                            if (fbId >= 0) {
+                                startLoadedScript(fbId);
+                            } else {
+                                qWarning() << "[linux-snow] Failed to auto-load KWin 6 bridge via D-Bus:"
+                                           << fbReply.errorMessage();
+                            }
+                        });
+            });
+}
+
+void AppController::unloadDynamicKWinBridge()
+{
+    if (!m_dynamicallyLoadedKWinScript) {
+        return;
+    }
+    m_dynamicallyLoadedKWinScript = false;
+    const int scriptId = m_loadedKWinScriptId;
+    m_loadedKWinScriptId = -1;
+    QDBusConnection bus = QDBusConnection::sessionBus();
+    if (!bus.isConnected()) {
+        return;
+    }
+    if (scriptId >= 0) {
+        QDBusMessage stopMsg = QDBusMessage::createMethodCall(
+            QStringLiteral("org.kde.KWin"),
+            QStringLiteral("/Scripting/Script%1").arg(scriptId),
+            QStringLiteral("org.kde.kwin.Script"),
+            QStringLiteral("stop"));
+        bus.call(stopMsg, QDBus::NoBlock);
+    }
+    QDBusMessage unloadMsg = QDBusMessage::createMethodCall(
+        QStringLiteral("org.kde.KWin"),
+        QStringLiteral("/Scripting"),
+        QStringLiteral("org.kde.kwin.Scripting"),
+        QStringLiteral("unloadScript"));
+    unloadMsg << QStringLiteral("linux-snow-runtime");
+    bus.call(unloadMsg, QDBus::NoBlock);
+}
+
+void AppController::setupFileWatchers()
+{
+    m_assetsReloadDebounce.setSingleShot(true);
+    m_assetsReloadDebounce.setInterval(150);
+    connect(&m_assetsReloadDebounce, &QTimer::timeout, this, &AppController::onReloadAssets);
+
+    m_configReloadDebounce.setSingleShot(true);
+    m_configReloadDebounce.setInterval(150);
+    connect(&m_configReloadDebounce, &QTimer::timeout, this, &AppController::onReloadConfigFromDisk);
+
+    const QString cfgPath = SnowConfig::configFilePath();
+    const QString cfgDir = QFileInfo(cfgPath).absolutePath();
+    QDir().mkpath(cfgDir);
+    m_fileWatcher.addPath(cfgDir);
+    if (QFileInfo::exists(cfgPath)) {
+        m_fileWatcher.addPath(cfgPath);
+    }
+    const QString kwinrcPath = qEnvironmentVariable("XDG_CONFIG_HOME",
+                                                    QDir::homePath() + QStringLiteral("/.config")) +
+                               QStringLiteral("/kwinrc");
+    if (QFileInfo::exists(kwinrcPath)) {
+        m_fileWatcher.addPath(kwinrcPath);
+    }
+
+    const QStringList assetDirs = m_textures.allExistingAssetDirs();
+    if (!assetDirs.isEmpty()) {
+        m_fileWatcher.addPaths(assetDirs);
+    }
+
+    connect(&m_fileWatcher, &QFileSystemWatcher::directoryChanged, this, [this, cfgDir](const QString &dir) {
+        if (dir == cfgDir) {
+            for (const QString &assetDir : m_textures.allExistingAssetDirs()) {
+                if (!m_fileWatcher.directories().contains(assetDir)) {
+                    m_fileWatcher.addPath(assetDir);
+                    m_assetsReloadDebounce.start();
+                }
+            }
+            if (!m_lastSelfSaveTimer.isValid() || m_lastSelfSaveTimer.elapsed() >= 450) {
+                m_configReloadDebounce.start();
+            }
+        } else {
+            m_assetsReloadDebounce.start();
+        }
+    });
+
+    connect(&m_fileWatcher, &QFileSystemWatcher::fileChanged, this, [this, cfgPath, kwinrcPath](const QString &file) {
+        if (file == cfgPath) {
+            if (!m_lastSelfSaveTimer.isValid() || m_lastSelfSaveTimer.elapsed() >= 450) {
+                m_configReloadDebounce.start();
+            }
+            if (QFileInfo::exists(cfgPath) && !m_fileWatcher.files().contains(cfgPath)) {
+                m_fileWatcher.addPath(cfgPath);
+            }
+        } else if (file == kwinrcPath) {
+            reloadKWinButtonLayout();
+            if (QFileInfo::exists(kwinrcPath) && !m_fileWatcher.files().contains(kwinrcPath)) {
+                m_fileWatcher.addPath(kwinrcPath);
+            }
+        } else {
+            m_assetsReloadDebounce.start();
+        }
+    });
+}
+
+void AppController::setupPowerAndGameModeMonitors()
+{
+    QDBusConnection sysBus = QDBusConnection::systemBus();
+    if (sysBus.isConnected()) {
+        readDBusPropertyAsync(
+            this,
+            sysBus,
+            QStringLiteral("org.freedesktop.UPower"),
+            QStringLiteral("/org/freedesktop/UPower"),
+            QStringLiteral("org.freedesktop.UPower"),
+            QStringLiteral("OnBattery"),
+            [this](const QVariant &val) {
+                if (val.isValid()) {
+                    m_onBattery = val.toBool();
+                    applyPowerProfileToOverlays();
+                }
+            });
+
+        readDBusPropertyAsync(
+            this,
+            sysBus,
+            QStringLiteral("net.hadess.PowerProfiles"),
+            QStringLiteral("/net/hadess/PowerProfiles"),
+            QStringLiteral("net.hadess.PowerProfiles"),
+            QStringLiteral("ActiveProfile"),
+            [this](const QVariant &val) {
+                if (val.isValid()) {
+                    m_powerProfile = val.toString();
+                    applyPowerProfileToOverlays();
+                }
+            });
+
+        sysBus.connect(
+            QStringLiteral("org.freedesktop.UPower"),
+            QStringLiteral("/org/freedesktop/UPower"),
+            QStringLiteral("org.freedesktop.DBus.Properties"),
+            QStringLiteral("PropertiesChanged"),
+            this,
+            SLOT(onUPowerPropertiesChanged(QString, QVariantMap, QStringList)));
+
+        sysBus.connect(
+            QStringLiteral("net.hadess.PowerProfiles"),
+            QStringLiteral("/net/hadess/PowerProfiles"),
+            QStringLiteral("org.freedesktop.DBus.Properties"),
+            QStringLiteral("PropertiesChanged"),
+            this,
+            SLOT(onPowerProfilesChanged(QString, QVariantMap, QStringList)));
+    }
+
+    QDBusConnection sessBus = QDBusConnection::sessionBus();
+    if (sessBus.isConnected()) {
+        readDBusPropertyAsync(
+            this,
+            sessBus,
+            QStringLiteral("com.feralinteractive.GameMode"),
+            QStringLiteral("/com/feralinteractive/GameMode"),
+            QStringLiteral("com.feralinteractive.GameMode"),
+            QStringLiteral("ClientCount"),
+            [this](const QVariant &val) {
+                if (val.isValid()) {
+                    m_gameModeActive = (val.toInt() > 0);
+                    evaluateMediaAutoPause();
+                }
+            });
+
+        sessBus.connect(
+            QStringLiteral("com.feralinteractive.GameMode"),
+            QStringLiteral("/com/feralinteractive/GameMode"),
+            QStringLiteral("org.freedesktop.DBus.Properties"),
+            QStringLiteral("PropertiesChanged"),
+            this,
+            SLOT(onGameModePropertiesChanged(QString, QVariantMap, QStringList)));
+
+        readDBusPropertyAsync(
+            this,
+            sessBus,
+            QStringLiteral("org.kde.KWin"),
+            QStringLiteral("/org/kde/KWin/NightLight"),
+            QStringLiteral("org.kde.KWin.NightLight"),
+            QStringLiteral("running"),
+            [this](const QVariant &val) {
+                if (val.isValid()) {
+                    m_nightLightRunning = val.toBool();
+                    updateNightLightBrightness();
+                }
+            });
+
+        readDBusPropertyAsync(
+            this,
+            sessBus,
+            QStringLiteral("org.kde.KWin"),
+            QStringLiteral("/org/kde/KWin/NightLight"),
+            QStringLiteral("org.kde.KWin.NightLight"),
+            QStringLiteral("currentTemperature"),
+            [this](const QVariant &val) {
+                if (val.isValid()) {
+                    m_nightLightTemp = val.toUInt();
+                    updateNightLightBrightness();
+                }
+            });
+
+        sessBus.connect(
+            QStringLiteral("org.kde.KWin"),
+            QStringLiteral("/org/kde/KWin/NightLight"),
+            QStringLiteral("org.freedesktop.DBus.Properties"),
+            QStringLiteral("PropertiesChanged"),
+            this,
+            SLOT(onNightLightPropertiesChanged(QString, QVariantMap, QStringList)));
+    }
+}
+
+void AppController::onUPowerPropertiesChanged(const QString &, const QVariantMap &changed, const QStringList &)
+{
+    if (changed.contains(QStringLiteral("OnBattery"))) {
+        m_onBattery = changed.value(QStringLiteral("OnBattery")).toBool();
+        applyPowerProfileToOverlays();
+    }
+}
+
+void AppController::onPowerProfilesChanged(const QString &, const QVariantMap &changed, const QStringList &)
+{
+    if (changed.contains(QStringLiteral("ActiveProfile"))) {
+        m_powerProfile = changed.value(QStringLiteral("ActiveProfile")).toString();
+        applyPowerProfileToOverlays();
+    }
+}
+
+void AppController::onGameModePropertiesChanged(const QString &, const QVariantMap &changed, const QStringList &)
+{
+    if (changed.contains(QStringLiteral("ClientCount"))) {
+        m_gameModeActive = (changed.value(QStringLiteral("ClientCount")).toInt() > 0);
+        evaluateMediaAutoPause();
+    }
+}
+
+void AppController::onNightLightPropertiesChanged(const QString &, const QVariantMap &changed, const QStringList &)
+{
+    bool updated = false;
+    if (changed.contains(QStringLiteral("running"))) {
+        m_nightLightRunning = changed.value(QStringLiteral("running")).toBool();
+        updated = true;
+    }
+    if (changed.contains(QStringLiteral("currentTemperature"))) {
+        m_nightLightTemp = changed.value(QStringLiteral("currentTemperature")).toUInt();
+        updated = true;
+    }
+    if (updated) {
+        updateNightLightBrightness();
+    }
+}
+
+void AppController::updateNightLightBrightness()
+{
+    float brightness = 1.0f;
+    if (m_nightLightRunning && m_nightLightTemp < 6200) {
+        const float warmFactor = std::clamp(
+            (6200.0f - static_cast<float>(m_nightLightTemp)) / 3000.0f, 0.0f, 1.0f);
+        brightness = 1.0f - warmFactor * 0.42f;
+    }
+    m_nightBrightness = brightness;
+    for (auto &overlay : m_overlays) {
+        overlay->setNightBrightness(m_nightBrightness);
+    }
+}
+
+QColor AppController::currentAccentColor() const
+{
+    if (!m_config.accentColorSync) {
+        const QColor custom(m_config.customAccentColor);
+        if (custom.isValid()) {
+            return custom;
+        }
+    }
+    QColor col = QGuiApplication::palette().color(QPalette::Highlight);
+    if (!col.isValid()) {
+        col = QColor(61, 174, 233);
+    }
+    return col;
+}
+
+void AppController::onPaletteChanged()
+{
+    const QColor accent = currentAccentColor();
+    for (auto &overlay : m_overlays) {
+        overlay->setAccentColor(accent);
+    }
+}
+
+bool AppController::eventFilter(QObject *watched, QEvent *event)
+{
+    if (watched == qApp && event && event->type() == QEvent::ApplicationPaletteChange) {
+        onPaletteChanged();
+    }
+    return QObject::eventFilter(watched, event);
+}
+
+void AppController::onActiveWindowRectChanged(const QString &resourceClass, bool isFullScreen, const QRectF &rect)
+{
+    const QString prevClass = m_activeWindowClass;
+    const bool prevFs = m_activeWindowFullScreen;
+    const QRectF prevRect = m_activeWindowRect;
+
+    m_activeWindowClass = resourceClass.trimmed().toLower();
+    m_activeWindowFullScreen = isFullScreen;
+    m_activeWindowRect = (rect.width() > 0.0 && rect.height() > 0.0) ? rect : QRectF();
+    if (prevClass != m_activeWindowClass || prevFs != m_activeWindowFullScreen || prevRect != m_activeWindowRect) {
+        m_idleMonitor.reportActivity();
+        evaluateMediaAutoPause();
+        updateActiveWindowDimming();
+    }
+}
+
+void AppController::rebuildExcludedRegexCache()
+{
+    m_excludedRegexes.clear();
+    const QStringList patterns = m_config.excludedAppClasses.split(QLatin1Char(','), Qt::SkipEmptyParts);
+    for (const QString &rawPat : patterns) {
+        const QString pat = rawPat.trimmed().toLower();
+        if (!pat.isEmpty()) {
+            m_excludedRegexes.push_back(QRegularExpression::fromWildcard(pat, Qt::CaseInsensitive));
+        }
+    }
+}
+
+void AppController::rebuildDimmedRegexCache()
+{
+    m_dimmedRegexes.clear();
+    for (const QString &rawPat : m_config.dimmedAppClasses) {
+        const QString pat = rawPat.trimmed().toLower();
+        if (!pat.isEmpty()) {
+            const QString wildcard = (pat.contains(QLatin1Char('*')) || pat.contains(QLatin1Char('?')))
+                                         ? pat
+                                         : (QStringLiteral("*") + pat + QStringLiteral("*"));
+            m_dimmedRegexes.push_back(QRegularExpression::fromWildcard(wildcard, Qt::CaseInsensitive));
+        }
+    }
+}
+
+bool AppController::isClassDimmed(const QString &resourceClass) const
+{
+    if (resourceClass.isEmpty()) {
+        return false;
+    }
+    for (const QRegularExpression &rx : m_dimmedRegexes) {
+        if (rx.match(resourceClass).hasMatch()) {
+            return true;
+        }
+    }
+    return false;
+}
+
+void AppController::updateActiveWindowDimming()
+{
+    const bool dimmed = m_config.activeWindowDimmingEnabled &&
+                        !m_autoPausedByMedia &&
+                        !m_gameModeActive &&
+                        isClassDimmed(m_activeWindowClass);
+    for (auto &overlay : m_overlays) {
+        overlay->setFocusDimmed(dimmed, m_config.dimmedOverlayBrightness);
+    }
+}
+
+bool AppController::isClassExcluded(const QString &resourceClass) const
+{
+    if (resourceClass.isEmpty()) {
+        return false;
+    }
+    for (const QRegularExpression &rx : m_excludedRegexes) {
+        if (rx.match(resourceClass).hasMatch()) {
+            return true;
+        }
+    }
+    return false;
+}
+
+bool AppController::isOverlaySuppressed(const OverlayWindow *overlay) const
+{
+    if (overlay && overlay->targetScreen()) {
+        const QString scrName = overlay->targetScreen()->name();
+        const auto ovIt = m_config.monitorOverrides.constFind(scrName);
+        if ((ovIt != m_config.monitorOverrides.constEnd() && !ovIt.value().enabled) ||
+            m_config.disabledMonitors.contains(scrName)) {
+            return true;
+        }
+    }
+    if (m_config.pauseOnScreenLock && m_screenLocked) {
+        return true;
+    }
+    if (!m_autoPausedByMedia) {
+        return false;
+    }
+    if (m_gameModeActive || !m_activeWindowRect.isValid() || m_activeWindowRect.isEmpty() ||
+        !overlay || !overlay->targetScreen()) {
+        return true;
+    }
+    const QRectF scrGeo(overlay->targetScreen()->geometry());
+    const QRectF hit = scrGeo.intersected(m_activeWindowRect);
+    const qreal area = scrGeo.width() * scrGeo.height();
+    return area > 0.0 && (hit.width() * hit.height()) >= area * 0.25;
+}
+
+void AppController::evaluateMediaAutoPause()
+{
+    const bool mediaMatch = m_config.autoPauseOnMedia &&
+                            (m_gameModeActive ||
+                             m_activeWindowFullScreen ||
+                             isClassExcluded(m_activeWindowClass));
+    if (m_autoPausedByMedia != mediaMatch) {
+        m_autoPausedByMedia = mediaMatch;
+        qInfo() << "[linux-snow] Media/GameMode auto-pause:" << m_autoPausedByMedia
+                << "activeClass=" << m_activeWindowClass
+                << "fullscreen=" << m_activeWindowFullScreen
+                << "gameMode=" << m_gameModeActive;
+        updateEffectivePauseState();
+        updateActiveWindowDimming();
+    } else if (m_autoPausedByMedia && m_overlays.size() > 1) {
+        updateEffectivePauseState();
+    }
+}
+
+SnowConfig AppController::effectiveOverlayConfig() const
+{
+    SnowConfig eff = m_config;
+    if (m_computeCliOverride == 1) {
+        eff.computeShaderEnabled = true;
+    } else if (m_computeCliOverride == 0) {
+        eff.computeShaderEnabled = false;
+    }
+    if (m_perfDebugCliOverride) {
+        eff.perfDebugEnabled = true;
+    }
+    if (m_config.powerAwareThrottling && m_onBattery && !m_config.batteryPreset.isEmpty()) {
+        SnowConfig batt;
+        if (SnowConfig::resolvePreset(m_config.batteryPreset, batt)) {
+            eff.flakeDensity = batt.flakeDensity;
+            eff.fallSpeed = batt.fallSpeed;
+            eff.windStrength = batt.windStrength;
+            eff.parallaxDepth = batt.parallaxDepth;
+            eff.accumulationHeightLimit = batt.accumulationHeightLimit;
+            eff.meltRate = batt.meltRate;
+            eff.twinkleSpeed = batt.twinkleSpeed;
+        }
+    }
+    return eff;
+}
+
+void AppController::applyPowerProfileToOverlays()
+{
+    const SnowConfig eff = effectiveOverlayConfig();
+    float densityScale = 1.0f;
+    int fpsCap = 0;
+
+    if (m_config.powerAwareThrottling) {
+        const bool hasBatteryPreset = m_onBattery && !m_config.batteryPreset.isEmpty();
+        if (m_powerProfile == QStringLiteral("power-saver")) {
+            densityScale = hasBatteryPreset ? 0.65f : 0.35f;
+            fpsCap = 60;
+        } else if (m_onBattery) {
+            densityScale = hasBatteryPreset ? 1.0f : 0.55f;
+            fpsCap = 60;
+        }
+    }
+    if (m_config.idleThrottleEnabled && m_userIdle) {
+        const int idleCap = std::clamp(m_config.idleFpsCap, 10, 60);
+        fpsCap = (fpsCap > 0) ? std::min(fpsCap, idleCap) : idleCap;
+    }
+
+    for (auto &overlay : m_overlays) {
+        overlay->applyConfig(eff);
+        overlay->setPowerProfile(densityScale, fpsCap);
+    }
+    if (m_settingsDialog) {
+        m_settingsDialog->setPowerStatusText(formatPowerStatus());
+    }
+    updateAudioMonitorState();
+}
+
+void AppController::createOverlayForScreen(QScreen *screen)
+{
+    if (!screen) {
+        return;
+    }
+    for (const auto &existing : m_overlays) {
+        if (existing->targetScreen() == screen) {
+            return;
+        }
+    }
+
+    auto overlay = std::make_unique<OverlayWindow>(
+        screen, &m_textures, m_computeCliOverride != 0);
+    overlay->setDBusBridge(&m_dbusBridge);
+    overlay->setAudioReactiveMonitor(&m_audioMonitor);
+    connect(overlay.get(), &OverlayWindow::rendererIdentified, this, [this](const QString &info) {
+        m_gpuRendererInfo = info;
+        if (m_settingsDialog) {
+            m_settingsDialog->setRendererInfoText(m_gpuRendererInfo);
+        }
+    });
+    connect(overlay.get(), &OverlayWindow::initializationFailed, this,
+            [this, overlayRaw = overlay.get()](const QString &reason) {
+                const QString errorText =
+                    QStringLiteral("OpenGL initialization failed: %1").arg(reason);
+                m_gpuRendererInfo = errorText;
+                if (m_settingsDialog) {
+                    m_settingsDialog->setRendererInfoText(errorText);
+                }
+                if (!m_glFailureNotified) {
+                    m_glFailureNotified = true;
+                    m_tray.showErrorNotification(
+                        QStringLiteral("Linux Snow — OpenGL Unavailable"), errorText);
+                }
+                // Remove the non-functional overlay after returning to the event loop
+                // (never destroy an OverlayWindow from inside its own GL callback).
+                QPointer<OverlayWindow> failedOverlay(overlayRaw);
+                QTimer::singleShot(0, this, [this, failedOverlay]() {
+                    if (!failedOverlay) {
+                        return;
+                    }
+                    failedOverlay->hide();
+                    auto it = std::remove_if(
+                        m_overlays.begin(), m_overlays.end(),
+                        [failedOverlay](const std::unique_ptr<OverlayWindow> &win) {
+                            return win.get() == failedOverlay.data();
+                        });
+                    m_overlays.erase(it, m_overlays.end());
+                });
+            });
+    connect(overlay.get(), &OverlayWindow::perfStatsUpdated, this,
+            [this](const QString &screenName, const QString &summary) {
+                m_perfStatsByScreen.insert(screenName, summary);
+                if (m_settingsDialog) {
+                    m_settingsDialog->setPerfStatsText(formatPerfStatsText());
+                }
+            });
+    connect(overlay.get(), &OverlayWindow::perfHealthChanged, this,
+            [this](const QString &screenName, bool hasWarn, const QString &hintText, int recHz) {
+                if (hasWarn) {
+                    m_perfHealthByScreen.insert(screenName, PerfHealthEntry{hintText, recHz});
+                } else {
+                    m_perfHealthByScreen.remove(screenName);
+                }
+                if (m_settingsDialog) {
+                    bool warn = false;
+                    int hz = 0;
+                    const QString txt = formatPerfHealthText(warn, hz);
+                    m_settingsDialog->setPerfHealthHint(warn, txt, hz);
+                }
+            });
+
+    overlay->applyConfig(effectiveOverlayConfig());
+    overlay->setKWinButtonLayout(m_kwinButtonLayout);
+    const bool suppressed = isOverlaySuppressed(overlay.get());
+    overlay->setNightBrightness(m_nightBrightness);
+    overlay->setFocusDimmed(m_config.activeWindowDimmingEnabled && !m_autoPausedByMedia &&
+                                !m_gameModeActive && isClassDimmed(m_activeWindowClass),
+                            m_config.dimmedOverlayBrightness);
+    overlay->setAccentColor(currentAccentColor());
+    overlay->setPaused(m_manualPaused || suppressed);
+    overlay->setSleighFlight(m_sleighFlight);
+    overlay->setSuppressed(suppressed);
+    overlay->show();
+
+    qInfo() << "[linux-snow] Overlay attached to monitor:" << screen->name() << screen->geometry();
+    m_overlays.push_back(std::move(overlay));
+    applyPowerProfileToOverlays();
+}
+
+void AppController::onScreenAdded(QScreen *screen)
+{
+    createOverlayForScreen(screen);
+    if (m_settingsDialog) {
+        m_settingsDialog->refreshMonitorChoices();
+    }
+}
+
+void AppController::onScreenRemoved(QScreen *screen)
+{
+    auto it = std::remove_if(m_overlays.begin(), m_overlays.end(),
+                             [screen](const std::unique_ptr<OverlayWindow> &win) {
+                                 return win->targetScreen() == screen;
+                             });
+    if (it != m_overlays.end()) {
+        qInfo() << "[linux-snow] Overlay removed for disconnected monitor:"
+                << (screen ? screen->name() : QStringLiteral("unknown"));
+        if (screen) {
+            m_perfStatsByScreen.remove(screen->name());
+            m_perfHealthByScreen.remove(screen->name());
+        }
+        m_overlays.erase(it, m_overlays.end());
+    }
+    if (m_settingsDialog) {
+        m_settingsDialog->refreshMonitorChoices();
+        m_settingsDialog->setPerfStatsText(formatPerfStatsText());
+        bool warn = false;
+        int hz = 0;
+        const QString txt = formatPerfHealthText(warn, hz);
+        m_settingsDialog->setPerfHealthHint(warn, txt, hz);
+    }
+}
+
+void AppController::onTogglePause()
+{
+    setManualPaused(!m_manualPaused);
+}
+
+void AppController::setManualPaused(bool paused)
+{
+    if (m_manualPaused == paused) {
+        return;
+    }
+    m_manualPaused = paused;
+    m_tray.setPaused(m_manualPaused);
+    if (m_settingsDialog) {
+        m_settingsDialog->setPaused(m_manualPaused);
+    }
+    updateEffectivePauseState();
+}
+
+void AppController::onScreenLockChanged(bool locked)
+{
+    if (m_screenLocked == locked) {
+        return;
+    }
+    m_screenLocked = locked;
+    updateEffectivePauseState();
+}
+
+void AppController::updateEffectivePauseState()
+{
+    bool anyUnpaused = false;
+    for (auto &overlay : m_overlays) {
+        const bool suppressed = isOverlaySuppressed(overlay.get());
+        const bool effPaused = m_manualPaused || suppressed;
+        overlay->setPaused(effPaused);
+        overlay->setSuppressed(suppressed);
+        if (!effPaused) {
+            anyUnpaused = true;
+        }
+    }
+    const bool effectivePaused =
+        m_overlays.empty()
+            ? (m_manualPaused || (m_config.pauseOnScreenLock && m_screenLocked) || m_autoPausedByMedia)
+            : !anyUnpaused;
+    const bool wasEffectivePaused = m_effectivePaused;
+    m_effectivePaused = effectivePaused;
+
+    const qint64 nowNs = std::chrono::duration_cast<std::chrono::nanoseconds>(
+                             std::chrono::steady_clock::now().time_since_epoch())
+                             .count();
+    if (effectivePaused != wasEffectivePaused) {
+        if (effectivePaused) {
+            if (m_sleighFlight.active) {
+                m_sleighFlight.elapsedAtStartSec += std::max(
+                    0.0f, static_cast<float>(nowNs - m_sleighFlight.startTimeNs) * 1e-9f);
+                m_sleighFlight.startTimeNs = nowNs;
+                for (auto &overlay : m_overlays) {
+                    overlay->setSleighFlight(m_sleighFlight);
+                }
+            }
+            m_sleighWaitTimer.stop();
+        } else if (m_config.reindeerEnabled) {
+            if (m_sleighFlight.active) {
+                m_sleighFlight.startTimeNs = nowNs;
+                const float remaining = std::max(0.05f, m_sleighFlight.durationSec - m_sleighFlight.elapsedAtStartSec);
+                for (auto &overlay : m_overlays) {
+                    overlay->setSleighFlight(m_sleighFlight);
+                }
+                m_sleighWaitTimer.start(qRound(remaining * 1000.0f));
+            } else if (!m_sleighWaitTimer.isActive()) {
+                scheduleNextSleighFlight();
+            }
+        }
+    } else if (!effectivePaused && m_config.reindeerEnabled && !m_sleighFlight.active && !m_sleighWaitTimer.isActive()) {
+        scheduleNextSleighFlight();
+    }
+
+    if (m_settingsDialog) {
+        m_settingsDialog->setPowerStatusText(formatPowerStatus());
+    }
+    updateAudioMonitorState();
+}
+
+void AppController::updateAudioMonitorState()
+{
+    m_audioMonitor.setSensitivity(m_config.audioReactiveSensitivity);
+    const bool anyLights = m_config.lightsTop || m_config.lightsBottom ||
+                           m_config.lightsLeft || m_config.lightsRight ||
+                           m_config.activeWindowLightsEnabled;
+    const bool wantActive =
+        m_config.audioReactiveLightsEnabled && anyLights && !m_effectivePaused;
+    m_audioMonitor.setActive(wantActive);
+}
+
+void AppController::onOpenSettings()
+{
+    if (!m_settingsDialog) {
+        m_settingsDialog = std::make_unique<SettingsDialog>(m_config);
+        connect(m_settingsDialog.get(), &SettingsDialog::configChanged,
+                this, &AppController::onConfigChanged);
+        connect(m_settingsDialog.get(), &SettingsDialog::clearSnowRequested,
+                this, &AppController::onClearSnow);
+        connect(m_settingsDialog.get(), &SettingsDialog::reloadAssetsRequested,
+                this, &AppController::onReloadAssets);
+        connect(m_settingsDialog.get(), &SettingsDialog::triggerReindeerRequested,
+                this, &AppController::onTriggerReindeer);
+        connect(m_settingsDialog.get(), &SettingsDialog::triggerGustRequested,
+                this, &AppController::onTriggerGust);
+        connect(m_settingsDialog.get(), &SettingsDialog::presetSelected,
+                this, &AppController::onPresetRequested);
+        connect(m_settingsDialog.get(), &SettingsDialog::togglePauseRequested,
+                this, &AppController::onTogglePause);
+        connect(m_settingsDialog.get(), &SettingsDialog::quitRequested,
+                qApp, &QCoreApplication::quit);
+        connect(m_settingsDialog.get(), &SettingsDialog::customPresetsChanged,
+                &m_tray, &TrayController::reloadCustomPresets);
+    }
+
+    m_settingsDialog->setConfig(m_config);
+    m_settingsDialog->setPaused(m_manualPaused);
+    m_settingsDialog->refreshMonitorChoices();
+    m_settingsDialog->setKWinBridgeConnected(m_dbusBridge.hasKWinBridgeTraffic() || m_wlrootsBridge.isConnected());
+    m_settingsDialog->setRendererInfoText(m_gpuRendererInfo);
+    m_settingsDialog->setPowerStatusText(formatPowerStatus());
+    m_settingsDialog->setAssetsStatusText(formatAssetsStatus());
+    m_settingsDialog->setPerfStatsText(formatPerfStatsText());
+    {
+        bool warn = false;
+        int hz = 0;
+        const QString txt = formatPerfHealthText(warn, hz);
+        m_settingsDialog->setPerfHealthHint(warn, txt, hz);
+    }
+    m_settingsDialog->show();
+    m_settingsDialog->raise();
+    m_settingsDialog->activateWindow();
+}
+
+void AppController::onClearSnow()
+{
+    for (auto &overlay : m_overlays) {
+        overlay->clearAccumulation();
+    }
+}
+
+void AppController::onTriggerReindeer()
+{
+    if (m_manualPaused || (m_config.pauseOnScreenLock && m_screenLocked)) {
+        return;
+    }
+    bool anyActiveScreen = m_overlays.empty() && !m_autoPausedByMedia;
+    for (const auto &overlay : m_overlays) {
+        if (!isOverlaySuppressed(overlay.get())) {
+            anyActiveScreen = true;
+            break;
+        }
+    }
+    if (!anyActiveScreen) {
+        return;
+    }
+    if (!m_sleighFlight.active) {
+        m_sleighWaitTimer.stop();
+        onStartSleighFlight();
+    }
+}
+
+void AppController::onTriggerGust()
+{
+    if (m_manualPaused || (m_config.pauseOnScreenLock && m_screenLocked)) {
+        return;
+    }
+    for (auto &overlay : m_overlays) {
+        if (!isOverlaySuppressed(overlay.get())) {
+            overlay->triggerGust();
+        }
+    }
+}
+
+void AppController::applyWeatherPresetMerged(const SnowConfig &preset)
+{
+    SnowConfig merged = preset;
+    merged.flakeScale = m_config.flakeScale;
+    merged.snowflakeStyle = m_config.snowflakeStyle;
+    merged.autoGustsEnabled = m_config.autoGustsEnabled;
+    merged.windowSnowEnabled = m_config.windowSnowEnabled;
+    merged.topIciclesEnabled = m_config.topIciclesEnabled;
+    merged.windowIciclesEnabled = m_config.windowIciclesEnabled;
+    merged.icicleScale = m_config.icicleScale;
+    merged.taskbarOffset = m_config.taskbarOffset;
+    merged.autoDetectTaskbar = m_config.autoDetectTaskbar;
+    merged.lightsScale = m_config.lightsScale;
+    merged.lightsWindEnabled = m_config.lightsWindEnabled;
+    merged.audioReactiveLightsEnabled = m_config.audioReactiveLightsEnabled;
+    merged.audioReactiveSensitivity = m_config.audioReactiveSensitivity;
+    merged.reindeerEnabled = m_config.reindeerEnabled;
+    merged.reindeerIntervalSec = m_config.reindeerIntervalSec;
+    merged.sleighScale = m_config.sleighScale;
+    merged.sleighGiftDropEnabled = m_config.sleighGiftDropEnabled;
+    merged.giftMaxCount = m_config.giftMaxCount;
+    merged.giftScale = m_config.giftScale;
+    merged.giftFallSpeed = m_config.giftFallSpeed;
+    merged.giftClickEnabled = m_config.giftClickEnabled;
+    merged.treeEnabled = m_config.treeEnabled;
+    merged.treeWindEnabled = m_config.treeWindEnabled;
+    merged.treeScale = m_config.treeScale;
+    merged.treeOnLeft = m_config.treeOnLeft;
+    merged.snowmanEnabled = m_config.snowmanEnabled;
+    merged.snowmanWindEnabled = m_config.snowmanWindEnabled;
+    merged.snowmanCorner = m_config.snowmanCorner;
+    merged.overlayBrightness = m_config.overlayBrightness;
+    merged.nightLightSync = m_config.nightLightSync;
+    merged.accentColorSync = m_config.accentColorSync;
+    merged.maxFps = m_config.maxFps;
+    merged.vsyncEnabled = m_config.vsyncEnabled;
+    merged.computeShaderEnabled = m_config.computeShaderEnabled;
+    merged.perfDebugEnabled = m_config.perfDebugEnabled;
+    merged.behindWindows = m_config.behindWindows;
+    merged.decorPrimaryOnly = m_config.decorPrimaryOnly;
+    merged.powerAwareThrottling = m_config.powerAwareThrottling;
+    merged.batteryPreset = m_config.batteryPreset;
+    merged.autoPauseOnMedia = m_config.autoPauseOnMedia;
+    merged.excludedAppClasses = m_config.excludedAppClasses;
+    merged.activeWindowDimmingEnabled = m_config.activeWindowDimmingEnabled;
+    merged.dimmedAppClasses = m_config.dimmedAppClasses;
+    merged.dimmedOverlayBrightness = m_config.dimmedOverlayBrightness;
+    merged.pauseOnScreenLock = m_config.pauseOnScreenLock;
+    merged.idleThrottleEnabled = m_config.idleThrottleEnabled;
+    merged.idleTimeoutSec = m_config.idleTimeoutSec;
+    merged.idleFpsCap = m_config.idleFpsCap;
+    merged.disabledMonitors = m_config.disabledMonitors;
+    merged.monitorOverrides = m_config.monitorOverrides;
+    if (m_settingsDialog) {
+        m_settingsDialog->setConfig(merged);
+    }
+    onConfigChanged(merged);
+}
+
+void AppController::onPresetRequested(const QString &name)
+{
+    SnowConfig loaded;
+    bool isBuiltIn = false;
+    if (!SnowConfig::resolvePreset(name, loaded, &isBuiltIn)) {
+        return;
+    }
+    if (isBuiltIn) {
+        applyWeatherPresetMerged(loaded);
+    } else {
+        if (m_settingsDialog) {
+            m_settingsDialog->setConfig(loaded);
+        }
+        onConfigChanged(loaded);
+    }
+}
+
+void AppController::onCustomPresetSelected(const QString &name)
+{
+    SnowConfig loaded;
+    if (!SnowConfig::loadCustomPreset(name, loaded)) {
+        return;
+    }
+    if (m_settingsDialog) {
+        m_settingsDialog->setConfig(loaded);
+    }
+    onConfigChanged(loaded);
+}
+
+void AppController::onReloadAssets()
+{
+    m_textures.reload();
+    for (auto &overlay : m_overlays) {
+        overlay->reloadTextures();
+    }
+    if (m_settingsDialog) {
+        m_settingsDialog->setAssetsStatusText(formatAssetsStatus());
+    }
+}
+
+void AppController::onReloadConfigFromDisk()
+{
+    reloadKWinButtonLayout();
+    const SnowConfig diskCfg = SnowConfig::load();
+    if (diskCfg == m_config) {
+        return;
+    }
+    m_config = diskCfg;
+    rebuildExcludedRegexCache();
+    rebuildDimmedRegexCache();
+    m_tray.syncConfig(m_config);
+    const SnowConfig eff = effectiveOverlayConfig();
+    if (!eff.perfDebugEnabled) {
+        m_perfStatsByScreen.clear();
+        m_perfHealthByScreen.clear();
+    }
+    for (auto &overlay : m_overlays) {
+        overlay->applyConfig(eff);
+    }
+    if (m_settingsDialog) {
+        m_settingsDialog->setPerfStatsText(formatPerfStatsText());
+        bool warn = false;
+        int hz = 0;
+        const QString txt = formatPerfHealthText(warn, hz);
+        m_settingsDialog->setPerfHealthHint(warn, txt, hz);
+    }
+    onPaletteChanged();
+    if (m_settingsDialog) {
+        m_settingsDialog->setConfig(m_config);
+    }
+    applyPowerProfileToOverlays();
+    evaluateMediaAutoPause();
+    updateActiveWindowDimming();
+    updateEffectivePauseState();
+    m_idleMonitor.configure(m_config.idleThrottleEnabled, m_config.idleTimeoutSec);
+    updateAudioMonitorState();
+}
+
+void AppController::onConfigChanged(const SnowConfig &newConfig)
+{
+    const bool prevReindeer = m_config.reindeerEnabled;
+    const float prevInterval = m_config.reindeerIntervalSec;
+
+    m_config = newConfig;
+    m_config.clamp();
+    rebuildExcludedRegexCache();
+    rebuildDimmedRegexCache();
+    m_tray.syncConfig(m_config);
+
+    m_lastSelfSaveTimer.start();
+    m_config.save();
+
+    const SnowConfig eff = effectiveOverlayConfig();
+    if (!eff.perfDebugEnabled) {
+        m_perfStatsByScreen.clear();
+        m_perfHealthByScreen.clear();
+    }
+    for (auto &overlay : m_overlays) {
+        overlay->applyConfig(eff);
+    }
+    if (m_settingsDialog) {
+        m_settingsDialog->setPerfStatsText(formatPerfStatsText());
+        bool warn = false;
+        int hz = 0;
+        const QString txt = formatPerfHealthText(warn, hz);
+        m_settingsDialog->setPerfHealthHint(warn, txt, hz);
+    }
+    onPaletteChanged();
+    m_idleMonitor.configure(m_config.idleThrottleEnabled, m_config.idleTimeoutSec);
+    if (!m_config.idleThrottleEnabled) {
+        m_userIdle = false;
+    }
+    applyPowerProfileToOverlays();
+    evaluateMediaAutoPause();
+    updateActiveWindowDimming();
+    updateEffectivePauseState();
+    updateAudioMonitorState();
+
+    if (!m_config.reindeerEnabled) {
+        m_sleighWaitTimer.stop();
+        if (m_sleighFlight.active) {
+            m_sleighFlight.active = false;
+            for (auto &overlay : m_overlays) {
+                overlay->setSleighFlight(m_sleighFlight);
+            }
+        }
+    } else if (!m_manualPaused && !(m_config.pauseOnScreenLock && m_screenLocked) && !m_autoPausedByMedia &&
+               !m_sleighFlight.active &&
+               (!prevReindeer || !qFuzzyCompare(prevInterval, m_config.reindeerIntervalSec))) {
+        scheduleNextSleighFlight();
+    }
+}
+
+void AppController::scheduleNextSleighFlight(int delayMs)
+{
+    if (m_manualPaused || (m_config.pauseOnScreenLock && m_screenLocked) ||
+        m_autoPausedByMedia || !m_config.reindeerEnabled) {
+        return;
+    }
+    const int waitMs = (delayMs >= 0)
+                           ? delayMs
+                           : std::max(1000, qRound(m_config.reindeerIntervalSec * 1000.0f));
+    m_sleighWaitTimer.start(waitMs);
+}
+
+QRectF AppController::virtualDesktopBounds() const
+{
+    QRectF bounds;
+    for (QScreen *s : QGuiApplication::screens()) {
+        bounds = bounds.united(QRectF(s->geometry()));
+    }
+    if (bounds.isEmpty()) {
+        bounds = QRectF(0.0, 0.0, 1920.0, 1080.0);
+    }
+    return bounds;
+}
+
+void AppController::onStartSleighFlight()
+{
+    if (m_manualPaused || (m_config.pauseOnScreenLock && m_screenLocked) ||
+        m_autoPausedByMedia || !m_config.reindeerEnabled) {
+        return;
+    }
+    const QRectF bounds = virtualDesktopBounds();
+    const float margin = 260.0f;
+    m_sleighLeftToRight = !m_sleighLeftToRight;
+
+    m_sleighFlight.active = true;
+    m_sleighFlight.flipX = !m_sleighLeftToRight;
+    m_sleighFlight.elapsedAtStartSec = 0.0f;
+    m_sleighFlight.startTimeNs = std::chrono::duration_cast<std::chrono::nanoseconds>(
+                                     std::chrono::steady_clock::now().time_since_epoch())
+                                     .count();
+    m_sleighFlight.durationSec = std::clamp(static_cast<float>(bounds.width()) / 240.0f, 7.0f, 22.0f);
+    m_sleighFlight.startX = m_sleighLeftToRight
+                                ? static_cast<float>(bounds.left() - margin)
+                                : static_cast<float>(bounds.right() + margin);
+    m_sleighFlight.endX = m_sleighLeftToRight
+                              ? static_cast<float>(bounds.right() + margin)
+                              : static_cast<float>(bounds.left() - margin);
+    m_sleighFlight.baseY = static_cast<float>(bounds.top() + bounds.height() * 0.22);
+
+    for (auto &overlay : m_overlays) {
+        overlay->setSleighFlight(m_sleighFlight);
+    }
+    m_sleighWaitTimer.start(qRound(m_sleighFlight.durationSec * 1000.0f));
+}
+
+void AppController::onFinishSleighFlight()
+{
+    m_sleighFlight.active = false;
+    for (auto &overlay : m_overlays) {
+        overlay->setSleighFlight(m_sleighFlight);
+    }
+    scheduleNextSleighFlight();
+}
+
+void AppController::reloadKWinButtonLayout()
+{
+    const KWinButtonLayout next = loadKWinButtonLayout();
+    if (next.left == m_kwinButtonLayout.left && next.right == m_kwinButtonLayout.right) {
+        return;
+    }
+    m_kwinButtonLayout = next;
+    for (auto &overlay : m_overlays) {
+        overlay->setKWinButtonLayout(m_kwinButtonLayout);
+    }
+}
+
+QString AppController::formatAssetsStatus() const
+{
+    QStringList custom;
+    if (m_textures.hasLightsImage()) custom << QStringLiteral("lights.png");
+    if (m_textures.hasSnowflakesImage()) custom << QStringLiteral("snowflakes.png");
+    if (m_textures.hasCustomReindeerOrSleigh()) custom << QStringLiteral("reindeer/sleigh");
+    if (m_textures.hasTreeImage()) custom << QStringLiteral("tree.png");
+
+    const QString dir = m_textures.activeAssetsDirectory();
+    if (custom.isEmpty()) {
+        return dir.isEmpty()
+                   ? QStringLiteral("Assets: Procedural shaders active (drop PNGs into assets/ or ~/.config/linux-snow/assets/)")
+                   : QStringLiteral("Assets: Procedural shaders active (folder: %1)").arg(dir);
+    }
+    return QStringLiteral("Assets (%1): Loaded %2").arg(dir, custom.join(QStringLiteral(", ")));
+}
+
+QString AppController::formatPowerStatus() const
+{
+    QString status = QStringLiteral("Power State: %1 / %2")
+                         .arg(m_onBattery ? QStringLiteral("Battery") : QStringLiteral("AC"),
+                              m_powerProfile);
+    if (m_config.powerAwareThrottling && (m_onBattery || m_powerProfile == QStringLiteral("power-saver"))) {
+        status += QStringLiteral(" (throttled to 60 FPS)");
+    } else if (m_config.maxFps > 0) {
+        status += QStringLiteral(" (capped at %1 FPS)").arg(m_config.maxFps);
+    } else {
+        status += QStringLiteral(" (native refresh rate)");
+    }
+    if (m_autoPausedByMedia) {
+        status += m_gameModeActive
+                      ? QStringLiteral(" — Auto-paused (GameMode)")
+                      : QStringLiteral(" — Auto-paused (%1)").arg(
+                            m_activeWindowClass.isEmpty() ? QStringLiteral("fullscreen") : m_activeWindowClass);
+    } else if (m_config.idleThrottleEnabled && m_userIdle) {
+        status += QStringLiteral(" — Idle (%1 FPS)").arg(std::clamp(m_config.idleFpsCap, 10, 60));
+    }
+    return status;
+}
+
+QString AppController::formatPerfStatsText() const
+{
+    if (!effectiveOverlayConfig().perfDebugEnabled) {
+        return QStringLiteral("Off (enable Performance diagnostics to measure frame, GPU, CPU & swap timings)");
+    }
+    if (m_perfStatsByScreen.isEmpty()) {
+        return QStringLiteral("Sampling active (updating every 2s, check stdout/journal for [SLOW] spikes)...");
+    }
+    return QStringList(m_perfStatsByScreen.values()).join(QStringLiteral("\n"));
+}
+
+QString AppController::formatPerfHealthText(bool &outWarn, int &outRecommendedHz) const
+{
+    outWarn = false;
+    outRecommendedHz = 0;
+    if (!effectiveOverlayConfig().perfDebugEnabled || m_perfHealthByScreen.isEmpty()) {
+        return {};
+    }
+    outWarn = true;
+    QStringList msgs;
+    for (auto it = m_perfHealthByScreen.cbegin(); it != m_perfHealthByScreen.cend(); ++it) {
+        msgs.push_back(it.value().text);
+        if (outRecommendedHz == 0 && it.value().recommendedHz > 0) {
+            outRecommendedHz = it.value().recommendedHz;
+        }
+    }
+    return msgs.join(QStringLiteral("\n"));
+}

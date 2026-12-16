@@ -1,0 +1,362 @@
+#pragma once
+
+#include "Config.h"
+#include "DBusBridge.h"
+
+#include <QPointF>
+#include <QRectF>
+#include <QString>
+#include <QVector>
+#include <chrono>
+#include <cstdint>
+#include <random>
+#include <vector>
+
+struct SnowInstanceData {
+    float x;
+    float y;
+    float size;
+    float rotation;
+    float alpha;
+    float softness;
+    float spriteIndex;
+    float depth;
+};
+
+struct GpuParticleData {
+    float x, y, vx, vy;
+    float baseSpeed, size, rotation, rotSpeed;
+    float alpha, softness, phase, flutterFreq;
+    float flutterAmp, depth, layer, spriteIndex;
+};
+
+enum class SurfaceKind : uint8_t {
+    Bottom = 0,
+    Window = 1,
+    CursorCap = 2
+};
+
+struct ExposedSpan {
+    float x1 = 0.0f;
+    float x2 = 0.0f;
+};
+
+struct PendingGpuDeposit {
+    int bin = 0;
+    uint32_t fixedAmount = 0;
+};
+
+struct AccumSurface {
+    QString id;
+    SurfaceKind kind = SurfaceKind::Window;
+    float localX = 0.0f;
+    float localY = 0.0f;
+    float prevLocalY = 0.0f;
+    float bottomLocalY = 0.0f;
+    float width = 0.0f;
+    float unclippedLocalX = 0.0f;
+    float unclippedWidth = 0.0f;
+    int clipBinOffset = 0;
+    int stackingOrder = 0;
+    int titlebarMask = -1;
+    bool hasSnow = false;
+    bool bottomVisible = true;
+    bool isActive = false;
+    bool pendingGpuAvalanche = false;
+    float pendingAvalancheVx = 0.0f;
+    bool hasMoveTime = false;
+    float lastVx = 0.0f;
+    float lastVy = 0.0f;
+    float lastNonZeroVx = 0.0f;
+    float lastNonZeroVy = 0.0f;
+    std::chrono::steady_clock::time_point lastMoveTime{};
+    float shakeEnergy = 0.0f;
+    float shakeCooldown = 0.0f;
+    float icicleGrowth = 0.0f;
+    std::vector<ExposedSpan> topExposedSpans;
+    std::vector<ExposedSpan> bottomExposedSpans;
+    std::vector<float> heights;    // px per bin
+    std::vector<float> visibility; // 0.0 (occluded) or 1.0 (exposed)
+    uint32_t textureRevision = 1;  // bumped on any heights/visibility mutation
+};
+
+struct GiftDrop {
+    float x = 0.0f;
+    float y = 0.0f;
+    float vx = 0.0f;
+    float vy = 0.0f;
+    bool landed = false;
+    float life = 0.0f;
+    float maxLife = 9.0f;
+    float sizeScale = 1.0f;
+    int style = 0;
+    int ribbonStyle = 0;
+    int chuteStyle = 0;
+    int chuteColor = 0;
+    bool opening = false;
+    float openElapsed = 0.0f;
+};
+
+struct GlobalSleighState {
+    bool active = false;
+    float globalX = 0.0f;
+    float globalY = 0.0f;
+    float rotation = 0.0f;
+    float scale = 1.0f;
+    bool flipX = false;
+};
+
+struct SleighFlightSpec {
+    bool active = false;
+    bool flipX = false;
+    float elapsedAtStartSec = 0.0f;
+    qint64 startTimeNs = 0;
+    float durationSec = 12.0f;
+    float startX = 0.0f;
+    float endX = 0.0f;
+    float baseY = 180.0f;
+};
+
+class SnowSimulation
+{
+public:
+    static constexpr int kBinWidthPx = 2;
+    static constexpr int kMaxSurfaces = 24;
+    static constexpr size_t kMaxPendingGpuDeposits = 32;
+
+    SnowSimulation();
+
+    void resize(const QRectF &globalScreenRect);
+    void applyConfig(const SnowConfig &config);
+    void setDensityScale(float scale);
+    void setSpriteCount(int count);
+    void setSeed(uint32_t seed);
+
+    void setCursorGlobal(const QPointF &globalPos);
+    void setWindowsGlobal(const QVector<WindowSurfaceInfo> &windows);
+    void setDocksGlobal(const QVector<QRectF> &docks);
+    void clearAccumulation();
+    void triggerGust();
+    bool findHoveredGiftRect(float giftScale, QRectF &outBoxRect, int *outGiftIndex = nullptr) const;
+    bool triggerGiftClick(float localX, float localY, float giftScale);
+    void setComputeMode(bool enabled)
+    {
+        if (m_computeMode == enabled) {
+            return;
+        }
+        m_computeMode = enabled;
+        if (enabled) {
+            m_particlePoolDirty = true;
+            m_surfacesDirty = true;
+        } else {
+            syncCpuInstances();
+            m_accumulationDirty = true;
+        }
+    }
+    uint32_t consumeGpuAvalancheMask();
+    void applyGpuAvalancheHeights(int surfaceIdx, const float *rowHeights, int binCount);
+    std::vector<PendingGpuDeposit> consumePendingGpuDeposits();
+
+    void step(float dt, const GlobalSleighState &sleigh);
+    void stepGpuAux(float dt, const GlobalSleighState &sleigh);
+
+    float elapsedTime() const { return static_cast<float>(m_time); }
+    float shaderTime() const;
+    float currentTimeWindBase() const { return sampleTimeWindBase(m_time); }
+    float currentGustFactor() const { return m_gustFactor; }
+    float topIcicleGrowth() const { return m_topIcicleGrowth; }
+    float postGustMeltMultiplier() const;
+    float effectiveMeltMultiplier() const;
+    float cursorMotionStrength() const { return m_cursorMotionStrength; }
+    float warmCursorRadius() const;
+    bool hasCursorOnScreen() const;
+    float bottomSurfaceY() const;
+    const QRectF &screenRect() const { return m_screenRect; }
+
+    const std::vector<SnowInstanceData> &instances() const { return m_instances; }
+    const std::vector<SnowInstanceData> &sparkleInstances() const { return m_sparkleInstances; }
+    const std::vector<GiftDrop> &giftDrops() const { return m_gifts; }
+    std::vector<GpuParticleData> exportGpuParticles() const;
+    const std::vector<AccumSurface> &surfaces() const { return m_surfaces; }
+    int maxBins() const { return m_maxBins; }
+    int effectiveFlakeCount() const;
+    bool accumulationDirty() const { return m_accumulationDirty; }
+    bool consumeAccumulationDirty();
+    bool consumeParticlePoolDirty();
+    bool consumeSurfacesDirty();
+    bool consumeClearAccumRequested();
+    bool hasAnyAccumulatedSnow() const { return m_hasAccumulatedSnow; }
+    uint32_t cpuInstancesRevision() const { return m_cpuInstancesRevision; }
+    uint32_t surfaceLayoutRevision() const { return m_surfaceLayoutRevision; }
+    uint32_t visibilityRevision() const { return m_visibilityRevision; }
+    void queryCursorState(bool &active, float &x, float &y, float &vx, float &vy) const;
+
+private:
+    struct Particle {
+        float x = 0.0f;
+        float y = 0.0f;
+        float vx = 0.0f;
+        float vy = 0.0f;
+        float baseSpeed = 60.0f;
+        float size = 6.0f;
+        float rotation = 0.0f;
+        float rotSpeed = 0.0f;
+        float alpha = 0.8f;
+        float softness = 0.5f;
+        float phase = 0.0f;
+        float flutterFreq = 1.5f;
+        float flutterAmp = 15.0f;
+        float depth = 0.5f;
+        int layer = 1;
+        float spriteIndex = 0.0f;
+        float swirlSign = 1.0f;
+    };
+
+    struct SparkleParticle {
+        float x = 0.0f;
+        float y = 0.0f;
+        float vx = 0.0f;
+        float vy = 0.0f;
+        float size = 6.0f;
+        float rotation = 0.0f;
+        float life = 0.0f;
+        float maxLife = 1.0f;
+        float phase = 0.0f;
+        float phaseSin = 0.0f;
+        bool isSnowClump = false;
+        bool depositsOnBottom = false;
+        bool fallsToGround = false; // falls under gravity until it lands (no mid-air fade)
+        float depositGain = 1.0f;
+        int confettiType = 0; // 0 = snow/gold sparkle, 1..5 = Christmas confetti strip
+        int avalancheSurfaceIdx = -1;
+    };
+
+    struct PrevSurfState {
+        QString id;
+        float localX = 0.0f;
+        float localY = 0.0f;
+        float prevLocalY = 0.0f;
+        float width = 0.0f;
+        float unclippedLocalX = 0.0f;
+        float unclippedWidth = 0.0f;
+        int clipBinOffset = 0;
+        float lastVx = 0.0f;
+        float lastVy = 0.0f;
+        float lastNonZeroVx = 0.0f;
+        float lastNonZeroVy = 0.0f;
+        std::chrono::steady_clock::time_point lastMoveTime{};
+        bool hasMoveTime = false;
+        float shakeEnergy = 0.0f;
+        float shakeCooldown = 0.0f;
+        float icicleGrowth = 0.0f;
+        bool pendingGpuAvalanche = false;
+        float pendingAvalancheVx = 0.0f;
+        std::vector<float> heights;
+    };
+
+    void rebuildParticlePool();
+    void seedInitialSurfaceSnow(AccumSurface &surf, float avgFraction, float maxBasePx, float phaseSeed);
+    void seedInitialBottomIfNeeded();
+    void syncCpuInstances();
+    void packSparkleInstance(const SparkleParticle &s, SnowInstanceData &out) const;
+    int findGiftAt(float localX, float localY, float giftScale, QRectF *outRect = nullptr) const;
+    Particle spawnParticle(bool randomY);
+    void resetParticleToTop(Particle &p, float timeWindBase);
+    void updateWeatherGust(float dt);
+    float sampleTimeWindBase(double t) const;
+    float sampleWindAt(float y, float timeWindBase) const;
+    float sampleWind(double t, float y) const;
+    float random01();
+    void recomputeOcclusion();
+    void updateBottomSurface();
+    void updateMinSurfaceBound();
+    void applyWindowMoveShake(AccumSurface &surf, int surfaceIdx, float dx, float dy);
+    void spawnAvalancheFromHeights(AccumSurface &surf,
+                                   int surfaceIdx,
+                                   const float *heightsData,
+                                   int heightCount,
+                                   float vx,
+                                   bool useFallbackIfEmpty);
+    void relaxSurfaces(float dt);
+    bool tryDepositFlake(const Particle &p, float prevY);
+    void depositToSurface(AccumSurface &surf, int bin, float gain, float surfLimit);
+    void enqueueGpuDeposit(int bin, float gainPx);
+    void updateSparkles(float dt, const GlobalSleighState &sleigh, bool allowCpuSurfaceDeposit = true);
+    void updateGiftDrops(float dt, const GlobalSleighState &sleigh);
+    void updateCursorStillAndShed(float dt);
+    void spawnBurstFlakes(float x, float y, float width, int count, float speedScale,
+                          bool depositsOnBottom = false, float depositGain = 1.0f);
+    bool appendCursorSurface();
+    void removeCursorSurface();
+
+    SnowConfig m_config;
+    float m_densityScale = 1.0f;
+    QRectF m_screenRect{0.0, 0.0, 1920.0, 1080.0};
+    int m_maxBins = 960;
+    int m_spriteCount = 1;
+    double m_time = 0.0;
+    bool m_started = false;
+    bool m_initialAccumSeeded = false;
+    bool m_initialWindowsSeeded = false;
+    float m_minSurfaceY = 1080.0f;
+    bool m_accumulationDirty = true;
+    bool m_particlePoolDirty = true;
+    bool m_surfacesDirty = true;
+    bool m_clearAccumRequested = false;
+    uint32_t m_surfaceLayoutRevision = 1;
+    uint32_t m_visibilityRevision = 1;
+    uint32_t m_cpuInstancesRevision = 1;
+    bool m_hasAccumulatedSnow = false;
+    bool m_computeMode = false;
+
+    std::mt19937 m_rng;
+    std::vector<Particle> m_particles;
+    std::vector<SparkleParticle> m_sparkles;
+    std::vector<GiftDrop> m_gifts;
+    std::vector<PendingGpuDeposit> m_pendingGpuDeposits;
+    bool m_giftPassInitialized = false;
+    int m_giftsRemainingThisPass = 0;
+    float m_nextGiftCooldown = 0.0f;
+    float m_topIcicleGrowth = 0.0f;
+    float m_sparkleSpawnAccum = 0.0f;
+    float m_giftSparkleAccum = 0.0f;
+    float m_landedGiftSparkleAccum = 0.0f;
+    float m_relaxDtAccum = 0.0f;
+    float m_gustCooldown = 14.0f;
+    float m_gustTimer = 0.0f;
+    float m_gustDuration = 4.2f;
+    float m_gustDir = 1.0f;
+    float m_gustFactor = 0.0f;
+    float m_postGustMeltTimer = 0.0f;
+    std::vector<SnowInstanceData> m_instances;
+    std::vector<SnowInstanceData> m_sparkleInstances;
+
+    // Cursor state (monitor-local coordinates)
+    bool m_hasCursor = false;
+    bool m_hasCursorTimestamp = false;
+    std::chrono::steady_clock::time_point m_lastCursorTimestamp{};
+    float m_cursorX = 0.0f;
+    float m_cursorY = 0.0f;
+    float m_cursorAnchorX = 0.0f;
+    float m_cursorAnchorY = 0.0f;
+    float m_cursorVx = 0.0f;
+    float m_cursorVy = 0.0f;
+    float m_cursorMotionStrength = 0.0f;
+    float m_cursorStillTime = 0.0f;
+    float m_cursorIdleSec = 0.0f;
+    bool m_cursorCapActive = false;
+
+    // Last global windows & docks reported by KWin
+    QVector<WindowSurfaceInfo> m_lastWindows;
+    QVector<QRectF> m_lastDocks;
+    bool m_hasDetectedTaskbar = false;
+    float m_detectedTaskbarY = 1036.0f;
+
+    // Surfaces[0] is always the screen bottom; [1..N] are visible windows
+    std::vector<AccumSurface> m_surfaces;
+    std::vector<PrevSurfState> m_prevSurfacesScratch;
+    std::vector<float> m_savedCursorHeightsScratch;
+    std::vector<ExposedSpan> m_occlusionScratch;
+    std::vector<float> m_visScratch;
+    std::vector<int> m_avalancheBinsScratch;
+};
