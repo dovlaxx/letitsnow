@@ -179,6 +179,25 @@ void TestSnowDensity::testLinkedMeltMultiplierResolutionIndependent() {
     QCOMPARE(sim1080.effectiveFlakeCount(), sim4k.effectiveFlakeCount());
     QVERIFY2(std::abs(sim1080.effectiveMeltMultiplier() - sim4k.effectiveMeltMultiplier()) < 1e-5f,
              "Linked melt multiplier must stay resolution-independent with density scaling");
+
+    // Preserve the historical minimum-50 density floor in the linked-melt ratio.
+    SnowConfig lowDensityCfg;
+    lowDensityCfg.flakeDensity = 100;
+    lowDensityCfg.fallSpeed = 1.0f;
+    lowDensityCfg.linkMeltToFallRate = true;
+    SnowSimulation lowDensity1080;
+    lowDensity1080.resize(k1080p);
+    lowDensity1080.applyConfig(lowDensityCfg);
+    lowDensity1080.setDensityScale(0.2f);
+    SnowSimulation lowDensity4k;
+    lowDensity4k.resize(k4K);
+    lowDensity4k.applyConfig(lowDensityCfg);
+    lowDensity4k.setDensityScale(0.2f);
+    const float lowDensityMelt = lowDensity1080.effectiveMeltMultiplier();
+    const float expectedLowDensityMelt = (50.0f / static_cast<float>(SnowConfig{}.flakeDensity)) *
+                                         lowDensity1080.postGustMeltMultiplier();
+    QVERIFY(std::abs(lowDensityMelt - expectedLowDensityMelt) < 1e-5f);
+    QCOMPARE(lowDensityMelt, lowDensity4k.effectiveMeltMultiplier());
 }
 
 QTEST_GUILESS_MAIN(TestSnowDensity)

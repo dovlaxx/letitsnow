@@ -223,10 +223,10 @@ float SnowSimulation::effectiveMeltMultiplier() const
     float mult = postGustMeltMultiplier();
     if (m_config.linkMeltToFallRate) {
         // Deliberately uses base densityScale without the area factor so linked melt speed stays
-        // resolution-independent (matches the Settings effective melt rate estimate).
-        const float densityRatio =
-            (static_cast<float>(m_config.flakeDensity) * m_densityScale) /
-            static_cast<float>(SnowConfig{}.flakeDensity);
+        // resolution-independent. Keep the historical minimum-50 density floor.
+        const float scaledDensity =
+            std::max(50.0f, static_cast<float>(m_config.flakeDensity) * m_densityScale);
+        const float densityRatio = scaledDensity / static_cast<float>(SnowConfig{}.flakeDensity);
         mult *= std::clamp(densityRatio * m_config.fallSpeed, 0.05f, 10.0f);
     }
     return mult;
