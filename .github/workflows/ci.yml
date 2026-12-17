@@ -32,6 +32,22 @@ jobs:
           ctest --test-dir build --output-on-failure
           ./build/linux-snow --benchmark
 
+      - name: Smoke test platform guard and GL failure reporting
+        run: |
+          set +e
+          QT_ASSUME_STDERR_HAS_CONSOLE=1 QT_QPA_PLATFORM=minimal ./build/linux-snow >/tmp/min.log 2>&1
+          min_status=$?
+          set -e
+          test "$min_status" -eq 1
+          grep -q "requires a Wayland session" /tmp/min.log
+
+          set +e
+          QT_QPA_PLATFORM=offscreen LIBGL_ALWAYS_SOFTWARE=1 MESA_GL_VERSION_OVERRIDE=2.1 \
+            DBUS_SESSION_BUS_ADDRESS=unix:path=/tmp/no-bus XDG_CONFIG_HOME=/tmp/ci-snow \
+            QT_ASSUME_STDERR_HAS_CONSOLE=1 timeout 4 ./build/linux-snow >/tmp/gl.log 2>&1 || true
+          set -e
+          grep -q "OpenGL initialization failed" /tmp/gl.log
+
       - name: Validate packaging and metadata
         run: |
           python3 -m json.tool kwin-bridge/metadata.json >/dev/null

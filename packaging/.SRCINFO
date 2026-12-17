@@ -1,0 +1,20 @@
+pkgbase = linux-snow
+	pkgdesc = Hardware-accelerated OpenGL 3.3 Core snow & festive overlay for KDE Plasma 6 Wayland
+	pkgver = 1.0.0
+	pkgrel = 1
+	url = https://github.com/dovlaxx/letitsnow
+	arch = x86_64
+	license = MIT
+	makedepends = cmake
+	makedepends = ninja
+	makedepends = pkgconf
+	makedepends = wayland-protocols
+	depends = qt6-base
+	depends = qt6-wayland
+	depends = layer-shell-qt
+	depends = mesa
+	depends = egl-wayland
+	optdepends = kwin: KDE Plasma 6 window & cursor D-Bus bridge support
+	optdepends = pipewire: audio-reactive lights
+
+pkgname = linux-snow
