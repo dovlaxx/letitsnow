@@ -69,9 +69,14 @@ sudo cmake --install build --prefix /usr/local
 
 ---
 
-## 3. Install & Enable the KWin 6 Bridge (Recommended)
+## 3. KWin 6 Bridge Modes & D-Bus Payload Limits
 
-Because Wayland isolates surfaces from global pointer coordinates and other windows' positions, install the companion KWin 6 script to enable mouse swirl repulsion and snow piling onto window titlebars:
+Because Wayland isolates surfaces from global pointer coordinates and other windows' positions, Linux Snow uses a companion KWin 6 script to enable mouse swirl repulsion and snow piling onto window titlebars. There are two ways to run it:
+
+- **Embedded runtime auto-load (temporary, automatic):** On startup, `AppController::ensureKWinBridgeLoaded()` checks whether KWin's D-Bus service (`org.kde.KWin`) is available. If so, it writes the embedded `:/kwin-bridge/main.js` script to `~/.config/linux-snow/kwin-bridge/main.js`, loads it through `org.kde.KWin /Scripting` as runtime plugin `linux-snow-runtime`, and starts it for the lifetime of the `linux-snow` process. On clean exit the runtime script is unloaded. No `kpackagetool6` installation is required. Previously loaded `linux-snow-bridge` / `linux-snow-runtime` instances are unloaded first to avoid duplicate bridges.
+- **Persistent KWin package (recommended for permanent installs):** Installs the bundled script as the persistent KWin package `linux-snow-bridge`, enabled automatically with KWin and manageable under System Settings → Window Management → KWin Scripts. Use this if you want the bridge installed independently of a running `linux-snow` process. The **Install / Reload KWin 6 Bridge** button in Settings invokes the same persistent installer.
+
+To install or upgrade the persistent package:
 
 ```bash
 ./kwin-bridge/install.sh
@@ -82,11 +87,26 @@ What this script does:
 2. Enables `linux-snow-bridgeEnabled=true` in `~/.config/kwinrc` via `kwriteconfig6`.
 3. Reloads KWin scripting via `qdbus6 org.kde.KWin /KWin reconfigure`.
 
-To disable and remove the KWin script later:
+To disable and remove the persistent KWin script and its package later:
 
 ```bash
 ./kwin-bridge/install.sh --uninstall
 ```
+
+### D-Bus Input Limits
+
+Session-bus inputs accepted by the `/Bridge` object (`org.linuxsnow.Overlay`) are capped defensively for untrusted payloads. Normal KWin bridge traffic is tiny and unaffected.
+
+| Input | Limit |
+|---|---|
+| Window JSON / compact payload | 64 KiB (`65,536` characters; `kMaxWindowsPayloadChars`) |
+| Windows per update | 128 (`kMaxWindowCount`) |
+| Docks JSON payload | 16 KiB (`16,384` characters; `kMaxDocksPayloadChars`) |
+| Docks per update | 32 (`kMaxDockCount`) |
+| Cursor coordinate string | 64 characters (`kMaxCursorChars`) |
+| Cursor coordinates | Must be finite (non-finite values such as `NaN`/`Inf` are rejected) |
+
+Payloads over the character limits are dropped, excess window/dock entries are truncated to the count limits, and invalid cursor coordinates are ignored. Violations are logged with rate-limited warnings (at most once every 5 seconds).
 
 ---
 
@@ -155,4 +175,79 @@ See [assets/README.txt](assets/README.txt) for exact details. After dropping in 
    - Toggle **Start automatically on login (Autostart)** in Settings to manage `~/.config/autostart/linux-snow.desktop`.
    - **Power, Media & KDE Integration:** Automatically throttles density & frame rate (60 FPS) on battery / `power-saver` (`UPower` / `PowerProfiles`), dims gently during KDE Night Light, syncs accent colors, and pauses per-monitor over fullscreen apps or globally on `GameMode` / excluded window classes (`mpv, vlc, kodi, steam_app_*`).
    - **Live Hot-Reload:** Editing `~/.config/linux-snow/config.json` or replacing PNGs in `assets/` reloads automatically via `QFileSystemWatcher`.
-   - **GPU Diagnostics:** Open Settings to verify the active `GL_RENDERER` (`OpenGL Renderer: ...`) on hybrid AMD + NVIDIA laptops.
+   - **Seasonal Schedule:** Configure an optional date window in Settings → **Performance & System** → **Seasonal Schedule**; outside the window the overlay pauses automatically (disabled by default, November 1 → January 31 defaults). See [Seasonal Schedule](#8-seasonal-schedule).
+   - **Area-Scaled Snow Density:** `flakeDensity` is a base count at `1920×1080`; each monitor scales it by its pixel area (4K ≈ 4×) with an 8000-flake effective cap. See [Resolution-Aware Snow Density](#7-resolution-aware-snow-density).
+   - **GPU & Copy Diagnostics:** Open Settings to verify the active `GL_RENDERER` (`OpenGL Renderer: ...`) on hybrid AMD + NVIDIA laptops, or use **Copy Diagnostics** to copy a plain-text bug-report summary (GPU, bridges, power, assets, config version, and per-overlay telemetry) to the clipboard. See [Copy Diagnostics](#9-copy-diagnostics).
+
+---
+
+## 6. Platform Requirements & Error Handling
+
+### Wayland-Only Startup Guard
+
+Linux Snow renders through Wayland layer-shell (`LayerShellQt`) and targets KDE Plasma 6 on Wayland. At startup it checks the active Qt platform name: on unsupported platforms (for example X11/`xcb`) it logs a clear error message, shows a critical **Unsupported Platform** message box on graphical sessions, and exits with status `1` instead of creating an ordinary always-on-top window. The check runs after the single-instance D-Bus forwarding path, so CLI commands such as `linux-snow --toggle` or `linux-snow --settings` still work from an XWayland terminal and are forwarded to an already-running Wayland instance.
+
+| Environment variable | Effect |
+|---|---|
+| `LINUX_SNOW_ALLOW_UNSUPPORTED_PLATFORM=1` | Bypasses the Wayland-only startup guard (for development/testing). |
+| `LINUX_SNOW_NO_DIALOG=1` | Suppresses the unsupported-platform message box for scripting/CI; the error is still logged and startup still exits with status `1` unless the override above is set. |
+
+The headless `offscreen` platform used for tests is accepted by the guard, and headless platforms (`minimal`, `offscreen`, `vnc`) never show the message box. Compile-time feature macros (`LINUX_SNOW_HAS_PIPEWIRE`, `LINUX_SNOW_HAS_WAYLAND_IDLE`, `LINUX_SNOW_LAYERSHELL_6_6`) are set by CMake based on detected optional dependencies and the LayerShellQt version.
+
+### OpenGL Failure Handling
+
+Per-overlay OpenGL initialization failures — unavailable/invalid OpenGL context, context below OpenGL 3.3 Core, failure to resolve OpenGL 3.3 Core functions, or shader compile failures — are reported once via `OverlayWindow::initializationFailed` and logged as `OpenGL initialization failed: <reason>`. When this happens:
+
+- **Tray notification:** A critical tray notification titled `Linux Snow — OpenGL Unavailable` is shown (and the tray tooltip records the error).
+- **Settings status:** The **OpenGL Renderer** line in Settings shows `OpenGL initialization failed: <reason>`.
+- **Overlay cleanup:** The failed overlay window is hidden and removed after returning to the event loop, so no non-functional surface remains; the application stays running in the tray and healthy overlays on other monitors continue.
+
+---
+
+## 7. Resolution-Aware Snow Density
+
+The **Snowflakes** setting (`flakeDensity`, still clamped to `100–4000`) is a base count at `1920×1080` logical pixels rather than a fixed per-monitor total. Each overlay scales it by that monitor's pixel area relative to the `1920×1080` reference area (`2,073,600` logical px²):
+
+- `areaFactor = clamp((width × height) / 2,073,600, 0.25, 4.0)`
+- `effectiveFlakeCount = clamp(round(flakeDensity × densityScale × areaFactor), 50, 8000)`
+
+`densityScale` is the existing power/idle throttle multiplier (for example, battery or power-saver reductions). At the same setting, a 4K (`3840×2160`) monitor therefore renders about 4× the base flake count (600 → ~2400), a 1080p monitor renders the base count, and small displays are floored at an area factor of `0.25`. The effective count is always capped at **8000** flakes per overlay and never drops below 50. When a monitor resize changes the effective count, the particle pool is rebuilt for the new count. No new configuration key or `configVersion` change is required; the **Snowflakes** help text in Settings explains the area scaling and 8000 cap.
+
+---
+
+## 8. Seasonal Schedule
+
+Settings → **Performance & System** includes a **Seasonal Schedule** section at the top of the page with an **Enable seasonal schedule** switch and **Start date** / **End date** month and day selectors. The date selectors are disabled until the switch is enabled; days clamp to the selected month (February allows 29), and each row's reset (`↺`) control restores its default.
+
+The schedule is disabled by default, preserving legacy behaviour (snow is never suppressed). When enabled, these five keys in `~/.config/linux-snow/config.json` (`configVersion` 11) define an inclusive date window:
+
+| JSON key | Type | Default | Range / notes |
+|---|---|---|---|
+| `seasonalScheduleEnabled` | bool | `false` | Enables schedule suppression |
+| `scheduleStartMonth` | int | `11` (November) | Clamped `1–12` |
+| `scheduleStartDay` | int | `1` | Clamped to month length (February allows 29) |
+| `scheduleEndMonth` | int | `1` (January) | Clamped `1–12` |
+| `scheduleEndDay` | int | `31` | Clamped to month length |
+
+The defaults produce a November 1 → January 31 window that wraps across the year boundary; non-wrapping windows (for example December 1 → December 26) and single-day windows are also supported, with inclusive start and end dates. While enabled and today's date is outside the window, `AppController::isOverlaySuppressed()` suppresses overlays across monitors; a disabled schedule is never used for suppression. A 60-second timer re-evaluates the schedule while enabled so it activates/pauses at date boundaries, and the power status line appends `Seasonal schedule: active` or `Seasonal schedule: paused`. Loading an older config (v10 or below) without these keys yields the disabled default and the November 1 → January 31 dates. Applying built-in, custom, or CLI presets preserves the current seasonal schedule fields.
+
+---
+
+## 9. Copy Diagnostics
+
+At the bottom of the **System & Compositor Bridge** card on the Settings → **Performance & System** page, a **Diagnostics** row provides a **Copy Diagnostics** button. Clicking it copies a line-oriented plain-text diagnostic report to the clipboard for bug reports and briefly changes the button label to **Copied!** for 1.5 seconds.
+
+The report is generated locally by `AppController::buildDiagnosticsReport()` and includes:
+
+- Linux Snow application version.
+- Qt platform name (for example `wayland`).
+- GPU / OpenGL renderer info (including `OpenGL initialization failed: ...` if initialization failed).
+- KWin bridge status (traffic/connected status).
+- Compositor bridge status (wlroots backend or `not active`).
+- Power status (`formatPowerStatus()`, including seasonal schedule state when enabled).
+- Asset status (`formatAssetsStatus()`).
+- Performance-health summary.
+- Config file path and `configVersion`.
+- Per-overlay telemetry snapshot lines (`telemetrySnapshot()`), or `No active overlay telemetry available.` when no overlay telemetry is available.
+
+If no diagnostics provider is wired (for example when the Settings dialog is used standalone), the copied text falls back to the current renderer, power, assets, and performance status label text.
