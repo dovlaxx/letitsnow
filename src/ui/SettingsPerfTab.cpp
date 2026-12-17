@@ -1,19 +1,23 @@
 #include "../SettingsDialog.h"
 #include "SettingsWidgets.h"
 
+#include <QClipboard>
 #include <QColorDialog>
 #include <QDesktopServices>
 #include <QDir>
 #include <QFile>
 #include <QFileDialog>
 #include <QFrame>
+#include <QGuiApplication>
 #include <QHBoxLayout>
 #include <QJsonDocument>
 #include <QLabel>
 #include <QLineEdit>
 #include <QMessageBox>
+#include <QPointer>
 #include <QPushButton>
 #include <QSaveFile>
+#include <QTimer>
 #include <QUrl>
 #include <QVBoxLayout>
 #include <cmath>
@@ -712,5 +716,27 @@ void SettingsDialog::buildPerfSystemPage(QVBoxLayout *catPerfSystem)
                       });
                   },
                   nullptr, nullptr, true);
+    addSettingRow(4, sysCard,
+                  QStringLiteral("Diagnostics"),
+                  QStringLiteral("Copy a diagnostic report (GPU, renderer, bridges, telemetry, config summary) for bug reports."),
+                  QStringLiteral("Copy a diagnostic report (GPU, renderer, bridges, telemetry, config summary) for bug reports."),
+                  QStringLiteral("copy diagnostics report bug clipboard telemetry"),
+                  [this](QWidget *row, QHBoxLayout *layout) {
+                      auto *button = new QPushButton(QStringLiteral("Copy Diagnostics"), row);
+                      button->setToolTip(QStringLiteral("Copy a diagnostic report (GPU, renderer, bridges, telemetry, config summary) for bug reports."));
+                      layout->addWidget(button);
+                      connect(button, &QPushButton::clicked, this, [this, button]() {
+                          const QString text = buildDiagnosticsText();
+                          QGuiApplication::clipboard()->setText(text);
+                          QPointer<QPushButton> btn(button);
+                          button->setText(QStringLiteral("Copied!"));
+                          QTimer::singleShot(1500, this, [btn]() {
+                              if (btn) {
+                                  btn->setText(QStringLiteral("Copy Diagnostics"));
+                              }
+                          });
+                      });
+                  });
+
     catPerfSystem->addStretch(1);
 }

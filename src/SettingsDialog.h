@@ -38,6 +38,8 @@ public:
     void setPowerStatusText(const QString &powerText);
     void setPerfStatsText(const QString &perfText);
     void setPerfHealthHint(bool hasWarning, const QString &hintText, int recommendedHz);
+    void setDiagnosticsProvider(std::function<QString()> provider);
+    QString buildDiagnosticsText() const;
 
     Q_SIGNALS:
     void configChanged(const SnowConfig &config);
@@ -55,6 +57,7 @@ protected:
     void changeEvent(QEvent *event) override;
 
 private:
+    std::function<QString()> m_diagnosticsProvider;
     void buildUi();
     void buildSnowWindPage(QVBoxLayout *page);
     void buildPilingIciclesPage(QVBoxLayout *page);

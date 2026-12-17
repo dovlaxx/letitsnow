@@ -27,6 +27,7 @@ private Q_SLOTS:
     void testIdleMonitorAndActiveWindowLightsUi();
     void testTrayErrorNotificationAndRendererErrorText();
     void testSeasonalScheduleUi();
+    void testDiagnosticsCopyUi();
 };
 
 namespace {
@@ -617,6 +618,43 @@ void TestLinuxSnowGui::testSeasonalScheduleUi()
     QCOMPARE(spy.count(), 1);
     emitted = spy.takeFirst().at(0).value<SnowConfig>();
     QCOMPARE(emitted.seasonalScheduleEnabled, false);
+}
+
+void TestLinuxSnowGui::testDiagnosticsCopyUi()
+{
+    SnowConfig defaults;
+    SettingsDialog dialog(defaults);
+
+    // Without a provider, buildDiagnosticsText() falls back to current status labels.
+    const QString rendererMarker = QStringLiteral("TestRendererMarker-OpenGL 3.3");
+    dialog.setRendererInfoText(rendererMarker);
+    QString rendererLabelText;
+    for (QLabel *label : dialog.findChildren<QLabel *>()) {
+        if (label->text() == rendererMarker) {
+            rendererLabelText = label->text();
+            break;
+        }
+    }
+    QVERIFY(!rendererLabelText.isEmpty());
+    const QString fallbackText = dialog.buildDiagnosticsText();
+    QVERIFY(!fallbackText.isEmpty());
+    QVERIFY(fallbackText.contains(rendererLabelText));
+
+    // With a provider, buildDiagnosticsText() returns its exact output.
+    const QString providerSentinel = QStringLiteral("DIAGNOSTICS_PROVIDER_SENTINEL_12345");
+    dialog.setDiagnosticsProvider([providerSentinel]() { return providerSentinel; });
+    QCOMPARE(dialog.buildDiagnosticsText(), providerSentinel);
+
+    // Copy Diagnostics button exists and is enabled. Do not assert clipboard under offscreen.
+    QPushButton *copyBtn = nullptr;
+    for (QPushButton *pb : dialog.findChildren<QPushButton *>()) {
+        if (pb->text() == QStringLiteral("Copy Diagnostics")) {
+            copyBtn = pb;
+            break;
+        }
+    }
+    QVERIFY(copyBtn != nullptr);
+    QVERIFY(copyBtn->isEnabled());
 }
 
 QTEST_MAIN(TestLinuxSnowGui)
