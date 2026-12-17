@@ -1,5 +1,6 @@
 #pragma once
 
+#include <QDate>
 #include <QJsonObject>
 #include <QMap>
 #include <QString>
@@ -72,6 +73,13 @@ struct SnowConfig {
     int snowmanCorner = 0;              // 0 = Beside tree, 1 = Bottom Left, 2 = Bottom Right
     float overlayBrightness = 1.0f;     // Master overlay brightness (0.3 - 1.0)
 
+    // Seasonal / scheduled activation
+    bool seasonalScheduleEnabled = false; // Pause overlay outside the configured date window
+    int scheduleStartMonth = 11;          // Start month (1 - 12)
+    int scheduleStartDay = 1;             // Start day (clamped to month length; Feb allows 29)
+    int scheduleEndMonth = 1;             // End month (1 - 12)
+    int scheduleEndDay = 31;              // End day (clamped to month length; Feb allows 29)
+
     // Power, KDE Plasma sync & media awareness
     int maxFps = 0;                     // 0 = native VSync refresh rate, 30..240 FPS cap
     bool vsyncEnabled = true;           // Sync presentation to Wayland/display VSync (wl_surface.frame)
@@ -118,6 +126,10 @@ struct SnowConfig {
     static bool deleteCustomPreset(const QString &name);
     void clamp();
 };
+
+// Returns true when the seasonal schedule is disabled or the given date falls
+// inside the configured inclusive start/end window (supports year wrap).
+bool isWithinSeasonWindow(const SnowConfig &cfg, const QDate &today);
 
 struct KWinButtonLayout {
     QString left;

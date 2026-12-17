@@ -198,6 +198,8 @@ private:
     QFrame *m_dimmedBrightnessRow = nullptr;
     QFrame *m_idleTimeoutRow = nullptr;
     QFrame *m_idleFpsCapRow = nullptr;
+    QFrame *m_scheduleStartRow = nullptr;
+    QFrame *m_scheduleEndRow = nullptr;
 
     // Category 1: Snow & Wind
     QSlider *m_densitySlider = nullptr;
@@ -291,6 +293,11 @@ private:
     QLabel *m_giftFallSpeedLabel = nullptr;
 
     // Category 5: Performance & System
+    QCheckBox *m_scheduleCheck = nullptr;
+    QComboBox *m_scheduleStartMonthCombo = nullptr;
+    QComboBox *m_scheduleStartDayCombo = nullptr;
+    QComboBox *m_scheduleEndMonthCombo = nullptr;
+    QComboBox *m_scheduleEndDayCombo = nullptr;
     QComboBox *m_maxFpsCombo = nullptr;
     QCheckBox *m_vsyncCheck = nullptr;
     QCheckBox *m_computeShaderCheck = nullptr;
