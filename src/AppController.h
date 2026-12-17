@@ -37,6 +37,7 @@ public:
                int computeCliOverride = -1,
                const QString &initialPreset = QString(),
                bool perfDebugCliOverride = false);
+    QString buildDiagnosticsReport() const;
 
 protected:
     bool eventFilter(QObject *watched, QEvent *event) override;

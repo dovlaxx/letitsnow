@@ -8,6 +8,7 @@
 #include <QDBusPendingCallWatcher>
 #include <QDBusPendingReply>
 #include <QDBusVariant>
+#include <QCoreApplication>
 #include <QDebug>
 #include <QDir>
 #include <QFile>
@@ -1159,6 +1160,8 @@ void AppController::onOpenSettings()
                 &m_tray, &TrayController::reloadCustomPresets);
     }
 
+    m_settingsDialog->setDiagnosticsProvider([this]() { return buildDiagnosticsReport(); });
+
     m_settingsDialog->setConfig(m_config);
     m_settingsDialog->setPaused(m_manualPaused);
     m_settingsDialog->refreshMonitorChoices();
@@ -1553,4 +1556,81 @@ QString AppController::formatPerfHealthText(bool &outWarn, int &outRecommendedHz
         }
     }
     return msgs.join(QStringLiteral("\n"));
+}
+
+QString AppController::buildDiagnosticsReport() const
+{
+    QStringList lines;
+
+    const QString appVersion = QCoreApplication::applicationVersion();
+    lines << QStringLiteral("Linux Snow %1")
+                 .arg(appVersion.isEmpty() ? QStringLiteral("unknown") : appVersion);
+
+    const QString platform = QGuiApplication::instance()
+                                 ? QGuiApplication::platformName()
+                                 : QStringLiteral("unknown");
+    lines << QStringLiteral("Qt platform: %1").arg(platform);
+
+    lines << QStringLiteral("GPU: %1").arg(m_gpuRendererInfo);
+
+    lines << QStringLiteral("KWin bridge: %1")
+                 .arg(m_dbusBridge.hasKWinBridgeTraffic()
+                          ? QStringLiteral("Connected (traffic received)")
+                          : QStringLiteral("Not connected (waiting for traffic)"));
+
+    lines << QStringLiteral("Compositor bridge: %1")
+                 .arg(m_wlrootsBridge.isConnected()
+                          ? QStringLiteral("%1 (connected)").arg(m_wlrootsBridge.backendName())
+                          : QStringLiteral("not active"));
+
+    QString powerStatus = formatPowerStatus();
+    const QString powerPrefix = QStringLiteral("Power State: ");
+    if (powerStatus.startsWith(powerPrefix)) {
+        powerStatus = powerStatus.mid(powerPrefix.size());
+    } else if (powerStatus.startsWith(QStringLiteral("Power: "))) {
+        powerStatus = powerStatus.mid(QStringLiteral("Power: ").size());
+    }
+    lines << QStringLiteral("Power: %1").arg(powerStatus);
+
+    QString assetsStatus = formatAssetsStatus();
+    if (assetsStatus.startsWith(QStringLiteral("Assets: "))) {
+        assetsStatus = assetsStatus.mid(QStringLiteral("Assets: ").size());
+    } else if (assetsStatus.startsWith(QStringLiteral("Assets ("))) {
+        const int sep = assetsStatus.indexOf(QStringLiteral("): "));
+        if (sep >= 0) {
+            const QString dir = assetsStatus.mid(QStringLiteral("Assets (").size(),
+                                                 sep - QStringLiteral("Assets (").size());
+            assetsStatus = assetsStatus.mid(sep + 3);
+            if (!dir.isEmpty()) {
+                assetsStatus += QStringLiteral(" (folder: %1)").arg(dir);
+            }
+        }
+    }
+    lines << QStringLiteral("Assets: %1").arg(assetsStatus);
+
+    bool perfWarn = false;
+    int recommendedHz = 0;
+    const QString perfHealth = formatPerfHealthText(perfWarn, recommendedHz);
+    lines << QStringLiteral("Perf health: %1")
+                 .arg(perfHealth.isEmpty() ? QStringLiteral("OK") : perfHealth);
+
+    const int configVersion =
+        m_config.toJsonObject().value(QStringLiteral("configVersion")).toInt();
+    lines << QStringLiteral("Config: %1 (configVersion %2)")
+                 .arg(SnowConfig::configFilePath(), QString::number(configVersion));
+
+    lines << QStringLiteral("Telemetry:");
+    bool wroteTelemetry = false;
+    for (const auto &overlay : m_overlays) {
+        const QString snapshot = overlay->telemetrySnapshot();
+        if (!snapshot.isEmpty()) {
+            lines << snapshot;
+            wroteTelemetry = true;
+        }
+    }
+    if (!wroteTelemetry) {
+        lines << QStringLiteral("No active overlay telemetry available.");
+    }
+
+    return lines.join(QStringLiteral("\n"));
 }

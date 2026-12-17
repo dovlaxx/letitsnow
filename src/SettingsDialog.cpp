@@ -1027,6 +1027,35 @@ void SettingsDialog::setPerfHealthHint(bool hasWarning, const QString &hintText,
     }
 }
 
+void SettingsDialog::setDiagnosticsProvider(std::function<QString()> provider)
+{
+    m_diagnosticsProvider = std::move(provider);
+}
+
+QString SettingsDialog::buildDiagnosticsText() const
+{
+    if (m_diagnosticsProvider) {
+        return m_diagnosticsProvider();
+    }
+    QStringList lines;
+    const auto appendLabel = [&lines](const QLabel *label) {
+        if (label) {
+            const QString text = label->text().trimmed();
+            if (!text.isEmpty()) {
+                lines << text;
+            }
+        }
+    };
+    appendLabel(m_rendererStatusLabel);
+    appendLabel(m_powerStatusLabel);
+    appendLabel(m_assetsStatusLabel);
+    appendLabel(m_perfStatsLabel);
+    if (lines.isEmpty()) {
+        lines << QStringLiteral("No diagnostics available.");
+    }
+    return lines.join(QStringLiteral("\n"));
+}
+
 void SettingsDialog::syncWidgetsFromConfig()
 {
     m_updatingUi = true;
