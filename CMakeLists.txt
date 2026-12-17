@@ -175,6 +175,18 @@ if(BUILD_TESTING)
     )
     add_test(NAME linux-snow-tests COMMAND linux-snow-tests)
 
+    qt_add_executable(linux-snow-density-tests tests/test_density.cpp)
+    target_link_libraries(linux-snow-density-tests PRIVATE
+        linux_snow_core
+        Qt6::Test
+    )
+    target_compile_options(linux-snow-density-tests PRIVATE
+        -Wall
+        -Wextra
+        -Wpedantic
+    )
+    add_test(NAME linux-snow-density-tests COMMAND linux-snow-density-tests)
+
     qt_add_executable(linux-snow-platform-tests tests/test_platform.cpp)
     target_link_libraries(linux-snow-platform-tests PRIVATE
         linux_snow_core

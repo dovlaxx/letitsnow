@@ -179,6 +179,9 @@ public:
     std::vector<GpuParticleData> exportGpuParticles() const;
     const std::vector<AccumSurface> &surfaces() const { return m_surfaces; }
     int maxBins() const { return m_maxBins; }
+    // Resolution-aware flake count used for rendering/telemetry:
+    // round(flakeDensity * densityScale * clamp((w*h)/(1920*1080), 0.25, 4.0)), clamped to [50, 8000].
+    // Base density is defined at 1920x1080; e.g. 4K yields ~4x flakes.
     int effectiveFlakeCount() const;
     bool accumulationDirty() const { return m_accumulationDirty; }
     bool consumeAccumulationDirty();
