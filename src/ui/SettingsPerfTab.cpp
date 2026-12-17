@@ -22,6 +22,165 @@ using namespace LinuxSnowUi;
 
 void SettingsDialog::buildPerfSystemPage(QVBoxLayout *catPerfSystem)
 {
+    const QStringList monthNames = {
+        QStringLiteral("Jan"), QStringLiteral("Feb"), QStringLiteral("Mar"),
+        QStringLiteral("Apr"), QStringLiteral("May"), QStringLiteral("Jun"),
+        QStringLiteral("Jul"), QStringLiteral("Aug"), QStringLiteral("Sep"),
+        QStringLiteral("Oct"), QStringLiteral("Nov"), QStringLiteral("Dec")};
+    auto populateMonthCombo = [&monthNames](QComboBox *combo) {
+        for (int m = 1; m <= 12; ++m) {
+            combo->addItem(monthNames.at(m - 1), m);
+        }
+    };
+    auto populateDayCombo = [](QComboBox *combo) {
+        for (int d = 1; d <= 31; ++d) {
+            combo->addItem(QString::number(d), d);
+        }
+    };
+    auto maxDayForMonth = [](int month) -> int {
+        switch (month) {
+        case 2:
+            return 29;
+        case 4:
+        case 6:
+        case 9:
+        case 11:
+            return 30;
+        default:
+            return 31;
+        }
+    };
+
+    QVBoxLayout *scheduleCard =
+        makeSection(catPerfSystem, QStringLiteral("Seasonal Schedule"));
+
+    addSwitchRow(4, scheduleCard,
+                 QStringLiteral("Enable seasonal schedule"),
+                 QStringLiteral("Automatically pause snow outside the configured start and end dates"),
+                 QStringLiteral("Pauses the overlay outside the configured date window; the window may wrap across New Year."),
+                 QStringLiteral("season schedule christmas november january december dates winter auto pause"),
+                 &m_scheduleCheck,
+                 [](const SnowConfig &c, const SnowConfig &d) {
+                     return c.seasonalScheduleEnabled != d.seasonalScheduleEnabled;
+                 },
+                 [](SnowConfig &c) {
+                     c.seasonalScheduleEnabled = SnowConfig{}.seasonalScheduleEnabled;
+                 });
+
+    m_scheduleStartRow = addSettingRow(
+        4, scheduleCard,
+        QStringLiteral("Start date"),
+        QStringLiteral("Overlay becomes active from this date"),
+        QStringLiteral("Start of the active seasonal date window (inclusive)."),
+        QStringLiteral("season schedule start month day november december winter dates"),
+        [this, populateMonthCombo, populateDayCombo, maxDayForMonth](QWidget *row, QHBoxLayout *layout) {
+            m_scheduleStartMonthCombo = new SelectionComboBox(row);
+            m_scheduleStartMonthCombo->setObjectName(QStringLiteral("scheduleStartMonthCombo"));
+            m_scheduleStartMonthCombo->setAccessibleName(QStringLiteral("Start month"));
+            populateMonthCombo(m_scheduleStartMonthCombo);
+            m_scheduleStartMonthCombo->setMinimumWidth(96);
+
+            m_scheduleStartDayCombo = new SelectionComboBox(row);
+            m_scheduleStartDayCombo->setObjectName(QStringLiteral("scheduleStartDayCombo"));
+            m_scheduleStartDayCombo->setAccessibleName(QStringLiteral("Start day"));
+            populateDayCombo(m_scheduleStartDayCombo);
+            m_scheduleStartDayCombo->setMinimumWidth(72);
+
+            layout->addWidget(m_scheduleStartMonthCombo);
+            layout->addWidget(m_scheduleStartDayCombo);
+
+            connect(m_scheduleStartMonthCombo, &QComboBox::currentIndexChanged, this,
+                    [this, maxDayForMonth]() {
+                        if (m_updatingUi) {
+                            return;
+                        }
+                        const int month = m_scheduleStartMonthCombo
+                                              ? m_scheduleStartMonthCombo->currentData().toInt()
+                                              : 1;
+                        const int maxDay = maxDayForMonth(month);
+                        if (m_scheduleStartDayCombo &&
+                            m_scheduleStartDayCombo->currentData().toInt() > maxDay) {
+                            const bool wasUpdating = m_updatingUi;
+                            m_updatingUi = true;
+                            const int idx = m_scheduleStartDayCombo->findData(maxDay);
+                            m_scheduleStartDayCombo->setCurrentIndex(idx >= 0 ? idx : 0);
+                            m_updatingUi = wasUpdating;
+                        }
+                        emitUpdatedConfig();
+                    });
+            connect(m_scheduleStartDayCombo, &QComboBox::currentIndexChanged, this, [this]() {
+                if (!m_updatingUi) {
+                    emitUpdatedConfig();
+                }
+            });
+        },
+        [](const SnowConfig &c, const SnowConfig &d) {
+            return c.scheduleStartMonth != d.scheduleStartMonth ||
+                   c.scheduleStartDay != d.scheduleStartDay;
+        },
+        [](SnowConfig &c) {
+            const SnowConfig d{};
+            c.scheduleStartMonth = d.scheduleStartMonth;
+            c.scheduleStartDay = d.scheduleStartDay;
+        });
+
+    m_scheduleEndRow = addSettingRow(
+        4, scheduleCard,
+        QStringLiteral("End date"),
+        QStringLiteral("Overlay pauses again after this date"),
+        QStringLiteral("End of the active seasonal date window (inclusive)."),
+        QStringLiteral("season schedule end month day january december winter dates"),
+        [this, populateMonthCombo, populateDayCombo, maxDayForMonth](QWidget *row, QHBoxLayout *layout) {
+            m_scheduleEndMonthCombo = new SelectionComboBox(row);
+            m_scheduleEndMonthCombo->setObjectName(QStringLiteral("scheduleEndMonthCombo"));
+            m_scheduleEndMonthCombo->setAccessibleName(QStringLiteral("End month"));
+            populateMonthCombo(m_scheduleEndMonthCombo);
+            m_scheduleEndMonthCombo->setMinimumWidth(96);
+
+            m_scheduleEndDayCombo = new SelectionComboBox(row);
+            m_scheduleEndDayCombo->setObjectName(QStringLiteral("scheduleEndDayCombo"));
+            m_scheduleEndDayCombo->setAccessibleName(QStringLiteral("End day"));
+            populateDayCombo(m_scheduleEndDayCombo);
+            m_scheduleEndDayCombo->setMinimumWidth(72);
+
+            layout->addWidget(m_scheduleEndMonthCombo);
+            layout->addWidget(m_scheduleEndDayCombo);
+
+            connect(m_scheduleEndMonthCombo, &QComboBox::currentIndexChanged, this,
+                    [this, maxDayForMonth]() {
+                        if (m_updatingUi) {
+                            return;
+                        }
+                        const int month = m_scheduleEndMonthCombo
+                                              ? m_scheduleEndMonthCombo->currentData().toInt()
+                                              : 1;
+                        const int maxDay = maxDayForMonth(month);
+                        if (m_scheduleEndDayCombo &&
+                            m_scheduleEndDayCombo->currentData().toInt() > maxDay) {
+                            const bool wasUpdating = m_updatingUi;
+                            m_updatingUi = true;
+                            const int idx = m_scheduleEndDayCombo->findData(maxDay);
+                            m_scheduleEndDayCombo->setCurrentIndex(idx >= 0 ? idx : 0);
+                            m_updatingUi = wasUpdating;
+                        }
+                        emitUpdatedConfig();
+                    });
+            connect(m_scheduleEndDayCombo, &QComboBox::currentIndexChanged, this, [this]() {
+                if (!m_updatingUi) {
+                    emitUpdatedConfig();
+                }
+            });
+        },
+        [](const SnowConfig &c, const SnowConfig &d) {
+            return c.scheduleEndMonth != d.scheduleEndMonth ||
+                   c.scheduleEndDay != d.scheduleEndDay;
+        },
+        [](SnowConfig &c) {
+            const SnowConfig d{};
+            c.scheduleEndMonth = d.scheduleEndMonth;
+            c.scheduleEndDay = d.scheduleEndDay;
+        });
+
     QVBoxLayout *perfCard = makeSection(catPerfSystem, QStringLiteral("Performance, Power & KDE Sync"));
     addSettingRow(4, perfCard,
                   QStringLiteral("Frame Rate Limit"),

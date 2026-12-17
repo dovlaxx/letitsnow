@@ -67,6 +67,7 @@ private Q_SLOTS:
 
 private:
     void applyWeatherPresetMerged(const SnowConfig &preset);
+    static void preserveScheduleFields(SnowConfig &target, const SnowConfig &source);
     SnowConfig effectiveOverlayConfig() const;
     void createOverlayForScreen(QScreen *screen);
     void setupFileWatchers();
@@ -76,6 +77,8 @@ private:
     void applyPowerProfileToOverlays();
     void evaluateMediaAutoPause();
     bool isOverlaySuppressed(const OverlayWindow *overlay) const;
+    bool isSeasonallySuppressed() const;
+    void syncScheduleTimer();
     void updateNightLightBrightness();
     QColor currentAccentColor() const;
     void updateEffectivePauseState();
@@ -135,6 +138,7 @@ private:
     QFileSystemWatcher m_fileWatcher;
     QTimer m_assetsReloadDebounce;
     QTimer m_configReloadDebounce;
+    QTimer m_scheduleTimer;
     QElapsedTimer m_lastSelfSaveTimer;
     bool m_dynamicallyLoadedKWinScript = false;
     int m_loadedKWinScriptId = -1;

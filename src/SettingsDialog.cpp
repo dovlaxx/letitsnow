@@ -1253,6 +1253,31 @@ void SettingsDialog::syncWidgetsFromConfig()
     }
 
     // Performance & System
+    if (m_scheduleCheck) {
+        m_scheduleCheck->setChecked(m_config.seasonalScheduleEnabled);
+    }
+    if (m_scheduleStartMonthCombo) {
+        const int idx = m_scheduleStartMonthCombo->findData(m_config.scheduleStartMonth);
+        m_scheduleStartMonthCombo->setCurrentIndex(idx >= 0 ? idx : 0);
+    }
+    if (m_scheduleStartDayCombo) {
+        const int idx = m_scheduleStartDayCombo->findData(m_config.scheduleStartDay);
+        m_scheduleStartDayCombo->setCurrentIndex(idx >= 0 ? idx : 0);
+    }
+    if (m_scheduleEndMonthCombo) {
+        const int idx = m_scheduleEndMonthCombo->findData(m_config.scheduleEndMonth);
+        m_scheduleEndMonthCombo->setCurrentIndex(idx >= 0 ? idx : 0);
+    }
+    if (m_scheduleEndDayCombo) {
+        const int idx = m_scheduleEndDayCombo->findData(m_config.scheduleEndDay);
+        m_scheduleEndDayCombo->setCurrentIndex(idx >= 0 ? idx : 0);
+    }
+    if (m_scheduleStartRow) {
+        m_scheduleStartRow->setEnabled(m_config.seasonalScheduleEnabled);
+    }
+    if (m_scheduleEndRow) {
+        m_scheduleEndRow->setEnabled(m_config.seasonalScheduleEnabled);
+    }
     if (m_maxFpsCombo) {
         const int idx = m_maxFpsCombo->findData(m_config.maxFps);
         m_maxFpsCombo->setCurrentIndex(idx >= 0 ? idx : 0);
@@ -1443,6 +1468,22 @@ void SettingsDialog::emitUpdatedConfig(bool immediate)
     }
     if (m_snowmanCornerCombo) {
         m_config.snowmanCorner = m_snowmanCornerCombo->currentData().toInt();
+    }
+
+    if (m_scheduleCheck) {
+        m_config.seasonalScheduleEnabled = m_scheduleCheck->isChecked();
+    }
+    if (m_scheduleStartMonthCombo) {
+        m_config.scheduleStartMonth = m_scheduleStartMonthCombo->currentData().toInt();
+    }
+    if (m_scheduleStartDayCombo) {
+        m_config.scheduleStartDay = m_scheduleStartDayCombo->currentData().toInt();
+    }
+    if (m_scheduleEndMonthCombo) {
+        m_config.scheduleEndMonth = m_scheduleEndMonthCombo->currentData().toInt();
+    }
+    if (m_scheduleEndDayCombo) {
+        m_config.scheduleEndDay = m_scheduleEndDayCombo->currentData().toInt();
     }
 
     if (m_maxFpsCombo) {

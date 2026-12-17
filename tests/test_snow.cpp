@@ -4,6 +4,7 @@
 #include "SnowSimulation.h"
 #include "WlrootsBridge.h"
 
+#include <QDate>
 #include <QSignalSpy>
 #include <QTemporaryDir>
 #include <QtTest/QtTest>
@@ -15,6 +16,7 @@ class TestLinuxSnow : public QObject
 
 private Q_SLOTS:
     void testConfigClampAndRoundtrip();
+    void testSeasonalScheduleWindow();
     void testDBusBridgeJsonAndControls();
     void testSimulationPhysicsAndDeltaTime();
     void testSimulationOcclusionAndAccumulationClamp();
@@ -155,7 +157,7 @@ void TestLinuxSnow::testConfigClampAndRoundtrip()
         QFile rf(SnowConfig::configFilePath());
         QVERIFY(rf.open(QIODevice::ReadOnly));
         const QJsonDocument mdoc = QJsonDocument::fromJson(rf.readAll());
-        QCOMPARE(mdoc.object().value("configVersion").toInt(), 10);
+        QCOMPARE(mdoc.object().value("configVersion").toInt(), 11);
     }
 
     {
@@ -1633,6 +1635,107 @@ void TestLinuxSnow::testDBusPayloadLimits()
     bridge.flushPendingUpdates();
     QCOMPARE(cursorSpy.count(), 1);
     QCOMPARE(cursorSpy.takeFirst().at(0).value<QPointF>(), QPointF(321.0, 123.0));
+}
+
+void TestLinuxSnow::testSeasonalScheduleWindow()
+{
+    // Default config is disabled and always active regardless of date.
+    const SnowConfig defaults;
+    QCOMPARE(defaults.seasonalScheduleEnabled, false);
+    QCOMPARE(defaults.scheduleStartMonth, 11);
+    QCOMPARE(defaults.scheduleStartDay, 1);
+    QCOMPARE(defaults.scheduleEndMonth, 1);
+    QCOMPARE(defaults.scheduleEndDay, 31);
+    QVERIFY(isWithinSeasonWindow(defaults, QDate(2026, 7, 1)));
+    QVERIFY(isWithinSeasonWindow(defaults, QDate(2026, 10, 31)));
+    QVERIFY(isWithinSeasonWindow(defaults, QDate(2026, 12, 16)));
+    QVERIFY(isWithinSeasonWindow(defaults, QDate(2027, 2, 1)));
+
+    // Wrap window (default Nov 1 - Jan 31) is inclusive across the year boundary.
+    SnowConfig wrap = defaults;
+    wrap.seasonalScheduleEnabled = true;
+    QVERIFY(isWithinSeasonWindow(wrap, QDate(2026, 11, 1)));
+    QVERIFY(isWithinSeasonWindow(wrap, QDate(2026, 12, 16)));
+    QVERIFY(isWithinSeasonWindow(wrap, QDate(2027, 1, 31)));
+    QVERIFY(!isWithinSeasonWindow(wrap, QDate(2026, 10, 31)));
+    QVERIFY(!isWithinSeasonWindow(wrap, QDate(2027, 2, 1)));
+    QVERIFY(!isWithinSeasonWindow(wrap, QDate(2026, 7, 1)));
+
+    // Non-wrap window (Dec 1 - Dec 26) uses inclusive bounds.
+    SnowConfig nonWrap = wrap;
+    nonWrap.scheduleStartMonth = 12;
+    nonWrap.scheduleStartDay = 1;
+    nonWrap.scheduleEndMonth = 12;
+    nonWrap.scheduleEndDay = 26;
+    QVERIFY(isWithinSeasonWindow(nonWrap, QDate(2026, 12, 1)));
+    QVERIFY(isWithinSeasonWindow(nonWrap, QDate(2026, 12, 16)));
+    QVERIFY(isWithinSeasonWindow(nonWrap, QDate(2026, 12, 26)));
+    QVERIFY(!isWithinSeasonWindow(nonWrap, QDate(2026, 11, 30)));
+    QVERIFY(!isWithinSeasonWindow(nonWrap, QDate(2026, 12, 27)));
+    QVERIFY(!isWithinSeasonWindow(nonWrap, QDate(2027, 1, 1)));
+
+    // Single-day window matches only that calendar day.
+    SnowConfig singleDay = wrap;
+    singleDay.scheduleStartMonth = 12;
+    singleDay.scheduleStartDay = 25;
+    singleDay.scheduleEndMonth = 12;
+    singleDay.scheduleEndDay = 25;
+    QVERIFY(isWithinSeasonWindow(singleDay, QDate(2026, 12, 25)));
+    QVERIFY(!isWithinSeasonWindow(singleDay, QDate(2026, 12, 24)));
+    QVERIFY(!isWithinSeasonWindow(singleDay, QDate(2026, 12, 26)));
+
+    // clamp() validates months first and clamps days to the month length (Feb allows 29).
+    SnowConfig clamped;
+    clamped.seasonalScheduleEnabled = true;
+    clamped.scheduleStartMonth = 99;
+    clamped.scheduleStartDay = 999;
+    clamped.scheduleEndMonth = 2;
+    clamped.scheduleEndDay = 31;
+    clamped.clamp();
+    QCOMPARE(clamped.scheduleStartMonth, 12);
+    QCOMPARE(clamped.scheduleStartDay, 31);
+    QCOMPARE(clamped.scheduleEndMonth, 2);
+    QCOMPARE(clamped.scheduleEndDay, 29);
+
+    clamped.scheduleStartMonth = -4;
+    clamped.scheduleStartDay = 0;
+    clamped.clamp();
+    QCOMPARE(clamped.scheduleStartMonth, 1);
+    QCOMPARE(clamped.scheduleStartDay, 1);
+
+    // JSON round-trip writes configVersion 11 and all five keys.
+    const QJsonObject obj = clamped.toJsonObject();
+    QCOMPARE(obj.value(QStringLiteral("configVersion")).toInt(), 11);
+    QVERIFY(obj.contains(QStringLiteral("seasonalScheduleEnabled")));
+    QVERIFY(obj.contains(QStringLiteral("scheduleStartMonth")));
+    QVERIFY(obj.contains(QStringLiteral("scheduleStartDay")));
+    QVERIFY(obj.contains(QStringLiteral("scheduleEndMonth")));
+    QVERIFY(obj.contains(QStringLiteral("scheduleEndDay")));
+    QCOMPARE(obj.value(QStringLiteral("seasonalScheduleEnabled")).toBool(), true);
+    QCOMPARE(obj.value(QStringLiteral("scheduleStartMonth")).toInt(), 1);
+    QCOMPARE(obj.value(QStringLiteral("scheduleStartDay")).toInt(), 1);
+    QCOMPARE(obj.value(QStringLiteral("scheduleEndMonth")).toInt(), 2);
+    QCOMPARE(obj.value(QStringLiteral("scheduleEndDay")).toInt(), 29);
+
+    const SnowConfig roundTrip = SnowConfig::fromJsonObject(obj);
+    QCOMPARE(roundTrip.seasonalScheduleEnabled, true);
+    QCOMPARE(roundTrip.scheduleStartMonth, 1);
+    QCOMPARE(roundTrip.scheduleStartDay, 1);
+    QCOMPARE(roundTrip.scheduleEndMonth, 2);
+    QCOMPARE(roundTrip.scheduleEndDay, 29);
+
+    // Legacy v10 JSON without the new keys loads with schedule disabled and default dates.
+    const QJsonObject v10 = QJsonDocument::fromJson(QByteArrayLiteral(
+        R"({"configVersion":10,"flakeDensity":900,"meltRate":0.5})")).object();
+    QVERIFY(!v10.isEmpty());
+    const SnowConfig migrated = SnowConfig::fromJsonObject(v10);
+    QCOMPARE(migrated.flakeDensity, 900);
+    QCOMPARE(migrated.seasonalScheduleEnabled, false);
+    QCOMPARE(migrated.scheduleStartMonth, 11);
+    QCOMPARE(migrated.scheduleStartDay, 1);
+    QCOMPARE(migrated.scheduleEndMonth, 1);
+    QCOMPARE(migrated.scheduleEndDay, 31);
+    QVERIFY(isWithinSeasonWindow(migrated, QDate(2026, 7, 1)));
 }
 
 QTEST_GUILESS_MAIN(TestLinuxSnow)

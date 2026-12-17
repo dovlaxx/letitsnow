@@ -3,6 +3,8 @@
 #include "TrayController.h"
 
 #include <QCheckBox>
+#include <QComboBox>
+#include <QFrame>
 #include <QLabel>
 #include <QLineEdit>
 #include <QPushButton>
@@ -24,6 +26,7 @@ private Q_SLOTS:
     void testActiveDimmingAndHealthHintUi();
     void testIdleMonitorAndActiveWindowLightsUi();
     void testTrayErrorNotificationAndRendererErrorText();
+    void testSeasonalScheduleUi();
 };
 
 namespace {
@@ -391,6 +394,229 @@ void TestLinuxSnowGui::testTrayErrorNotificationAndRendererErrorText()
     tray.showErrorNotification(QStringLiteral("Linux Snow — OpenGL Unavailable"), errorText);
     tray.setPaused(true);
     tray.setPaused(false);
+}
+
+void TestLinuxSnowGui::testSeasonalScheduleUi()
+{
+    SnowConfig defaults;
+    SettingsDialog dialog(defaults);
+
+    auto findRowByTitle = [&dialog](const QString &title) -> QFrame * {
+        for (QLabel *label : dialog.findChildren<QLabel *>()) {
+            if (label->text() != title) {
+                continue;
+            }
+            QWidget *widget = label->parentWidget();
+            while (widget) {
+                if (widget->objectName() == QStringLiteral("settingRow")) {
+                    return qobject_cast<QFrame *>(widget);
+                }
+                if (widget == &dialog) {
+                    break;
+                }
+                widget = widget->parentWidget();
+            }
+        }
+        return nullptr;
+    };
+
+    auto resetButtonForRow = [](QFrame *row) -> QToolButton * {
+        if (!row) {
+            return nullptr;
+        }
+        const QList<QToolButton *> buttons =
+            row->findChildren<QToolButton *>(QStringLiteral("resetBtn"));
+        return buttons.isEmpty() ? nullptr : buttons.first();
+    };
+
+    auto splitDateCombos = [](QFrame *row, QComboBox *&monthCombo, QComboBox *&dayCombo) {
+        monthCombo = nullptr;
+        dayCombo = nullptr;
+        if (!row) {
+            return;
+        }
+        for (QComboBox *combo : row->findChildren<QComboBox *>()) {
+            if (!monthCombo && combo->count() == 12) {
+                monthCombo = combo;
+            } else if (!dayCombo && combo->count() >= 28) {
+                dayCombo = combo;
+            }
+        }
+    };
+
+    auto selectMonth = [](QComboBox *combo, int month) {
+        int index = combo->findData(month);
+        if (index < 0) {
+            index = month - 1;
+        }
+        combo->setCurrentIndex(index);
+    };
+
+    auto selectDay = [](QComboBox *combo, int day) {
+        int index = combo->findData(day);
+        if (index < 0) {
+            index = combo->findText(QString::number(day));
+        }
+        if (index < 0) {
+            index = day - 1;
+        }
+        combo->setCurrentIndex(index);
+    };
+
+    QCheckBox *scheduleCheck = findSettingSwitch(dialog, QStringLiteral("Enable seasonal schedule"));
+    QFrame *switchRow = findRowByTitle(QStringLiteral("Enable seasonal schedule"));
+    QFrame *startRow = findRowByTitle(QStringLiteral("Start date"));
+    QFrame *endRow = findRowByTitle(QStringLiteral("End date"));
+    QVERIFY(scheduleCheck != nullptr);
+    QVERIFY(switchRow != nullptr);
+    QVERIFY(startRow != nullptr);
+    QVERIFY(endRow != nullptr);
+    QVERIFY(!scheduleCheck->isChecked());
+
+    QToolButton *switchReset = resetButtonForRow(switchRow);
+    QToolButton *startReset = resetButtonForRow(startRow);
+    QToolButton *endReset = resetButtonForRow(endRow);
+    QVERIFY(switchReset != nullptr);
+    QVERIFY(startReset != nullptr);
+    QVERIFY(endReset != nullptr);
+
+    QComboBox *startMonthCombo = nullptr;
+    QComboBox *startDayCombo = nullptr;
+    QComboBox *endMonthCombo = nullptr;
+    QComboBox *endDayCombo = nullptr;
+    splitDateCombos(startRow, startMonthCombo, startDayCombo);
+    splitDateCombos(endRow, endMonthCombo, endDayCombo);
+    QVERIFY(startMonthCombo != nullptr);
+    QVERIFY(startDayCombo != nullptr);
+    QVERIFY(endMonthCombo != nullptr);
+    QVERIFY(endDayCombo != nullptr);
+
+    // Default config matches defaults: no visible reset buttons and date rows are disabled.
+    for (QToolButton *btn : dialog.findChildren<QToolButton *>(QStringLiteral("resetBtn"))) {
+        QVERIFY2(btn->isHidden(), "Default config must not show any reset buttons");
+    }
+    QVERIFY(switchReset->isHidden());
+    QVERIFY(startReset->isHidden());
+    QVERIFY(endReset->isHidden());
+    QVERIFY(!startRow->isEnabled());
+    QVERIFY(!endRow->isEnabled());
+    QVERIFY(!startMonthCombo->isEnabled());
+    QVERIFY(!startDayCombo->isEnabled());
+    QVERIFY(!endMonthCombo->isEnabled());
+    QVERIFY(!endDayCombo->isEnabled());
+
+    QSignalSpy spy(&dialog, &SettingsDialog::configChanged);
+    scheduleCheck->setChecked(true);
+    QCOMPARE(spy.count(), 1);
+    SnowConfig emitted = spy.takeFirst().at(0).value<SnowConfig>();
+    QCOMPARE(emitted.seasonalScheduleEnabled, true);
+    QCOMPARE(emitted.scheduleStartMonth, 11);
+    QCOMPARE(emitted.scheduleStartDay, 1);
+    QCOMPARE(emitted.scheduleEndMonth, 1);
+    QCOMPARE(emitted.scheduleEndDay, 31);
+    QVERIFY(startRow->isEnabled());
+    QVERIFY(endRow->isEnabled());
+    QVERIFY(startMonthCombo->isEnabled());
+    QVERIFY(startDayCombo->isEnabled());
+    QVERIFY(endMonthCombo->isEnabled());
+    QVERIFY(endDayCombo->isEnabled());
+
+    // Setting non-default dates emits the matching schedule fields.
+    selectMonth(startMonthCombo, 12);
+    QCOMPARE(spy.count(), 1);
+    emitted = spy.takeFirst().at(0).value<SnowConfig>();
+    QCOMPARE(emitted.seasonalScheduleEnabled, true);
+    QCOMPARE(emitted.scheduleStartMonth, 12);
+    QCOMPARE(emitted.scheduleStartDay, 1);
+    QCOMPARE(emitted.scheduleEndMonth, 1);
+    QCOMPARE(emitted.scheduleEndDay, 31);
+
+    selectDay(startDayCombo, 25);
+    QCOMPARE(spy.count(), 1);
+    emitted = spy.takeFirst().at(0).value<SnowConfig>();
+    QCOMPARE(emitted.seasonalScheduleEnabled, true);
+    QCOMPARE(emitted.scheduleStartMonth, 12);
+    QCOMPARE(emitted.scheduleStartDay, 25);
+    QCOMPARE(emitted.scheduleEndMonth, 1);
+    QCOMPARE(emitted.scheduleEndDay, 31);
+
+    selectDay(endDayCombo, 15);
+    QCOMPARE(spy.count(), 1);
+    emitted = spy.takeFirst().at(0).value<SnowConfig>();
+    QCOMPARE(emitted.seasonalScheduleEnabled, true);
+    QCOMPARE(emitted.scheduleStartMonth, 12);
+    QCOMPARE(emitted.scheduleStartDay, 25);
+    QCOMPARE(emitted.scheduleEndMonth, 1);
+    QCOMPARE(emitted.scheduleEndDay, 15);
+
+    selectMonth(endMonthCombo, 6);
+    QCOMPARE(spy.count(), 1);
+    emitted = spy.takeFirst().at(0).value<SnowConfig>();
+    QCOMPARE(emitted.seasonalScheduleEnabled, true);
+    QCOMPARE(emitted.scheduleStartMonth, 12);
+    QCOMPARE(emitted.scheduleStartDay, 25);
+    QCOMPARE(emitted.scheduleEndMonth, 6);
+    QCOMPARE(emitted.scheduleEndDay, 15);
+
+    QVERIFY(!switchReset->isHidden());
+    QVERIFY(!startReset->isHidden());
+    QVERIFY(!endReset->isHidden());
+
+    // Per-row reset restores only that row's defaults.
+    spy.clear();
+    startReset->click();
+    QCOMPARE(spy.count(), 1);
+    emitted = spy.takeFirst().at(0).value<SnowConfig>();
+    QCOMPARE(emitted.seasonalScheduleEnabled, true);
+    QCOMPARE(emitted.scheduleStartMonth, 11);
+    QCOMPARE(emitted.scheduleStartDay, 1);
+    QCOMPARE(emitted.scheduleEndMonth, 6);
+    QCOMPARE(emitted.scheduleEndDay, 15);
+    QVERIFY(startReset->isHidden());
+    QVERIFY(!endReset->isHidden());
+    QVERIFY(!switchReset->isHidden());
+
+    spy.clear();
+    endReset->click();
+    QCOMPARE(spy.count(), 1);
+    emitted = spy.takeFirst().at(0).value<SnowConfig>();
+    QCOMPARE(emitted.seasonalScheduleEnabled, true);
+    QCOMPARE(emitted.scheduleStartMonth, 11);
+    QCOMPARE(emitted.scheduleStartDay, 1);
+    QCOMPARE(emitted.scheduleEndMonth, 1);
+    QCOMPARE(emitted.scheduleEndDay, 31);
+    QVERIFY(endReset->isHidden());
+    QVERIFY(!switchReset->isHidden());
+
+    spy.clear();
+    switchReset->click();
+    QCOMPARE(spy.count(), 1);
+    emitted = spy.takeFirst().at(0).value<SnowConfig>();
+    QCOMPARE(emitted.seasonalScheduleEnabled, false);
+    QCOMPARE(emitted.scheduleStartMonth, 11);
+    QCOMPARE(emitted.scheduleStartDay, 1);
+    QCOMPARE(emitted.scheduleEndMonth, 1);
+    QCOMPARE(emitted.scheduleEndDay, 31);
+    QVERIFY(!scheduleCheck->isChecked());
+    QVERIFY(switchReset->isHidden());
+    QVERIFY(startReset->isHidden());
+    QVERIFY(endReset->isHidden());
+    QVERIFY(!startMonthCombo->isEnabled());
+    QVERIFY(!startDayCombo->isEnabled());
+    QVERIFY(!endMonthCombo->isEnabled());
+    QVERIFY(!endDayCombo->isEnabled());
+
+    // Toggling the switch back off also emits configChanged with the updated flag.
+    spy.clear();
+    scheduleCheck->setChecked(true);
+    QCOMPARE(spy.count(), 1);
+    emitted = spy.takeFirst().at(0).value<SnowConfig>();
+    QCOMPARE(emitted.seasonalScheduleEnabled, true);
+    spy.clear();
+    scheduleCheck->setChecked(false);
+    QCOMPARE(spy.count(), 1);
+    emitted = spy.takeFirst().at(0).value<SnowConfig>();
+    QCOMPARE(emitted.seasonalScheduleEnabled, false);
 }
 
 QTEST_MAIN(TestLinuxSnowGui)

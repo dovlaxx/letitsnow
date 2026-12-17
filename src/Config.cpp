@@ -58,6 +58,23 @@ void SnowConfig::clamp()
     maxFps = (maxFps <= 0) ? 0 : std::clamp(maxFps, 30, 240);
     idleTimeoutSec = std::clamp(idleTimeoutSec, 30, 900);
     idleFpsCap = std::clamp(idleFpsCap, 10, 60);
+    scheduleStartMonth = std::clamp(scheduleStartMonth, 1, 12);
+    scheduleEndMonth = std::clamp(scheduleEndMonth, 1, 12);
+    auto maxDayForMonth = [](int month) -> int {
+        switch (month) {
+        case 2:
+            return 29;
+        case 4:
+        case 6:
+        case 9:
+        case 11:
+            return 30;
+        default:
+            return 31;
+        }
+    };
+    scheduleStartDay = std::clamp(scheduleStartDay, 1, maxDayForMonth(scheduleStartMonth));
+    scheduleEndDay = std::clamp(scheduleEndDay, 1, maxDayForMonth(scheduleEndMonth));
     const QColor accentCol(customAccentColor.trimmed());
     customAccentColor = accentCol.isValid()
                             ? accentCol.name(QColor::HexRgb)
@@ -111,6 +128,20 @@ void SnowConfig::clamp()
     }
     monitorOverrides = std::move(prunedOverrides);
     disabledMonitors = std::move(syncedDisabled);
+}
+
+bool isWithinSeasonWindow(const SnowConfig &cfg, const QDate &today)
+{
+    if (!cfg.seasonalScheduleEnabled) {
+        return true;
+    }
+    const int startKey = cfg.scheduleStartMonth * 100 + cfg.scheduleStartDay;
+    const int endKey = cfg.scheduleEndMonth * 100 + cfg.scheduleEndDay;
+    const int todayKey = today.month() * 100 + today.day();
+    if (startKey <= endKey) {
+        return todayKey >= startKey && todayKey <= endKey;
+    }
+    return todayKey >= startKey || todayKey <= endKey;
 }
 
 SnowConfig SnowConfig::fromJsonObject(const QJsonObject &obj)
@@ -170,6 +201,22 @@ SnowConfig SnowConfig::fromJsonObject(const QJsonObject &obj)
         if (obj.contains("linkMeltToFallRate")) cfg.linkMeltToFallRate = obj["linkMeltToFallRate"].toBool(cfg.linkMeltToFallRate);
         if (obj.contains("maxFps")) cfg.maxFps = obj["maxFps"].toInt(cfg.maxFps);
     }
+    if (obj.contains("seasonalScheduleEnabled")) {
+        cfg.seasonalScheduleEnabled = obj["seasonalScheduleEnabled"].toBool(cfg.seasonalScheduleEnabled);
+    }
+    if (obj.contains("scheduleStartMonth")) {
+        cfg.scheduleStartMonth = obj["scheduleStartMonth"].toInt(cfg.scheduleStartMonth);
+    }
+    if (obj.contains("scheduleStartDay")) {
+        cfg.scheduleStartDay = obj["scheduleStartDay"].toInt(cfg.scheduleStartDay);
+    }
+    if (obj.contains("scheduleEndMonth")) {
+        cfg.scheduleEndMonth = obj["scheduleEndMonth"].toInt(cfg.scheduleEndMonth);
+    }
+    if (obj.contains("scheduleEndDay")) {
+        cfg.scheduleEndDay = obj["scheduleEndDay"].toInt(cfg.scheduleEndDay);
+    }
+
     if (obj.contains("vsyncEnabled")) cfg.vsyncEnabled = obj["vsyncEnabled"].toBool(cfg.vsyncEnabled);
     if (obj.contains("computeShaderEnabled")) cfg.computeShaderEnabled = obj["computeShaderEnabled"].toBool(cfg.computeShaderEnabled);
     if (obj.contains("perfDebugEnabled")) cfg.perfDebugEnabled = obj["perfDebugEnabled"].toBool(cfg.perfDebugEnabled);
@@ -313,7 +360,7 @@ SnowConfig SnowConfig::fromJsonObject(const QJsonObject &obj)
 QJsonObject SnowConfig::toJsonObject() const
 {
     QJsonObject obj;
-    obj["configVersion"] = 10;
+    obj["configVersion"] = 11;
     obj["flakeDensity"] = flakeDensity;
     obj["flakeScale"] = static_cast<double>(flakeScale);
     obj["snowflakeStyle"] = snowflakeStyle;
@@ -368,6 +415,12 @@ QJsonObject SnowConfig::toJsonObject() const
     obj["snowmanWindEnabled"] = snowmanWindEnabled;
     obj["snowmanCorner"] = snowmanCorner;
     obj["overlayBrightness"] = static_cast<double>(overlayBrightness);
+
+    obj["seasonalScheduleEnabled"] = seasonalScheduleEnabled;
+    obj["scheduleStartMonth"] = scheduleStartMonth;
+    obj["scheduleStartDay"] = scheduleStartDay;
+    obj["scheduleEndMonth"] = scheduleEndMonth;
+    obj["scheduleEndDay"] = scheduleEndDay;
 
     obj["maxFps"] = maxFps;
     obj["vsyncEnabled"] = vsyncEnabled;

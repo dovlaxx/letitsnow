@@ -62,6 +62,8 @@ AppController::AppController(QObject *parent)
     m_kwinButtonLayout = loadKWinButtonLayout();
     rebuildExcludedRegexCache();
     rebuildDimmedRegexCache();
+    m_scheduleTimer.setInterval(60000);
+    connect(&m_scheduleTimer, &QTimer::timeout, this, &AppController::updateEffectivePauseState);
 }
 
 AppController::~AppController()
@@ -137,8 +139,10 @@ void AppController::start(bool startPaused,
                 merged.idleFpsCap = m_config.idleFpsCap;
                 merged.disabledMonitors = m_config.disabledMonitors;
                 merged.monitorOverrides = m_config.monitorOverrides;
+                preserveScheduleFields(merged, m_config);
                 m_config = merged;
             } else {
+                preserveScheduleFields(resolved, m_config);
                 m_config = resolved;
             }
             m_config.clamp();
@@ -294,6 +298,7 @@ void AppController::start(bool startPaused,
     connect(&m_tray, &TrayController::quitRequested, qApp, &QCoreApplication::quit);
     m_tray.syncConfig(m_config);
     m_tray.show();
+    syncScheduleTimer();
 
     qApp->installEventFilter(this);
 
@@ -316,7 +321,10 @@ void AppController::start(bool startPaused,
         }
     });
 
-    if (m_config.reindeerEnabled && !m_manualPaused && !m_autoPausedByMedia && !m_gameModeActive) {
+    updateEffectivePauseState();
+
+    if (m_config.reindeerEnabled && !m_manualPaused && !m_autoPausedByMedia && !m_gameModeActive &&
+        !isSeasonallySuppressed()) {
         scheduleNextSleighFlight(5000);
     }
     updateAudioMonitorState();
@@ -817,6 +825,32 @@ bool AppController::isClassExcluded(const QString &resourceClass) const
     return false;
 }
 
+bool AppController::isSeasonallySuppressed() const
+{
+    return m_config.seasonalScheduleEnabled &&
+           !isWithinSeasonWindow(m_config, QDate::currentDate());
+}
+
+void AppController::preserveScheduleFields(SnowConfig &target, const SnowConfig &source)
+{
+    target.seasonalScheduleEnabled = source.seasonalScheduleEnabled;
+    target.scheduleStartMonth = source.scheduleStartMonth;
+    target.scheduleStartDay = source.scheduleStartDay;
+    target.scheduleEndMonth = source.scheduleEndMonth;
+    target.scheduleEndDay = source.scheduleEndDay;
+}
+
+void AppController::syncScheduleTimer()
+{
+    if (m_config.seasonalScheduleEnabled) {
+        if (!m_scheduleTimer.isActive()) {
+            m_scheduleTimer.start(60000);
+        }
+    } else {
+        m_scheduleTimer.stop();
+    }
+}
+
 bool AppController::isOverlaySuppressed(const OverlayWindow *overlay) const
 {
     if (overlay && overlay->targetScreen()) {
@@ -826,6 +860,9 @@ bool AppController::isOverlaySuppressed(const OverlayWindow *overlay) const
             m_config.disabledMonitors.contains(scrName)) {
             return true;
         }
+    }
+    if (isSeasonallySuppressed()) {
+        return true;
     }
     if (m_config.pauseOnScreenLock && m_screenLocked) {
         return true;
@@ -1083,7 +1120,8 @@ void AppController::updateEffectivePauseState()
     }
     const bool effectivePaused =
         m_overlays.empty()
-            ? (m_manualPaused || (m_config.pauseOnScreenLock && m_screenLocked) || m_autoPausedByMedia)
+            ? (m_manualPaused || (m_config.pauseOnScreenLock && m_screenLocked) ||
+               m_autoPausedByMedia || isSeasonallySuppressed())
             : !anyUnpaused;
     const bool wasEffectivePaused = m_effectivePaused;
     m_effectivePaused = effectivePaused;
@@ -1187,7 +1225,8 @@ void AppController::onClearSnow()
 
 void AppController::onTriggerReindeer()
 {
-    if (m_manualPaused || (m_config.pauseOnScreenLock && m_screenLocked)) {
+    if (m_manualPaused || (m_config.pauseOnScreenLock && m_screenLocked) ||
+        isSeasonallySuppressed()) {
         return;
     }
     bool anyActiveScreen = m_overlays.empty() && !m_autoPausedByMedia;
@@ -1271,6 +1310,7 @@ void AppController::applyWeatherPresetMerged(const SnowConfig &preset)
     merged.idleFpsCap = m_config.idleFpsCap;
     merged.disabledMonitors = m_config.disabledMonitors;
     merged.monitorOverrides = m_config.monitorOverrides;
+    preserveScheduleFields(merged, m_config);
     if (m_settingsDialog) {
         m_settingsDialog->setConfig(merged);
     }
@@ -1287,6 +1327,7 @@ void AppController::onPresetRequested(const QString &name)
     if (isBuiltIn) {
         applyWeatherPresetMerged(loaded);
     } else {
+        preserveScheduleFields(loaded, m_config);
         if (m_settingsDialog) {
             m_settingsDialog->setConfig(loaded);
         }
@@ -1300,6 +1341,7 @@ void AppController::onCustomPresetSelected(const QString &name)
     if (!SnowConfig::loadCustomPreset(name, loaded)) {
         return;
     }
+    preserveScheduleFields(loaded, m_config);
     if (m_settingsDialog) {
         m_settingsDialog->setConfig(loaded);
     }
@@ -1328,6 +1370,7 @@ void AppController::onReloadConfigFromDisk()
     rebuildExcludedRegexCache();
     rebuildDimmedRegexCache();
     m_tray.syncConfig(m_config);
+    syncScheduleTimer();
     const SnowConfig eff = effectiveOverlayConfig();
     if (!eff.perfDebugEnabled) {
         m_perfStatsByScreen.clear();
@@ -1365,6 +1408,7 @@ void AppController::onConfigChanged(const SnowConfig &newConfig)
     rebuildExcludedRegexCache();
     rebuildDimmedRegexCache();
     m_tray.syncConfig(m_config);
+    syncScheduleTimer();
 
     m_lastSelfSaveTimer.start();
     m_config.save();
@@ -1404,7 +1448,7 @@ void AppController::onConfigChanged(const SnowConfig &newConfig)
             }
         }
     } else if (!m_manualPaused && !(m_config.pauseOnScreenLock && m_screenLocked) && !m_autoPausedByMedia &&
-               !m_sleighFlight.active &&
+               !isSeasonallySuppressed() && !m_sleighFlight.active &&
                (!prevReindeer || !qFuzzyCompare(prevInterval, m_config.reindeerIntervalSec))) {
         scheduleNextSleighFlight();
     }
@@ -1413,7 +1457,7 @@ void AppController::onConfigChanged(const SnowConfig &newConfig)
 void AppController::scheduleNextSleighFlight(int delayMs)
 {
     if (m_manualPaused || (m_config.pauseOnScreenLock && m_screenLocked) ||
-        m_autoPausedByMedia || !m_config.reindeerEnabled) {
+        m_autoPausedByMedia || isSeasonallySuppressed() || !m_config.reindeerEnabled) {
         return;
     }
     const int waitMs = (delayMs >= 0)
@@ -1437,7 +1481,7 @@ QRectF AppController::virtualDesktopBounds() const
 void AppController::onStartSleighFlight()
 {
     if (m_manualPaused || (m_config.pauseOnScreenLock && m_screenLocked) ||
-        m_autoPausedByMedia || !m_config.reindeerEnabled) {
+        m_autoPausedByMedia || isSeasonallySuppressed() || !m_config.reindeerEnabled) {
         return;
     }
     const QRectF bounds = virtualDesktopBounds();
@@ -1522,6 +1566,10 @@ QString AppController::formatPowerStatus() const
                             m_activeWindowClass.isEmpty() ? QStringLiteral("fullscreen") : m_activeWindowClass);
     } else if (m_config.idleThrottleEnabled && m_userIdle) {
         status += QStringLiteral(" — Idle (%1 FPS)").arg(std::clamp(m_config.idleFpsCap, 10, 60));
+    }
+    if (m_config.seasonalScheduleEnabled) {
+        status += isSeasonallySuppressed() ? QStringLiteral(" — Seasonal schedule: paused")
+                                           : QStringLiteral(" — Seasonal schedule: active");
     }
     return status;
 }
