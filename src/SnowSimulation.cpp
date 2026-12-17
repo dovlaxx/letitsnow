@@ -100,7 +100,11 @@ SnowSimulation::SnowSimulation()
 
 int SnowSimulation::effectiveFlakeCount() const
 {
-    return std::max(50, qRound(static_cast<float>(m_config.flakeDensity) * m_densityScale));
+    constexpr double kRefArea = 1920.0 * 1080.0;
+    const double area = m_screenRect.width() * m_screenRect.height();
+    const float areaFactor = std::clamp(static_cast<float>(area / kRefArea), 0.25f, 4.0f);
+    const int count = qRound(static_cast<float>(m_config.flakeDensity) * m_densityScale * areaFactor);
+    return std::clamp(count, 50, 8000);
 }
 
 bool SnowSimulation::consumeAccumulationDirty()
@@ -218,8 +222,10 @@ float SnowSimulation::effectiveMeltMultiplier() const
 {
     float mult = postGustMeltMultiplier();
     if (m_config.linkMeltToFallRate) {
+        // Deliberately uses base densityScale without the area factor so linked melt speed stays
+        // resolution-independent (matches the Settings effective melt rate estimate).
         const float densityRatio =
-            static_cast<float>(effectiveFlakeCount()) /
+            (static_cast<float>(m_config.flakeDensity) * m_densityScale) /
             static_cast<float>(SnowConfig{}.flakeDensity);
         mult *= std::clamp(densityRatio * m_config.fallSpeed, 0.05f, 10.0f);
     }
@@ -267,6 +273,7 @@ void SnowSimulation::resize(const QRectF &globalScreenRect)
     }
 
     const bool firstInit = (m_particles.empty());
+    const int prevCount = effectiveFlakeCount();
     const float oldW = static_cast<float>(m_screenRect.width());
     const float oldH = static_cast<float>(m_screenRect.height());
 
@@ -289,7 +296,7 @@ void SnowSimulation::resize(const QRectF &globalScreenRect)
         setWindowsGlobal(cached);
     }
 
-    if (firstInit) {
+    if (firstInit || prevCount != effectiveFlakeCount()) {
         rebuildParticlePool();
     } else if (oldW > 1.0f && oldH > 1.0f) {
         const float sx = newW / oldW;

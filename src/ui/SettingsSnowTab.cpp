@@ -13,8 +13,8 @@ void SettingsDialog::buildSnowWindPage(QVBoxLayout *catSnowWind)
     QVBoxLayout *snowCard = makeSection(catSnowWind, QStringLiteral("Snowfall & Wind"));
     addSliderRow(0, snowCard,
                  QStringLiteral("Snowflakes"),
-                 QStringLiteral("Total active snow particles rendered on screen"),
-                 QStringLiteral("Controls the maximum number of active snowflakes rendered simultaneously (100\u20134000). Lower values reduce GPU load."),
+                 QStringLiteral("Base count at 1920\u00d71080; scales with monitor pixel area (4K \u2248 4\u00d7). Effective count capped at 8000."),
+                 QStringLiteral("Controls the base number of active snowflakes at 1920\u00d71080 (100\u20134000). The effective count scales with monitor pixel area (4K \u2248 4\u00d7, small screens reduced down to 0.25\u00d7) and is capped at 8000. Lower values reduce GPU load."),
                  QStringLiteral("density count particles"),
                  100, 4000, &m_densitySlider, &m_densityLabel,
                  [](const SnowConfig &c, const SnowConfig &d) { return c.flakeDensity != d.flakeDensity; },

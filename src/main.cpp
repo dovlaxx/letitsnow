@@ -108,10 +108,12 @@ int runSimulationBenchmark()
     const qint64 elapsedNs = timer.nsecsElapsed();
     const double totalMs = static_cast<double>(elapsedNs) * 1e-6;
     const double msPerFrame = totalMs / static_cast<double>(kFrames);
-    const double flakesPerSec = (static_cast<double>(cfg.flakeDensity) * kFrames) / (totalMs * 1e-3);
+    const int effectiveFlakes = sim.effectiveFlakeCount();
+    const double flakesPerSec = (static_cast<double>(effectiveFlakes) * kFrames) / (totalMs * 1e-3);
 
     QTextStream out(stdout);
-    out << "Linux Snow CPU Physics Benchmark (2560x1440, 2000 flakes, 10 windows, 1000 frames @ 120Hz dt)\n";
+    out << "Linux Snow CPU Physics Benchmark (2560x1440, 2000 base flakes, " << effectiveFlakes
+        << " effective flakes, 10 windows, 1000 frames @ 120Hz dt)\n";
     out << "  Total time : " << QString::number(totalMs, 'f', 2) << " ms\n";
     out << "  Frame time : " << QString::number(msPerFrame, 'f', 4) << " ms/frame\n";
     out << "  Throughput : " << QString::number(flakesPerSec / 1e6, 'f', 2) << " M flakes/sec\n";
