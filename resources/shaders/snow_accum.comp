@@ -240,8 +240,11 @@ void main()
         uint depFixed = atomicExchange(deposits[idx], 0u);
         bool rowAvalanched = (row > 0 && row < 32 && ((uAvalancheRowBits >> uint(row)) & 1u) != 0u);
         if (rowAvalanched) {
-            // Accepted approximation: pending deposits consumed in the avalanche frame are
-            // cleared with the row's height instead of being redirected to the taskbar.
+            // Pending deposits consumed on an avalanche frame are still mass: forward them to
+            // the window slide-event tail so host avalanche clump/overflow accounting includes
+            // them. emitSlideEvent intentionally respects uWindowSlideEnabled (matching the CPU
+            // avalanche path, which also drops row mass when slide-off is disabled).
+            emitSlideEvent(row, bin, float(depFixed) * 0.001);
             // Skip wind-drift reads from un-cleared neighbor bins so no ghost snow survives an avalanche
             surfaceData[idx].y = 0.0;
             return;
@@ -458,14 +461,14 @@ void main()
                 float loss = finalH * blowOffRate;
                 finalH -= loss;
                 GpuSurface bottomSurf = surfaces[0];
-                // Accepted GPU approximation: blow-off mass is credited to the taskbar only
-                // from even bins (the 1.7x transfer factor compensates in aggregate), so
-                // per-bin mass is not exactly conserved across the taskbar deposit.
-                if ((bin & 1) == 0 && bottomSurf.meta.x > 0 && loss > 0.004) {
+                // Per-bin blow-off transfer matches SnowSimulation::relaxSurfaces +
+                // depositLossToBottom: every bin with material loss sends loss * 0.85 to its
+                // corresponding taskbar bin (deposits are 0.001 px fixed-point units).
+                if (bottomSurf.meta.x > 0 && loss > 0.002) {
                     float worldX = surf.rect.x + (float(bin) + 0.5) * uBinWidth;
                     if (worldX >= bottomSurf.rect.x && worldX < bottomSurf.rect.x + bottomSurf.rect.z) {
                         int bBin = clamp(int((worldX - bottomSurf.rect.x) / uBinWidth), 0, bottomSurf.meta.x - 1);
-                        atomicAdd(deposits[bBin], uint(loss * 1700.0));
+                        atomicAdd(deposits[bBin], uint(loss * 850.0));
                     }
                 }
             }

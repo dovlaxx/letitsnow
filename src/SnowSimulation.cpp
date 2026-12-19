@@ -3718,12 +3718,12 @@ void SnowSimulation::stepGpuAux(float dt, const GlobalSleighState &sleigh)
         if (surf.kind == SurfaceKind::Window) {
             surf.shakeCooldown = std::max(0.0f, surf.shakeCooldown - dt);
             surf.shakeEnergy = std::max(0.0f, surf.shakeEnergy - dt * 0.75f);
-            // Accepted compute-mode approximation: CPU relaxSurfaces grows window icicles when
-            // (surf.hasSnow || !windowSnowEnabled); compute mode instead uses
-            // accumulationHeightLimit > 0.5 because the CPU height row is not authoritative
-            // while the GPU owns surface heights. prevLocalY is advanced by the compute backend
-            // after it uploads the pre-move surface snapshot (see advanceGpuPrevLocalY).
+            // Mirror CPU relaxSurfaces window icicle growth gate: requires snow on the row
+            // (or window snow disabled) and no active gust; otherwise icicles decay.
+            // prevLocalY is advanced by the compute backend after it uploads the pre-move
+            // surface snapshot (see advanceGpuPrevLocalY).
             if (m_config.iciclesEnabled && m_config.windowIciclesEnabled &&
+                (surf.hasSnow || !m_config.windowSnowEnabled) &&
                 m_config.accumulationHeightLimit > 0.5f && m_gustFactor < 0.25f) {
                 surf.icicleGrowth = std::min(1.0f, surf.icicleGrowth + dt * 0.03f);
             } else {

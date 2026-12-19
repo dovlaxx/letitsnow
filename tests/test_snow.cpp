@@ -3779,14 +3779,14 @@ void TestLinuxSnow::testWindowGustRetentionDefaultGustParity()
     std::vector<float> sortedRatios = ratios;
     std::sort(sortedRatios.begin(), sortedRatios.end());
     const float medianRatio = 0.5f * (sortedRatios[5] + sortedRatios[6]);
-    QVERIFY2(medianRatio >= 0.30f && medianRatio <= 0.85f,
+    QVERIFY2(medianRatio >= 0.45f && medianRatio <= 0.85f,
              qPrintable(QStringLiteral("Default-config gust window/taskbar median ratio %1 "
                                        "(min=%2, max=%3, final=%4)")
                             .arg(medianRatio, 0, 'f', 3)
                             .arg(sortedRatios.front(), 0, 'f', 3)
                             .arg(sortedRatios.back(), 0, 'f', 3)
                             .arg(lastSampleRatio, 0, 'f', 3)));
-    QVERIFY2(lastSampleRatio >= 0.20f,
+    QVERIFY2(lastSampleRatio >= 0.30f,
              qPrintable(QStringLiteral("Default-config window pile collapsed at 120 s: ratio=%1")
                             .arg(lastSampleRatio, 0, 'f', 3)));
 }
