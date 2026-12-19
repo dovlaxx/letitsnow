@@ -14,6 +14,7 @@ class TestPlatformSupport : public QObject {
 void TestPlatformSupport::testSupportedPlatformMatrix() {
     qunsetenv("LINUX_SNOW_ALLOW_UNSUPPORTED_PLATFORM");
     QVERIFY(LinuxSnowPlatform::isSupportedOverlayPlatform(QStringLiteral("wayland")));
+    QVERIFY(LinuxSnowPlatform::isSupportedOverlayPlatform(QStringLiteral("wayland-egl")));
     QVERIFY(LinuxSnowPlatform::isSupportedOverlayPlatform(QStringLiteral("offscreen")));
     QVERIFY(!LinuxSnowPlatform::isSupportedOverlayPlatform(QStringLiteral("xcb")));
     QVERIFY(!LinuxSnowPlatform::isSupportedOverlayPlatform(QStringLiteral("vnc")));

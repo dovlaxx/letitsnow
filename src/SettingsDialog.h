@@ -17,6 +17,7 @@
 #include <functional>
 #include <vector>
 
+class QCloseEvent;
 class QHBoxLayout;
 class QHideEvent;
 class QTimer;
@@ -36,6 +37,7 @@ public:
     void setAssetsStatusText(const QString &statusText);
     void setRendererInfoText(const QString &rendererText);
     void setPowerStatusText(const QString &powerText);
+    void setWeatherStatusText(const QString &statusText);
     void setPerfStatsText(const QString &perfText);
     void setPerfHealthHint(bool hasWarning, const QString &hintText, int recommendedHz);
     void setDiagnosticsProvider(std::function<QString()> provider);
@@ -47,6 +49,7 @@ public:
     void reloadAssetsRequested();
     void triggerReindeerRequested();
     void triggerGustRequested();
+    void armSnowballRequested();
     void presetSelected(const QString &name);
     void togglePauseRequested();
     void quitRequested();
@@ -54,7 +57,9 @@ public:
 
 protected:
     void hideEvent(QHideEvent *event) override;
+    void closeEvent(QCloseEvent *event) override;
     void changeEvent(QEvent *event) override;
+    bool eventFilter(QObject *watched, QEvent *event) override;
 
 private:
     std::function<QString()> m_diagnosticsProvider;
@@ -104,6 +109,7 @@ private:
                          std::function<void(SnowConfig &)> resetFn,
                          bool isLastRow = false,
                          bool indented = false);
+    void setFeatureRowEnabled(QFrame *row, bool parentEnabled);
     void applyTheme();
     void updateNavIcons();
     void selectCategory(int index);
@@ -113,6 +119,9 @@ private:
     void refreshBatteryPresetChoices();
     void syncWidgetsFromConfig();
     void emitUpdatedConfig(bool immediate = true);
+    void flushPendingTextInputs();
+    void flushDirtyConfig();
+    void showWeatherValidationStatus(const QString &message);
 
     static QString autostartFilePath();
     static bool isAutostartEnabled();
@@ -184,7 +193,6 @@ private:
     QFrame *m_lightsScaleRow = nullptr;
     QFrame *m_twinkleRow = nullptr;
     QFrame *m_lightsWindRow = nullptr;
-    QFrame *m_lightsActiveWindowRow = nullptr;
     QFrame *m_audioReactiveRow = nullptr;
     QFrame *m_audioSensitivityRow = nullptr;
     QFrame *m_sleighIntervalRow = nullptr;
@@ -203,6 +211,26 @@ private:
     QFrame *m_idleFpsCapRow = nullptr;
     QFrame *m_scheduleStartRow = nullptr;
     QFrame *m_scheduleEndRow = nullptr;
+    QFrame *m_weatherCyclePeriodRow = nullptr;
+    QFrame *m_weatherIntensityScaleRow = nullptr;
+    QFrame *m_weatherAllowBlizzardRow = nullptr;
+    QFrame *m_cursorShoveForceRow = nullptr;
+    QFrame *m_windowSnowBoostRow = nullptr;
+    QFrame *m_windowMeltScaleRow = nullptr;
+    QFrame *m_windowGustRetentionRow = nullptr;
+    QFrame *m_windowSlideEnabledRow = nullptr;
+    QFrame *m_windowSlideScaleRow = nullptr;
+    QFrame *m_snowballScaleRow = nullptr;
+    QFrame *m_snowballThrowSpeedRow = nullptr;
+    QFrame *m_snowballCooldownMsRow = nullptr;
+    QFrame *m_snowballArmTimeoutSecRow = nullptr;
+    QFrame *m_adaptiveQualityMinScaleRow = nullptr;
+    QFrame *m_adaptiveQualitySensitivityRow = nullptr;
+    QFrame *m_weatherLatitudeRow = nullptr;
+    QFrame *m_weatherLongitudeRow = nullptr;
+    QFrame *m_weatherAutoLocateRow = nullptr;
+    QFrame *m_weatherSyncIntervalRow = nullptr;
+    QFrame *m_weatherInfluenceRow = nullptr;
 
     // Category 1: Snow & Wind
     QSlider *m_densitySlider = nullptr;
@@ -230,6 +258,19 @@ private:
     QLabel *m_repulsionForceLabel = nullptr;
     QCheckBox *m_cursorAccumCheck = nullptr;
 
+    // Dynamic Weather (Snow & Wind)
+    QCheckBox *m_weatherCycleCheck = nullptr;
+    QSlider *m_weatherCyclePeriodSlider = nullptr;
+    QLabel *m_weatherCyclePeriodLabel = nullptr;
+    QSlider *m_weatherIntensityScaleSlider = nullptr;
+    QLabel *m_weatherIntensityScaleLabel = nullptr;
+    QCheckBox *m_weatherAllowBlizzardCheck = nullptr;
+
+    // Mouse shovel (Snow & Wind)
+    QCheckBox *m_cursorShoveCheck = nullptr;
+    QSlider *m_cursorShoveForceSlider = nullptr;
+    QLabel *m_cursorShoveForceLabel = nullptr;
+
     // Category 2: Piling & Icicles
     QSlider *m_accumLimitSlider = nullptr;
     QLabel *m_accumLimitLabel = nullptr;
@@ -243,6 +284,15 @@ private:
     QCheckBox *m_linkMeltCheck = nullptr;
     QCheckBox *m_windowSnowCheck = nullptr;
     QCheckBox *m_windowShakeCheck = nullptr;
+    QSlider *m_windowSnowBoostSlider = nullptr;
+    QLabel *m_windowSnowBoostLabel = nullptr;
+    QSlider *m_windowMeltScaleSlider = nullptr;
+    QLabel *m_windowMeltScaleLabel = nullptr;
+    QSlider *m_windowGustRetentionSlider = nullptr;
+    QLabel *m_windowGustRetentionLabel = nullptr;
+    QCheckBox *m_windowSlideCheck = nullptr;
+    QSlider *m_windowSlideScaleSlider = nullptr;
+    QLabel *m_windowSlideScaleLabel = nullptr;
     QCheckBox *m_iciclesCheck = nullptr;
     QCheckBox *m_topIciclesCheck = nullptr;
     QCheckBox *m_windowIciclesCheck = nullptr;
@@ -295,6 +345,17 @@ private:
     QSlider *m_giftFallSpeedSlider = nullptr;
     QLabel *m_giftFallSpeedLabel = nullptr;
 
+    // Snowball (Sleigh & Gifts)
+    QCheckBox *m_snowballCheck = nullptr;
+    QSlider *m_snowballScaleSlider = nullptr;
+    QLabel *m_snowballScaleLabel = nullptr;
+    QSlider *m_snowballThrowSpeedSlider = nullptr;
+    QLabel *m_snowballThrowSpeedLabel = nullptr;
+    QSlider *m_snowballCooldownMsSlider = nullptr;
+    QLabel *m_snowballCooldownMsLabel = nullptr;
+    QSlider *m_snowballArmTimeoutSecSlider = nullptr;
+    QLabel *m_snowballArmTimeoutSecLabel = nullptr;
+
     // Category 5: Performance & System
     QCheckBox *m_scheduleCheck = nullptr;
     QComboBox *m_scheduleStartMonthCombo = nullptr;
@@ -324,6 +385,22 @@ private:
     QSlider *m_dimmedBrightnessSlider = nullptr;
     QLabel *m_dimmedBrightnessLabel = nullptr;
 
+    // Adaptive Quality & Real Weather (Performance & System)
+    QCheckBox *m_adaptiveQualityCheck = nullptr;
+    QSlider *m_adaptiveQualityMinScaleSlider = nullptr;
+    QLabel *m_adaptiveQualityMinScaleLabel = nullptr;
+    QSlider *m_adaptiveQualitySensitivitySlider = nullptr;
+    QLabel *m_adaptiveQualitySensitivityLabel = nullptr;
+    QCheckBox *m_weatherSyncCheck = nullptr;
+    QLineEdit *m_weatherLatitudeEdit = nullptr;
+    QLineEdit *m_weatherLongitudeEdit = nullptr;
+    QCheckBox *m_weatherAutoLocateCheck = nullptr;
+    QSlider *m_weatherSyncIntervalMinSlider = nullptr;
+    QLabel *m_weatherSyncIntervalMinLabel = nullptr;
+    QSlider *m_weatherInfluenceSlider = nullptr;
+    QLabel *m_weatherInfluenceLabel = nullptr;
+    QLabel *m_weatherStatusLabel = nullptr;
+
     QCheckBox *m_autostartCheck = nullptr;
     QFrame *m_monitorsSegGroup = nullptr;
     struct MonitorRowWidgets {
@@ -335,6 +412,7 @@ private:
     std::vector<MonitorRowWidgets> m_monitorRows;
     QStringList m_cachedMonitorSignatures;
     QLabel *m_bridgeStatusLabel = nullptr;
+    QPushButton *m_armSnowballBtn = nullptr;
     QPushButton *m_installBridgeBtn = nullptr;
     QLabel *m_rendererStatusLabel = nullptr;
     QLabel *m_powerStatusLabel = nullptr;

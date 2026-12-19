@@ -1,5 +1,7 @@
 #include "Config.h"
 
+#include "ConfigLimits.h"
+
 #include <QColor>
 #include <QDir>
 #include <QFile>
@@ -33,12 +35,30 @@ void SnowConfig::clamp()
     windMode = std::clamp(windMode, 0, 3);
     parallaxDepth = std::clamp(parallaxDepth, 0.0f, 2.0f);
 
+    weatherCyclePeriodMin = std::clamp(weatherCyclePeriodMin,
+                                       config_limits::kWeatherCyclePeriodMinMinutes,
+                                       config_limits::kWeatherCyclePeriodMaxMinutes);
+    weatherIntensityScale = std::clamp(weatherIntensityScale,
+                                       config_limits::kWeatherIntensityScaleMin,
+                                       config_limits::kWeatherIntensityScaleMax);
+
     mouseRepulsionRadius = std::clamp(mouseRepulsionRadius, 20.0f, 300.0f);
     mouseRepulsionForce = std::clamp(mouseRepulsionForce, 0.0f, 1200.0f);
+    cursorShoveForce =
+        std::clamp(cursorShoveForce, config_limits::kCursorShoveForceMin,
+                   config_limits::kCursorShoveForceMax);
 
     accumulationHeightLimit = std::clamp(accumulationHeightLimit, 0.0f, 120.0f);
     taskbarOffset = std::clamp(taskbarOffset, 0, 200);
     meltRate = std::clamp(meltRate, 0.0f, 10.0f);
+    windowSnowBoost = std::clamp(windowSnowBoost, config_limits::kWindowSnowBoostMin,
+                                 config_limits::kWindowSnowBoostMax);
+    windowMeltScale = std::clamp(windowMeltScale, config_limits::kWindowMeltScaleMin,
+                                 config_limits::kWindowMeltScaleMax);
+    windowGustRetention = std::clamp(windowGustRetention, config_limits::kWindowGustRetentionMin,
+                                     config_limits::kWindowGustRetentionMax);
+    windowSlideScale = std::clamp(windowSlideScale, config_limits::kWindowSlideScaleMin,
+                                  config_limits::kWindowSlideScaleMax);
     icicleScale = std::clamp(icicleScale, 0.5f, 2.2f);
 
     lightsTheme = std::clamp(lightsTheme, 0, 4);
@@ -52,6 +72,15 @@ void SnowConfig::clamp()
     giftMaxCount = std::clamp(giftMaxCount, 1, 8);
     giftScale = std::clamp(giftScale, 0.5f, 2.5f);
     giftFallSpeed = std::clamp(giftFallSpeed, 0.4f, 2.2f);
+    snowballScale = std::clamp(snowballScale, config_limits::kSnowballScaleMin,
+                               config_limits::kSnowballScaleMax);
+    snowballThrowSpeed = std::clamp(snowballThrowSpeed, config_limits::kSnowballThrowSpeedMin,
+                                    config_limits::kSnowballThrowSpeedMax);
+    snowballCooldownMs = std::clamp(snowballCooldownMs, config_limits::kSnowballCooldownMsMin,
+                                    config_limits::kSnowballCooldownMsMax);
+    snowballArmTimeoutSec = std::clamp(snowballArmTimeoutSec,
+                                       config_limits::kSnowballArmTimeoutSecMin,
+                                       config_limits::kSnowballArmTimeoutSecMax);
     treeScale = std::clamp(treeScale, 0.5f, 4.0f);
     snowmanCorner = std::clamp(snowmanCorner, 0, 2);
     overlayBrightness = std::clamp(overlayBrightness, 0.3f, 1.0f);
@@ -81,6 +110,19 @@ void SnowConfig::clamp()
                             : QStringLiteral("#3daee9");
     batteryPreset = batteryPreset.trimmed();
     excludedAppClasses = excludedAppClasses.trimmed();
+    adaptiveQualityMinScale =
+        std::clamp(adaptiveQualityMinScale, config_limits::kAdaptiveQualityMinScaleMin,
+                   config_limits::kAdaptiveQualityMinScaleMax);
+    adaptiveQualitySensitivity =
+        std::clamp(adaptiveQualitySensitivity, config_limits::kAdaptiveQualitySensitivityMin,
+                   config_limits::kAdaptiveQualitySensitivityMax);
+    weatherLatitude = weatherLatitude.trimmed();
+    weatherLongitude = weatherLongitude.trimmed();
+    weatherSyncIntervalMin =
+        std::clamp(weatherSyncIntervalMin, config_limits::kWeatherSyncIntervalMinMinutes,
+                   config_limits::kWeatherSyncIntervalMaxMinutes);
+    weatherInfluence = std::clamp(weatherInfluence, config_limits::kWeatherInfluenceMin,
+                                  config_limits::kWeatherInfluenceMax);
     dimmedOverlayBrightness = std::clamp(dimmedOverlayBrightness, 0.15f, 1.0f);
     QStringList cleanedDimmed;
     for (const QString &cls : dimmedAppClasses) {
@@ -144,10 +186,11 @@ bool isWithinSeasonWindow(const SnowConfig &cfg, const QDate &today)
     return todayKey >= startKey || todayKey <= endKey;
 }
 
-SnowConfig SnowConfig::fromJsonObject(const QJsonObject &obj)
+namespace {
+
+void applyJsonObjectToConfig(const QJsonObject &obj, SnowConfig &cfg, int defaultVersion)
 {
-    SnowConfig cfg;
-    const int version = obj.value("configVersion").toInt(1);
+    const int version = obj.value("configVersion").toInt(defaultVersion);
 
     if (obj.contains("flakeDensity")) {
         int fd = obj["flakeDensity"].toInt(cfg.flakeDensity);
@@ -276,8 +319,6 @@ SnowConfig SnowConfig::fromJsonObject(const QJsonObject &obj)
     }
     if (obj.contains("sleighScale")) {
         cfg.sleighScale = static_cast<float>(obj["sleighScale"].toDouble(cfg.sleighScale));
-    } else if (obj.contains("treeScale")) {
-        cfg.sleighScale = cfg.treeScale;
     }
     if (obj.contains("treeOnLeft")) cfg.treeOnLeft = obj["treeOnLeft"].toBool(cfg.treeOnLeft);
     if (obj.contains("snowmanEnabled")) cfg.snowmanEnabled = obj["snowmanEnabled"].toBool(cfg.snowmanEnabled);
@@ -289,7 +330,13 @@ SnowConfig SnowConfig::fromJsonObject(const QJsonObject &obj)
     if (obj.contains("pauseOnScreenLock")) cfg.pauseOnScreenLock = obj["pauseOnScreenLock"].toBool(cfg.pauseOnScreenLock);
     if (obj.contains("idleThrottleEnabled")) cfg.idleThrottleEnabled = obj["idleThrottleEnabled"].toBool(cfg.idleThrottleEnabled);
     if (obj.contains("idleTimeoutSec")) cfg.idleTimeoutSec = obj["idleTimeoutSec"].toInt(cfg.idleTimeoutSec);
-    if (obj.contains("idleFpsCap")) cfg.idleFpsCap = obj["idleFpsCap"].toInt(cfg.idleFpsCap);
+    if (obj.contains("idleFpsCap")) {
+        int cap = obj["idleFpsCap"].toInt(cfg.idleFpsCap);
+        if (version < 12 && cap == 20) {
+            cap = cfg.idleFpsCap; // v11 default 20 -> v12 default 30
+        }
+        cfg.idleFpsCap = cap;
+    }
     if (obj.contains("autoPauseOnMedia")) cfg.autoPauseOnMedia = obj["autoPauseOnMedia"].toBool(cfg.autoPauseOnMedia);
     if (obj.contains("nightLightSync")) cfg.nightLightSync = obj["nightLightSync"].toBool(cfg.nightLightSync);
     if (obj.contains("customAccentColor")) cfg.customAccentColor = obj["customAccentColor"].toString(cfg.customAccentColor);
@@ -353,6 +400,49 @@ SnowConfig SnowConfig::fromJsonObject(const QJsonObject &obj)
         }
     }
 
+    // Config v12 feature keys (missing keys on older files fall back to defaults).
+    if (obj.contains("weatherCycleEnabled")) cfg.weatherCycleEnabled = obj["weatherCycleEnabled"].toBool(cfg.weatherCycleEnabled);
+    if (obj.contains("weatherCyclePeriodMin")) cfg.weatherCyclePeriodMin = obj["weatherCyclePeriodMin"].toInt(cfg.weatherCyclePeriodMin);
+    if (obj.contains("weatherIntensityScale")) cfg.weatherIntensityScale = static_cast<float>(obj["weatherIntensityScale"].toDouble(cfg.weatherIntensityScale));
+    if (obj.contains("weatherAllowBlizzard")) cfg.weatherAllowBlizzard = obj["weatherAllowBlizzard"].toBool(cfg.weatherAllowBlizzard);
+
+    if (obj.contains("cursorShoveEnabled")) cfg.cursorShoveEnabled = obj["cursorShoveEnabled"].toBool(cfg.cursorShoveEnabled);
+    if (obj.contains("cursorShoveForce")) cfg.cursorShoveForce = static_cast<float>(obj["cursorShoveForce"].toDouble(cfg.cursorShoveForce));
+
+    if (obj.contains("windowSnowBoost")) cfg.windowSnowBoost = static_cast<float>(obj["windowSnowBoost"].toDouble(cfg.windowSnowBoost));
+    if (obj.contains("windowMeltScale")) cfg.windowMeltScale = static_cast<float>(obj["windowMeltScale"].toDouble(cfg.windowMeltScale));
+    if (obj.contains("windowGustRetention")) cfg.windowGustRetention = static_cast<float>(obj["windowGustRetention"].toDouble(cfg.windowGustRetention));
+    if (obj.contains("windowSlideEnabled")) cfg.windowSlideEnabled = obj["windowSlideEnabled"].toBool(cfg.windowSlideEnabled);
+    if (obj.contains("windowSlideScale")) cfg.windowSlideScale = static_cast<float>(obj["windowSlideScale"].toDouble(cfg.windowSlideScale));
+
+    if (obj.contains("snowballEnabled")) cfg.snowballEnabled = obj["snowballEnabled"].toBool(cfg.snowballEnabled);
+    if (obj.contains("snowballScale")) cfg.snowballScale = static_cast<float>(obj["snowballScale"].toDouble(cfg.snowballScale));
+    if (obj.contains("snowballThrowSpeed")) cfg.snowballThrowSpeed = static_cast<float>(obj["snowballThrowSpeed"].toDouble(cfg.snowballThrowSpeed));
+    if (obj.contains("snowballCooldownMs")) cfg.snowballCooldownMs = obj["snowballCooldownMs"].toInt(cfg.snowballCooldownMs);
+    if (obj.contains("snowballArmTimeoutSec")) cfg.snowballArmTimeoutSec = obj["snowballArmTimeoutSec"].toInt(cfg.snowballArmTimeoutSec);
+
+    if (obj.contains("adaptiveQualityEnabled")) cfg.adaptiveQualityEnabled = obj["adaptiveQualityEnabled"].toBool(cfg.adaptiveQualityEnabled);
+    if (obj.contains("adaptiveQualityMinScale")) cfg.adaptiveQualityMinScale = static_cast<float>(obj["adaptiveQualityMinScale"].toDouble(cfg.adaptiveQualityMinScale));
+    if (obj.contains("adaptiveQualitySensitivity")) cfg.adaptiveQualitySensitivity = static_cast<float>(obj["adaptiveQualitySensitivity"].toDouble(cfg.adaptiveQualitySensitivity));
+
+    if (obj.contains("weatherSyncEnabled")) cfg.weatherSyncEnabled = obj["weatherSyncEnabled"].toBool(cfg.weatherSyncEnabled);
+    if (obj.contains("weatherLatitude")) cfg.weatherLatitude = obj["weatherLatitude"].toString(cfg.weatherLatitude);
+    if (obj.contains("weatherLongitude")) cfg.weatherLongitude = obj["weatherLongitude"].toString(cfg.weatherLongitude);
+    if (obj.contains("weatherAutoLocate")) cfg.weatherAutoLocate = obj["weatherAutoLocate"].toBool(cfg.weatherAutoLocate);
+    if (obj.contains("weatherSyncIntervalMin")) cfg.weatherSyncIntervalMin = obj["weatherSyncIntervalMin"].toInt(cfg.weatherSyncIntervalMin);
+    if (obj.contains("weatherInfluence")) cfg.weatherInfluence = static_cast<float>(obj["weatherInfluence"].toDouble(cfg.weatherInfluence));
+}
+
+} // namespace
+
+SnowConfig SnowConfig::fromJsonObject(const QJsonObject &obj)
+{
+    SnowConfig cfg;
+    applyJsonObjectToConfig(obj, cfg, 1);
+    // Legacy configs before sleighScale existed used treeScale for the sleigh too.
+    if (!obj.contains("sleighScale") && obj.contains("treeScale")) {
+        cfg.sleighScale = cfg.treeScale;
+    }
     cfg.clamp();
     return cfg;
 }
@@ -360,7 +450,7 @@ SnowConfig SnowConfig::fromJsonObject(const QJsonObject &obj)
 QJsonObject SnowConfig::toJsonObject() const
 {
     QJsonObject obj;
-    obj["configVersion"] = 11;
+    obj["configVersion"] = 12;
     obj["flakeDensity"] = flakeDensity;
     obj["flakeScale"] = static_cast<double>(flakeScale);
     obj["snowflakeStyle"] = snowflakeStyle;
@@ -370,9 +460,16 @@ QJsonObject SnowConfig::toJsonObject() const
     obj["autoGustsEnabled"] = autoGustsEnabled;
     obj["parallaxDepth"] = static_cast<double>(parallaxDepth);
 
+    obj["weatherCycleEnabled"] = weatherCycleEnabled;
+    obj["weatherCyclePeriodMin"] = weatherCyclePeriodMin;
+    obj["weatherIntensityScale"] = static_cast<double>(weatherIntensityScale);
+    obj["weatherAllowBlizzard"] = weatherAllowBlizzard;
+
     obj["mouseRepulsionRadius"] = static_cast<double>(mouseRepulsionRadius);
     obj["mouseRepulsionForce"] = static_cast<double>(mouseRepulsionForce);
     obj["cursorAccumulationEnabled"] = cursorAccumulationEnabled;
+    obj["cursorShoveEnabled"] = cursorShoveEnabled;
+    obj["cursorShoveForce"] = static_cast<double>(cursorShoveForce);
 
     obj["accumulationHeightLimit"] = static_cast<double>(accumulationHeightLimit);
     obj["taskbarOffset"] = taskbarOffset;
@@ -381,6 +478,11 @@ QJsonObject SnowConfig::toJsonObject() const
     obj["linkMeltToFallRate"] = linkMeltToFallRate;
     obj["windowSnowEnabled"] = windowSnowEnabled;
     obj["windowShakeAvalanche"] = windowShakeAvalanche;
+    obj["windowSnowBoost"] = static_cast<double>(windowSnowBoost);
+    obj["windowMeltScale"] = static_cast<double>(windowMeltScale);
+    obj["windowGustRetention"] = static_cast<double>(windowGustRetention);
+    obj["windowSlideEnabled"] = windowSlideEnabled;
+    obj["windowSlideScale"] = static_cast<double>(windowSlideScale);
     obj["iciclesEnabled"] = iciclesEnabled;
     obj["topIciclesEnabled"] = topIciclesEnabled;
     obj["windowIciclesEnabled"] = windowIciclesEnabled;
@@ -407,6 +509,11 @@ QJsonObject SnowConfig::toJsonObject() const
     obj["giftScale"] = static_cast<double>(giftScale);
     obj["giftFallSpeed"] = static_cast<double>(giftFallSpeed);
     obj["giftClickEnabled"] = giftClickEnabled;
+    obj["snowballEnabled"] = snowballEnabled;
+    obj["snowballScale"] = static_cast<double>(snowballScale);
+    obj["snowballThrowSpeed"] = static_cast<double>(snowballThrowSpeed);
+    obj["snowballCooldownMs"] = snowballCooldownMs;
+    obj["snowballArmTimeoutSec"] = snowballArmTimeoutSec;
     obj["treeEnabled"] = treeEnabled;
     obj["treeWindEnabled"] = treeWindEnabled;
     obj["treeScale"] = static_cast<double>(treeScale);
@@ -439,6 +546,15 @@ QJsonObject SnowConfig::toJsonObject() const
     obj["customAccentColor"] = customAccentColor;
     obj["batteryPreset"] = batteryPreset;
     obj["excludedAppClasses"] = excludedAppClasses;
+    obj["adaptiveQualityEnabled"] = adaptiveQualityEnabled;
+    obj["adaptiveQualityMinScale"] = static_cast<double>(adaptiveQualityMinScale);
+    obj["adaptiveQualitySensitivity"] = static_cast<double>(adaptiveQualitySensitivity);
+    obj["weatherSyncEnabled"] = weatherSyncEnabled;
+    obj["weatherLatitude"] = weatherLatitude;
+    obj["weatherLongitude"] = weatherLongitude;
+    obj["weatherAutoLocate"] = weatherAutoLocate;
+    obj["weatherSyncIntervalMin"] = weatherSyncIntervalMin;
+    obj["weatherInfluence"] = static_cast<double>(weatherInfluence);
     obj["activeWindowDimmingEnabled"] = activeWindowDimmingEnabled;
     obj["dimmedAppClasses"] = QJsonArray::fromStringList(dimmedAppClasses);
     obj["dimmedOverlayBrightness"] = static_cast<double>(dimmedOverlayBrightness);
@@ -521,6 +637,8 @@ bool SnowConfig::resolvePreset(const QString &name, SnowConfig &outCfg, bool *ou
     }
     SnowConfig cfg;
     bool builtIn = true;
+    // Every built-in preset explicitly sets the complete preset-owned whitelist
+    // used by mergeWeatherPreset() (see the comment there).
     if (key.compare(QStringLiteral("Light Flurry"), Qt::CaseInsensitive) == 0) {
         cfg.flakeDensity = 300;
         cfg.fallSpeed = 0.75f;
@@ -528,10 +646,22 @@ bool SnowConfig::resolvePreset(const QString &name, SnowConfig &outCfg, bool *ou
         cfg.parallaxDepth = 0.90f;
         cfg.accumulationHeightLimit = 18.0f;
         cfg.meltRate = 0.08f;
+        cfg.lightsTop = true;
+        cfg.lightsTheme = 0;
+        cfg.twinkleSpeed = 2.4f;
     } else if (key.compare(QStringLiteral("Classic Snowfall"), Qt::CaseInsensitive) == 0 ||
                key.compare(QStringLiteral("Classic"), Qt::CaseInsensitive) == 0 ||
                key.compare(QStringLiteral("Default"), Qt::CaseInsensitive) == 0) {
-        // Default SnowConfig values
+        // Classic Snowfall / Classic / Default: classic baseline values.
+        cfg.flakeDensity = 600;
+        cfg.fallSpeed = 1.0f;
+        cfg.windStrength = 1.0f;
+        cfg.parallaxDepth = 1.0f;
+        cfg.accumulationHeightLimit = 24.0f;
+        cfg.meltRate = 0.012f;
+        cfg.lightsTop = true;
+        cfg.lightsTheme = 0;
+        cfg.twinkleSpeed = 2.4f;
     } else if (key.compare(QStringLiteral("Blizzard"), Qt::CaseInsensitive) == 0) {
         cfg.flakeDensity = 2400;
         cfg.fallSpeed = 1.95f;
@@ -539,6 +669,8 @@ bool SnowConfig::resolvePreset(const QString &name, SnowConfig &outCfg, bool *ou
         cfg.parallaxDepth = 1.35f;
         cfg.accumulationHeightLimit = 64.0f;
         cfg.meltRate = 0.04f;
+        cfg.lightsTop = true;
+        cfg.lightsTheme = 0;
         cfg.twinkleSpeed = 4.2f;
     } else if (key.compare(QStringLiteral("Cozy Cabin"), Qt::CaseInsensitive) == 0) {
         cfg.flakeDensity = 420;
@@ -546,9 +678,10 @@ bool SnowConfig::resolvePreset(const QString &name, SnowConfig &outCfg, bool *ou
         cfg.windStrength = 0.25f;
         cfg.parallaxDepth = 1.25f;
         cfg.accumulationHeightLimit = 0.0f;
+        cfg.meltRate = 0.012f;
         cfg.lightsTop = true;
-        cfg.twinkleSpeed = 1.4f;
         cfg.lightsTheme = 1; // Warm White
+        cfg.twinkleSpeed = 1.4f;
     } else {
         builtIn = false;
         if (!loadCustomPreset(key, cfg)) {
@@ -593,8 +726,11 @@ bool SnowConfig::saveCustomPreset(const QString &name, const SnowConfig &cfg)
     return file.commit();
 }
 
-bool SnowConfig::loadCustomPreset(const QString &name, SnowConfig &outCfg)
+bool SnowConfig::loadCustomPresetJson(const QString &name, QJsonObject *out)
 {
+    if (!out) {
+        return false;
+    }
     const QString clean = sanitizePresetName(name);
     if (clean.isEmpty()) {
         return false;
@@ -607,8 +743,31 @@ bool SnowConfig::loadCustomPreset(const QString &name, SnowConfig &outCfg)
     if (!doc.isObject()) {
         return false;
     }
-    outCfg = fromJsonObject(doc.object());
+    *out = doc.object();
     return true;
+}
+
+bool SnowConfig::loadCustomPreset(const QString &name, SnowConfig &outCfg)
+{
+    QJsonObject obj;
+    if (!loadCustomPresetJson(name, &obj)) {
+        return false;
+    }
+    outCfg = fromJsonObject(obj);
+    return true;
+}
+
+SnowConfig SnowConfig::overlayCustomPresetJson(const SnowConfig &current, const QJsonObject &json)
+{
+    // Start from the user's current config and apply only keys present in the
+    // preset file, so older/partial custom presets never reset absent values
+    // (including schedule and Config v12 keys) to defaults.
+    SnowConfig merged = current;
+    // A preset without a configVersion is parsed with the current schema so
+    // every explicitly present key is applied without legacy migrations.
+    applyJsonObjectToConfig(json, merged, 12);
+    merged.clamp();
+    return merged;
 }
 
 bool SnowConfig::deleteCustomPreset(const QString &name)
@@ -618,6 +777,30 @@ bool SnowConfig::deleteCustomPreset(const QString &name)
         return false;
     }
     return QFile::remove(customPresetsDir() + QLatin1Char('/') + clean + QStringLiteral(".json"));
+}
+
+SnowConfig SnowConfig::mergeWeatherPreset(const SnowConfig &preset, const SnowConfig &current)
+{
+    // Preset-owned whitelist: the ONLY fields a built-in weather preset owns.
+    // Every built-in preset in resolvePreset() (including the Classic/Default
+    // aliases) explicitly writes every field below.
+    //   Physics:    flakeDensity, fallSpeed, windStrength, parallaxDepth,
+    //               accumulationHeightLimit, meltRate
+    //   Decoration: lightsTop, lightsTheme, twinkleSpeed
+    // Start from the user's current config so every field outside this
+    // whitelist is preserved verbatim; there is no hand-maintained copy-back
+    // list to keep in sync.
+    SnowConfig merged = current;
+    merged.flakeDensity = preset.flakeDensity;
+    merged.fallSpeed = preset.fallSpeed;
+    merged.windStrength = preset.windStrength;
+    merged.parallaxDepth = preset.parallaxDepth;
+    merged.accumulationHeightLimit = preset.accumulationHeightLimit;
+    merged.meltRate = preset.meltRate;
+    merged.lightsTop = preset.lightsTop;
+    merged.lightsTheme = preset.lightsTheme;
+    merged.twinkleSpeed = preset.twinkleSpeed;
+    return merged;
 }
 
 KWinButtonLayout loadKWinButtonLayout(const QString &kwinrcPath)

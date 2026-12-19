@@ -1,19 +1,26 @@
 #pragma once
 
+#include "AdaptiveQuality.h"
 #include "CachedShaderProgram.h"
 #include "Config.h"
 #include "DBusBridge.h"
+#include "FpsCapRamp.h"
 #include "GpuComputeBackend.h"
 #include "SnowSimulation.h"
+#include "Snowball.h"
 #include "TextureManager.h"
+#include "WeatherCycle.h"
+#include "WeatherModifiers.h"
 
 #include <QColor>
 #include <QElapsedTimer>
 #include <QMetaObject>
 #include <QOpenGLFunctions_3_3_Core>
 #include <QOpenGLWindow>
+#include <QPointF>
 #include <QPointer>
 #include <QScreen>
+#include <QSizeF>
 #include <QTimer>
 #include <QVector3D>
 #include <array>
@@ -23,6 +30,7 @@
 
 class AudioReactiveMonitor;
 class GiftHitWindow;
+class SnowballCatcherWindow;
 
 class OverlayWindow : public QOpenGLWindow, protected QOpenGLFunctions_3_3_Core
 {
@@ -41,6 +49,8 @@ public:
     void setKWinButtonLayout(const KWinButtonLayout &layout);
     void applyConfig(const SnowConfig &config);
     void setPowerProfile(float densityScale, int fpsCap);
+    void setIdleThrottleActive(bool active);
+    void setRealWeatherModifiers(const WeatherModifiers &modifiers);
     void setNightBrightness(float brightness);
     void setFocusDimmed(bool dimmed, float targetFactor);
     void setAccentColor(const QColor &color);
@@ -55,6 +65,8 @@ public:
     void setSleighFlight(const SleighFlightSpec &flight);
     void clearAccumulation();
     void reloadTextures();
+    void setSnowballArmed(bool armed);
+    void throwSnowball(const SnowballLaunch &launch);
 
 Q_SIGNALS:
     void rendererIdentified(const QString &rendererInfo);
@@ -64,6 +76,10 @@ Q_SIGNALS:
                            bool hasWarning,
                            const QString &hintText,
                            int recommendedHz);
+    void snowballGesturePressed(const QPointF &localPos, const QSizeF &viewSize);
+    void snowballGestureMoved(const QPointF &localPos);
+    void snowballGestureReleased(const QPointF &localPos);
+    void snowballGestureRightClicked();
 
 protected:
     void initializeGL() override;
@@ -71,6 +87,7 @@ protected:
     void paintGL() override;
     bool event(QEvent *e) override;
     void showEvent(QShowEvent *event) override;
+    void hideEvent(QHideEvent *event) override;
     void resizeEvent(QResizeEvent *event) override;
 
 private Q_SLOTS:
@@ -88,6 +105,8 @@ private:
     void scheduleNextFrameInternal(qint64 nowNs, bool fromSwap);
     void configureLayerShell();
     void ensureGiftHitWindow();
+    void ensureSnowballCatcher();
+    void updateSnowballCatcher();
     void bakeStaticOverlayTextures();
     void uploadTextures();
     void uploadAccumulationTexture();
@@ -112,6 +131,8 @@ private:
     void drawSnowmanPass(float viewW, float viewH, float windBias);
     int updateGiftHitWindow();
     float activeBrightness() const;
+    int desiredFpsCap() const;
+    void updateFpsCapRamp(float dt);
     int effectiveFpsCap() const;
     void syncComputeMode(bool emitAlways = true);
     void renderFrameNoVsync();
@@ -135,6 +156,11 @@ private:
     const AudioReactiveMonitor *m_audioMonitor = nullptr;
     SnowSimulation m_simulation;
     SnowConfig m_config;
+    WeatherCycle m_weatherCycle;
+    AdaptiveQualityController m_adaptiveQuality;
+    WeatherModifiers m_realWeatherModifiers;
+    WeatherModifiers m_weatherModifiers;
+    bool m_idleThrottleActive = false;
     KWinButtonLayout m_kwinButtonLayout;
     SleighFlightSpec m_sleighFlight;
     GlobalSleighState m_sleigh;
@@ -154,10 +180,13 @@ private:
     bool m_firstPaintLogged = false;
     bool m_useCustomAccent = false;
     int m_targetFpsCap = 0; // 0 = native refresh rate
+    FpsCapRamp m_fpsCapRamp;
     float m_nightBrightness = 1.0f;
     bool m_focusDimmed = false;
     float m_focusDimTarget = 1.0f;
     float m_focusDimMultiplier = 1.0f;
+    float m_activeLightsFade = 0.0f;
+    float m_decorPuffCooldown = 0.0f;
     float m_smoothedWindBias = 0.0f;
     QVector3D m_accentRgb{0.24f, 0.68f, 0.96f};
     QTimer m_throttleTimer;
@@ -192,6 +221,8 @@ private:
     // Optional OpenGL 4.3 Compute backend
     std::unique_ptr<GpuComputeBackend> m_computeBackend;
     std::unique_ptr<GiftHitWindow> m_giftHitWindow;
+    std::unique_ptr<SnowballCatcherWindow> m_snowballCatcher;
+    bool m_snowballArmed = false;
     // Compute path owns its immutable height texture separately from the CPU streaming texture.
     GLuint m_computeHeightTex = 0;
     int m_computeHeightTexWidth = 0;
@@ -205,6 +236,8 @@ private:
     int m_vboRingIdx = 0;
     int m_lastDrawnRingIdx = 0;
     uint32_t m_lastUploadedCpuRevision = 0;
+    GLuint m_clumpVao = 0;
+    GLuint m_clumpVbo = 0;
     GLuint m_simpleVao = 0;
     GLuint m_accumVao = 0;
     GLuint m_accumInstanceVbo = 0;
@@ -285,6 +318,10 @@ private:
     std::array<GLuint, kGpuQueryRingSize> m_gpuQueries{};
     std::array<bool, kGpuQueryRingSize> m_gpuQueryActive{};
     int m_gpuQueryWriteIdx = 0;
+    bool m_gpuTimerChecked = false;
+    bool m_gpuTimerSupported = false;
+    float m_lastCpuWorkMs = 0.0f;
+    float m_lastGpuWorkMs = 0.0f;
     bool m_perfLastWasWatchdog = false;
     const char *m_perfPaceMode = "vsync";
 };

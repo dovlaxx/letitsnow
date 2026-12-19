@@ -11,8 +11,8 @@ A native C++20 / OpenGL 3.3 Core / Qt6 desktop application for **Arch Linux (KDE
 - **120Hz+ Frame Pacing:** Driven by `QOpenGLWindow::frameSwapped` (Wayland frame callback VSync) with `QElapsedTimer` delta-time (`dt`) physics and an optional FPS cap (`Native`, `240`, `144`, `120`, `90`, `60`).
 - **Vendor-Agnostic OpenGL 3.3 Core + Optional 4.3 Compute:** Uses reliable OpenGL 3.3 Core (`QOpenGLFunctions_3_3_Core`) instanced rendering with fast CPU physics (`~0.05 ms/frame`) by default so AMD/Intel Mesa and NVIDIA laptops stay smooth with zero driver stalls, plus an optional OpenGL 4.3 compute shader pipeline (`--compute`).
 - **Realistic Snow, Wind & Weather FX:** 4 parallax depth layers, wind direction modes (*Auto Swirl*, *Left -> Right*, *Right -> Left*, *Calm Drift*) + manual/timed clearing gusts, individual flake flutter/rotation, hanging crystal icicles on screen tops & visible window bottoms, window-shake avalanches, rounded-corner accumulation fitting, and frosted screen corners.
-- **KWin 6 Wayland Bridge (`kwin-bridge/`):** Lightweight KWin 6 JS script auto-loaded via `org.kde.KWin /Scripting` forwarding rounded cursor, panel/taskbar, per-monitor fullscreen state, and `14 ms` dragged window geometries over Session D-Bus (`org.linuxsnow.Overlay` / `/Bridge`).
-- **Configurable Lights & Holiday Extras:** Independently toggleable 4-edge string lights with 5 color themes (*Classic Colors*, *Warm White*, *Ice Blue & Silver*, *Candy Cane*, *Accent Color*) & 3 animation patterns (*Twinkle*, *Chase Wave*, *Steady Glow*), corner Christmas tree, wind-reactive companion snowman (with optional primary-display-only decor mode), and Santa sleigh flights with falling wrapped gifts (clickable while falling or landed, with a settings toggle).
+- **KWin 6 Wayland Bridge (`kwin-bridge/`):** Lightweight KWin 6 JS script auto-loaded via `org.kde.KWin /Scripting` forwarding rounded cursor, panel/taskbar, a single active/fullscreen window rect (`updateActiveWindowRect`), and `8 ms` throttled dragged window geometries over Session D-Bus (`org.linuxsnow.Overlay` / `/Bridge`). `AppController` derives per-monitor fullscreen suppression by intersecting that rect with each screen's geometry.
+- **Configurable Lights & Holiday Extras:** Independently toggleable 4-edge string lights with 5 color themes (*Classic Colors*, *Warm White*, *Ice Blue & Silver*, *Candy Cane*, *Accent Color*) & 4 animation patterns (*Twinkle*, *Chase Wave*, *Steady Glow*, *Audio Pulse*), optional PipeWire audio-reactive lights (see [Audio-Reactive Lights](#11-audio-reactive-lights-pipewire)), corner Christmas tree, wind-reactive companion snowman (with optional primary-display-only decor mode), and Santa sleigh flights with falling wrapped gifts (clickable while falling or landed, with a settings toggle).
 - **KDE Plasma Sync, Custom Presets & Live Settings:** Night Light brightness adaptation (`org.kde.KWin.NightLight`), Plasma or custom accent color sync, built-in & custom presets (`~/.config/linux-snow/presets/*.json`), per-display toggles, JSON import/export, GPU compute toggle, per-setting restore-to-default (`↺`) controls, and native `StatusNotifierItem` tray integration.
 
 ---
@@ -134,17 +134,22 @@ See [assets/README.txt](assets/README.txt) for exact details. After dropping in 
    ```
    A snowflake icon will appear in the KDE Plasma System Tray (`StatusNotifierItem`). Launching `linux-snow` again forwards to the running instance instead of spawning duplicates:
    ```bash
-   linux-snow --settings   # Open Settings on the running instance
-   linux-snow --toggle     # Pause / resume
-   linux-snow --clear      # Clear accumulated snow
-   linux-snow --reindeer   # Trigger a sleigh flight immediately
-   linux-snow --gust            # Trigger a clearing wind gust immediately
-   linux-snow --preset <name>   # Apply a built-in or saved custom preset
-   linux-snow --benchmark       # Run headless 1000-frame CPU physics benchmark
-   linux-snow --compute    # Enable experimental OpenGL 4.3 compute GPU simulation
-   linux-snow --no-compute # Force OpenGL 3.3 CPU simulation (default)
-   linux-snow --quit       # Cleanly exit
+   linux-snow -p, --paused        # Start paused, or pause an already-running instance
+   linux-snow -s, --settings      # Open Settings on the running instance
+   linux-snow -t, --toggle        # Pause / resume
+   linux-snow -c, --clear         # Clear accumulated snow
+   linux-snow -r, --reindeer      # Trigger a flying reindeer pass immediately
+   linux-snow -g, --gust          # Trigger a clearing wind gust immediately
+   linux-snow --preset <name>     # Apply a built-in or saved custom preset
+   linux-snow -q, --quit          # Cleanly exit
+   linux-snow --benchmark         # Run headless 1000-frame CPU physics benchmark
+   linux-snow --pile-parity       # Run headless window/bottom snow-pile parity report
+   linux-snow --compute           # Enable experimental OpenGL 4.3 compute GPU simulation (startup-only)
+   linux-snow --no-compute        # Force OpenGL 3.3 CPU simulation (default; startup-only)
+   linux-snow --perf-debug        # Log per-frame GPU/CPU/swap lag diagnostics (startup-only)
    ```
+
+   `--compute`, `--no-compute`, and `--perf-debug` are startup-only: they apply only when launching a new instance. If an instance is already running, an invocation containing any of them is refused with an explanatory message on stderr and a non-zero exit status (`2`); quit the running instance and start it again with the flag. The other control flags forward to the running instance.
 
 2. **Verify click-through & focus:**
    - Click and type inside underlying windows (Konsole, Dolphin, browser) — snow overlays them cleanly without intercepting input or stealing focus.
@@ -153,16 +158,27 @@ See [assets/README.txt](assets/README.txt) for exact details. After dropping in 
    ```bash
    qdbus6 org.linuxsnow.Overlay /Bridge
    ```
-   You can also control the overlay from scripts or **KDE System Settings → Keyboard → Shortcuts** (Add Custom Command) over D-Bus:
+   You can also control the overlay from scripts or **KDE System Settings → Keyboard → Shortcuts** (Add Custom Command) over D-Bus. The control surface is `togglePause`, `setPaused`, `clearSnow`, `triggerReindeer`, `triggerSleigh`, `triggerGust`, `toggleSnowballArm`, `setSnowballArmed`, `applyPreset`, `openSettings`, `quit`, `dumpTelemetrySnapshot`, and `dumpDiagnostics`:
    ```bash
    qdbus6 org.linuxsnow.Overlay /Bridge org.linuxsnow.Bridge.togglePause
+   qdbus6 org.linuxsnow.Overlay /Bridge org.linuxsnow.Bridge.setPaused true
    qdbus6 org.linuxsnow.Overlay /Bridge org.linuxsnow.Bridge.clearSnow
+   qdbus6 org.linuxsnow.Overlay /Bridge org.linuxsnow.Bridge.triggerReindeer
    qdbus6 org.linuxsnow.Overlay /Bridge org.linuxsnow.Bridge.triggerSleigh
    qdbus6 org.linuxsnow.Overlay /Bridge org.linuxsnow.Bridge.triggerGust
+   qdbus6 org.linuxsnow.Overlay /Bridge org.linuxsnow.Bridge.toggleSnowballArm
+   qdbus6 org.linuxsnow.Overlay /Bridge org.linuxsnow.Bridge.setSnowballArmed true
+   qdbus6 org.linuxsnow.Overlay /Bridge org.linuxsnow.Bridge.applyPreset "Classic Snowfall"
+   qdbus6 org.linuxsnow.Overlay /Bridge org.linuxsnow.Bridge.openSettings
+   qdbus6 org.linuxsnow.Overlay /Bridge org.linuxsnow.Bridge.quit
    qdbus6 org.linuxsnow.Overlay /Bridge org.linuxsnow.Bridge.dumpTelemetrySnapshot
+   qdbus6 org.linuxsnow.Overlay /Bridge org.linuxsnow.Bridge.dumpDiagnostics
    # Or with busctl:
-   busctl --user call org.linuxsnow.Overlay /Bridge org.linuxsnow.Bridge dumpTelemetrySnapshot
+   busctl --user call org.linuxsnow.Overlay /Bridge org.linuxsnow.Bridge dumpDiagnostics
    ```
+
+   `dumpTelemetrySnapshot` returns only the per-overlay telemetry snapshot, while `dumpDiagnostics` returns the complete **Copy Diagnostics** report generated by `AppController::buildDiagnosticsReport()` (version, Qt platform, GPU, bridges, power, assets, perf health, config summary, and per-overlay telemetry). The legacy `updateWindowsJson` D-Bus slot remains available for external callers; the in-tree KWin bridge uses `updateWindowsCompact`.
+
    Open **Open Settings...** from the tray icon and verify the status footer reads:
    `KWin 6 Bridge: Connected (cursor swirl & window-top accumulation active)`.
    Move your mouse quickly through falling snow to observe radial repulsion + swirl wake, and watch snow accumulate along open windows' top edges (automatically occluded where higher windows overlap!).
@@ -219,7 +235,7 @@ The **Snowflakes** setting (`flakeDensity`, still clamped to `100–4000`) is a 
 
 Settings → **Performance & System** includes a **Seasonal Schedule** section at the top of the page with an **Enable seasonal schedule** switch and **Start date** / **End date** month and day selectors. The date selectors are disabled until the switch is enabled; days clamp to the selected month (February allows 29), and each row's reset (`↺`) control restores its default.
 
-The schedule is disabled by default, preserving legacy behaviour (snow is never suppressed). When enabled, these five keys in `~/.config/linux-snow/config.json` (`configVersion` 11) define an inclusive date window:
+The schedule is disabled by default, preserving legacy behaviour (snow is never suppressed). When enabled, these five keys in `~/.config/linux-snow/config.json` (`configVersion` 12) define an inclusive date window:
 
 | JSON key | Type | Default | Range / notes |
 |---|---|---|---|
@@ -229,7 +245,7 @@ The schedule is disabled by default, preserving legacy behaviour (snow is never 
 | `scheduleEndMonth` | int | `1` (January) | Clamped `1–12` |
 | `scheduleEndDay` | int | `31` | Clamped to month length |
 
-The defaults produce a November 1 → January 31 window that wraps across the year boundary; non-wrapping windows (for example December 1 → December 26) and single-day windows are also supported, with inclusive start and end dates. While enabled and today's date is outside the window, `AppController::isOverlaySuppressed()` suppresses overlays across monitors; a disabled schedule is never used for suppression. A 60-second timer re-evaluates the schedule while enabled so it activates/pauses at date boundaries, and the power status line appends `Seasonal schedule: active` or `Seasonal schedule: paused`. Loading an older config (v10 or below) without these keys yields the disabled default and the November 1 → January 31 dates. Applying built-in, custom, or CLI presets preserves the current seasonal schedule fields.
+The defaults produce a November 1 → January 31 window that wraps across the year boundary; non-wrapping windows (for example December 1 → December 26) and single-day windows are also supported, with inclusive start and end dates. While enabled and today's date is outside the window, `AppController::isOverlaySuppressed()` suppresses overlays across monitors; a disabled schedule is never used for suppression. A 60-second timer re-evaluates the schedule while enabled so it activates/pauses at date boundaries, and the power status line appends `Seasonal schedule: active` or `Seasonal schedule: paused`. Loading an older config (v10 or below) without these keys yields the disabled default and the November 1 → January 31 dates. Applying a built-in preset (from Settings, tray, or CLI `--preset`) preserves the current seasonal schedule fields. Custom presets overlay onto the current config: keys **present** in the preset file are applied, while keys **absent** from it (including seasonal schedule keys) are preserved.
 
 ---
 
@@ -248,6 +264,56 @@ The report is generated locally by `AppController::buildDiagnosticsReport()` and
 - Asset status (`formatAssetsStatus()`).
 - Performance-health summary.
 - Config file path and `configVersion`.
+- Config feature summary lines: `Idle FPS cap`, `Dynamic weather`, `Mouse shovel`, `Window snow extras`, `Snowball`, `Adaptive quality`, and `Real weather` (each shows the current value of its Config v12 settings).
 - Per-overlay telemetry snapshot lines (`telemetrySnapshot()`), or `No active overlay telemetry available.` when no overlay telemetry is available.
 
 If no diagnostics provider is wired (for example when the Settings dialog is used standalone), the copied text falls back to the current renderer, power, assets, and performance status label text.
+
+---
+
+## 10. Config v12 Feature Settings
+
+`configVersion` is bumped from 11 to 12. Loading a v11 (or older) config migrates a saved `idleFpsCap` of exactly `20` to the new default `30`, while any other saved value (for example `45`) is preserved. Built-in presets (from Settings, tray, or CLI `--preset`) preserve all Config v12 feature keys. Custom presets overlay onto the current config: keys **present** in the preset file are applied, while keys **absent** from it (including Config v12 feature keys) are preserved. The Settings dialog rows for these features are live and wired to the config.
+
+| Section | JSON key | Default | Range / values | Settings control |
+|---|---|---|---|---|
+| Dynamic Weather | `weatherCycleEnabled` | `false` (off) | bool | switch "Dynamic weather" |
+| Dynamic Weather | `weatherCyclePeriodMin` | `20` | `5–60` | slider, indented |
+| Dynamic Weather | `weatherIntensityScale` | `1.0` | `0.5–2.0` | slider, indented |
+| Dynamic Weather | `weatherAllowBlizzard` | `true` (on) | bool | switch, indented |
+| Mouse | `cursorShoveEnabled` | `true` (on) | bool | switch "Shovel with cursor" |
+| Mouse | `cursorShoveForce` | `1.0` | `0.2–2.0` | slider "Shovel strength", indented |
+| Window piling | `windowSnowBoost` | `1.0` | `0.5–3.0` | slider "Window pile amount", indented under Window snow |
+| Window piling | `windowMeltScale` | `0.75` | `0.3–1.0` | slider "Window melt speed", indented under Window snow |
+| Window piling | `windowGustRetention` | `0.75` | `0.0–1.0` | slider "Window gust retention", indented under Window snow |
+| Window piling | `windowSlideEnabled` | `true` (on) | bool | switch "Slide off when overfull", indented under Window snow |
+| Window piling | `windowSlideScale` | `1.0` | `0.5–2.0` | slider "Clump size", indented |
+| Snowball | `snowballEnabled` | `false` (off) | bool | switch "Throw snowballs" |
+| Snowball | `snowballScale` | `1.0` | `0.5–2.0` | slider, indented |
+| Snowball | `snowballThrowSpeed` | `1.0` | `0.5–2.0` | slider, indented |
+| Snowball | `snowballCooldownMs` | `400` | `100–2000` | slider, indented |
+| Snowball | `snowballArmTimeoutSec` | `10` | `5–60` | slider "Auto-disarm after", indented |
+| Adaptive Quality | `adaptiveQualityEnabled` | `false` (off) | bool | switch "Adaptive quality" |
+| Adaptive Quality | `adaptiveQualityMinScale` | `0.45` | `0.3–1.0` | slider "Minimum detail", indented |
+| Adaptive Quality | `adaptiveQualitySensitivity` | `1.0` | `0.5–2.0` | slider "Reaction speed", indented |
+| Real Weather | `weatherSyncEnabled` | `false` (off) | bool | switch "Sync with real weather" |
+| Real Weather | `weatherLatitude` | `""` (empty) | string, decimal degrees | text row, indented |
+| Real Weather | `weatherLongitude` | `""` (empty) | string, decimal degrees | text row, indented |
+| Real Weather | `weatherAutoLocate` | `false` (off) | bool | switch "Auto-locate (IP lookup)", indented |
+| Real Weather | `weatherSyncIntervalMin` | `30` | `15–180` | slider "Sync interval", indented |
+| Real Weather | `weatherInfluence` | `1.0` | `0.2–2.0` | slider "Weather influence", indented |
+| Power / Idle | `idleFpsCap` | `30` | `10–60` | slider "Idle FPS Cap" |
+
+The Real Weather section also includes a read-only **Weather status** line for last fetch time, conditions, and cache state. Every config-backed row has `isModified`, a per-row reset (`↺`) binding, search keywords, and parent-toggle enable/disable linkage.
+
+---
+
+## 11. Audio-Reactive Lights (PipeWire)
+
+When built with PipeWire (`libpipewire-0.3` detected by CMake; `LINUX_SNOW_HAS_PIPEWIRE=1`), **Settings → Decor & Lights → Christmas Lights** provides optional audio-reactive lighting that captures desktop audio output and pulses bulb brightness and halo bloom to the audio level and bass:
+
+| Setting / JSON key | Default | Range / values | Control / behavior |
+|---|---|---|---|
+| `audioReactiveLightsEnabled` | `false` (off) | bool | switch **Audio-Reactive Lights (PipeWire)**; captures desktop audio output via PipeWire only while lights are active and the overlay is not paused, with zero background overhead when disabled. Disabled in Settings if the build lacks PipeWire. |
+| `audioReactiveSensitivity` | `1.0` | `0.25–2.5` | slider **Audio Sensitivity** (`0.25x–2.50x`), enabled when audio-reactive lights are on. |
+| `lightsPattern` | `0` | `0–3`: `0` Twinkle, `1` Chase Wave, `2` Steady Glow, `3` Audio Pulse | **Theme & Motion** pattern combo; `Audio Pulse` drives bulb brightness and halo bloom directly from the audio envelope/bass. Audio-reactive lighting also modulates the other patterns when enabled. |

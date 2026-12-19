@@ -28,6 +28,7 @@ public:
 
     // Returns false if runtime compute verification fails and caller should fall back to CPU simulation
     bool stepAndDraw(float dt,
+                     int substeps,
                      bool paused,
                      float viewW,
                      float viewH,
@@ -94,9 +95,9 @@ private:
     bool m_fxDirty = true;
     int m_fxUploadedCount = 0;
 
-    int m_particleCount = 0;
+    int m_particleCount = 0;       // allocated/uploaded pool size in m_particleSbo
+    int m_activeParticleCount = 0; // simulation/draw cursor (<= m_particleCount)
     int m_surfaceCount = 0;
-    int m_prevSurfaceCount = 0;
     bool m_hasPendingResample = false;
     std::array<GLint, SnowSimulation::kMaxSurfaces * 4> m_resampleInfo{};
     uint32_t m_frameCounter = 0;

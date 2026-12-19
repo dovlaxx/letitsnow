@@ -164,7 +164,7 @@ void SettingsDialog::buildDecorLightsPage(QVBoxLayout *catDecorLights)
                       c.lightsRight = d.lightsRight;
                   });
 
-    m_lightsActiveWindowRow = addSwitchRow(
+    addSwitchRow(
         2, lightsCard,
         QStringLiteral("Active Window Top Edge"),
         QStringLiteral("Drapes glowing lights across the focused window's exposed top edge"),

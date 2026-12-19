@@ -21,9 +21,6 @@ public:
     void configure(bool enabled, int timeoutSec);
     void reportActivity();
 
-    bool isIdle() const { return m_idle; }
-    bool usingWaylandProtocol() const { return m_usingWayland; }
-
 Q_SIGNALS:
     void idleChanged(bool idle);
 

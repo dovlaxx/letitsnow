@@ -85,6 +85,15 @@ TrayController::TrayController(QObject *parent)
     QAction *gustAction = m_menu->addAction(QStringLiteral("Blow Wind Gust Now"));
     connect(gustAction, &QAction::triggered, this, &TrayController::triggerGustRequested);
 
+    m_snowballAction = m_menu->addAction(QStringLiteral("Arm Snowballs"));
+    m_snowballAction->setCheckable(true);
+    m_snowballAction->setEnabled(false);
+    m_snowballAction->setToolTip(
+        QStringLiteral("Arm the click catcher to throw snowballs (right-click disarms)"));
+    connect(m_snowballAction, &QAction::triggered, this, [this](bool checked) {
+        Q_EMIT snowballArmToggled(checked);
+    });
+
     QMenu *presetsMenu = m_menu->addMenu(QStringLiteral("Presets"));
     for (const QString &name : SnowConfig::builtInPresetNames()) {
         QAction *act = presetsMenu->addAction(name);
@@ -114,11 +123,13 @@ TrayController::TrayController(QObject *parent)
     QMenu *fpsMenu = quickMenu->addMenu(QStringLiteral("FPS Cap"));
     m_fpsGroup = new QActionGroup(fpsMenu);
     m_fpsGroup->setExclusive(true);
-    const std::array<std::pair<const char *, int>, 4> fpsChoices = {{
+    const std::array<std::pair<const char *, int>, 6> fpsChoices = {{
         {"Screen Refresh Rate", 0},
-        {"60 FPS", 60},
-        {"120 FPS", 120},
+        {"240 FPS", 240},
         {"144 FPS", 144},
+        {"120 FPS", 120},
+        {"90 FPS", 90},
+        {"60 FPS", 60},
     }};
     for (const auto &[label, capVal] : fpsChoices) {
         QAction *fpsAct = fpsMenu->addAction(QString::fromLatin1(label));
@@ -180,20 +191,49 @@ void TrayController::reloadCustomPresets()
     }
 }
 
+void TrayController::updateToolTip()
+{
+    if (!m_trayIcon) {
+        return;
+    }
+    if (!m_errorText.isEmpty()) {
+        m_trayIcon->setToolTip(QStringLiteral("Linux Snow Overlay (Error: %1)").arg(m_errorText));
+        return;
+    }
+    QStringList tags;
+    if (m_paused) {
+        tags << QStringLiteral("Paused");
+    }
+    if (m_snowballArmed) {
+        tags << QStringLiteral("Snowballs Armed");
+    }
+    if (!m_statusSummary.isEmpty()) {
+        tags << m_statusSummary;
+    }
+    if (tags.isEmpty()) {
+        m_trayIcon->setToolTip(QStringLiteral("Linux Snow Overlay"));
+    } else {
+        m_trayIcon->setToolTip(
+            QStringLiteral("Linux Snow Overlay (%1)").arg(tags.join(QStringLiteral(" \u2022 "))));
+    }
+}
+
 void TrayController::setPaused(bool paused)
 {
+    m_paused = paused;
     if (m_pauseAction) {
         m_pauseAction->setText(paused ? QStringLiteral("Resume Snow") : QStringLiteral("Pause Snow"));
     }
-    if (m_trayIcon) {
-        if (!m_errorText.isEmpty()) {
-            m_trayIcon->setToolTip(QStringLiteral("Linux Snow Overlay (Error: %1)").arg(m_errorText));
-        } else {
-            m_trayIcon->setToolTip(paused
-                                       ? QStringLiteral("Linux Snow Overlay (Paused)")
-                                       : QStringLiteral("Linux Snow Overlay"));
-        }
+    updateToolTip();
+}
+
+void TrayController::setStatusSummary(const QString &summary)
+{
+    if (m_statusSummary == summary) {
+        return;
     }
+    m_statusSummary = summary;
+    updateToolTip();
 }
 
 void TrayController::showErrorNotification(const QString &title, const QString &message)
@@ -202,14 +242,30 @@ void TrayController::showErrorNotification(const QString &title, const QString &
     if (!m_trayIcon) {
         return;
     }
-    m_trayIcon->setToolTip(QStringLiteral("Linux Snow Overlay (Error: %1)").arg(message));
+    updateToolTip();
     if (QSystemTrayIcon::isSystemTrayAvailable() && QSystemTrayIcon::supportsMessages()) {
         m_trayIcon->showMessage(title, message, QSystemTrayIcon::Critical, 8000);
     }
 }
 
+void TrayController::clearError()
+{
+    if (m_errorText.isEmpty()) {
+        return;
+    }
+    m_errorText.clear();
+    updateToolTip();
+}
+
 void TrayController::syncConfig(const SnowConfig &config)
 {
+    if (m_snowballAction) {
+        m_snowballAction->setEnabled(config.snowballEnabled);
+        if (!config.snowballEnabled) {
+            const QSignalBlocker b(m_snowballAction);
+            m_snowballAction->setChecked(false);
+        }
+    }
     if (m_vsyncAction) {
         const QSignalBlocker b(m_vsyncAction);
         m_vsyncAction->setChecked(config.vsyncEnabled);
@@ -224,6 +280,17 @@ void TrayController::syncConfig(const SnowConfig &config)
             act->setChecked(act->data().toInt() == config.maxFps);
         }
     }
+}
+
+void TrayController::setSnowballState(bool enabled, bool armed)
+{
+    m_snowballArmed = (enabled && armed);
+    if (m_snowballAction) {
+        const QSignalBlocker b(m_snowballAction);
+        m_snowballAction->setEnabled(enabled);
+        m_snowballAction->setChecked(m_snowballArmed);
+    }
+    updateToolTip();
 }
 
 QIcon TrayController::createSnowflakeTrayIcon()

@@ -11,7 +11,8 @@ inline bool isSupportedOverlayPlatform(const QString &platformName) {
     if (qEnvironmentVariableIntValue("LINUX_SNOW_ALLOW_UNSUPPORTED_PLATFORM") != 0) {
         return true;
     }
-    return platformName == QLatin1String("wayland") || platformName == QLatin1String("offscreen");
+    return platformName.startsWith(QLatin1String("wayland")) ||
+           platformName == QLatin1String("offscreen");
 }
 
 inline QString unsupportedPlatformMessage(const QString &platformName) {

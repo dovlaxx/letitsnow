@@ -10,6 +10,8 @@ uniform float uEdgeInsetPx; // inset near rounded window corners
 uniform float uSeed;
 uniform float uTime;
 uniform float uBrightness;
+uniform float uWindBias = 0.0;
+uniform float uMeltBoost = 0.0;
 
 out vec4 fragColor;
 
@@ -42,7 +44,8 @@ void main()
     // Irregular multi-scale crystal icicle spacing
     float cellW = 13.0;
     float cellIdx = floor(px / cellW);
-    float localU = (fract(px / cellW) - 0.5) * 2.0; // [-1, 1]
+    float bendPx = clamp(uWindBias * 0.015, -2.5, 2.5) * vUv.y * vUv.y;
+    float localU = (fract((px - bendPx) / cellW) - 0.5) * 2.0; // [-1, 1]
 
     float rnd1 = hash11(cellIdx + uSeed * 19.7);
     float rnd2 = hash11(cellIdx * 2.13 + uSeed * 7.3);
@@ -82,13 +85,18 @@ void main()
                 float interiorFacet = 0.5 + 0.5 * sin(yRel * 15.0 + uNorm * 3.5 + rnd3 * 8.0);
                 float tipGlisten = exp(-pow((yRel - 0.91) * 12.0, 2.0)) *
                                    (0.65 + 0.35 * sin(uTime * 2.2 + cellIdx * 2.7));
+                float dripPhase = fract(uTime * 0.42 + cellIdx * 0.37);
+                float dripGlint = (uMeltBoost > 0.05)
+                                      ? (exp(-pow((yRel - dripPhase) * 14.0, 2.0)) *
+                                         clamp(uMeltBoost, 0.0, 1.0) * 0.48)
+                                      : 0.0;
 
                 vec3 deepIce = vec3(0.55, 0.80, 0.98);
                 vec3 midIce = vec3(0.76, 0.91, 1.00);
                 vec3 brightIce = vec3(0.97, 0.995, 1.0);
 
                 spikeRgb = mix(deepIce, midIce, 0.35 + 0.40 * interiorFacet);
-                spikeRgb = mix(spikeRgb, brightIce, clamp(specFilament * 0.82 + rim * 0.55 + tipGlisten * 0.70, 0.0, 1.0));
+                spikeRgb = mix(spikeRgb, brightIce, clamp(specFilament * 0.82 + rim * 0.55 + tipGlisten * 0.70 + dripGlint, 0.0, 1.0));
                 spikeRgb *= (0.88 + 0.12 * sin(uTime * 1.6 + cellIdx * 3.1)) * uBrightness;
 
                 float crystalDensity = mix(0.46, 0.78, clamp(abs(uNorm) * 0.6 + specFilament * 0.5 + (1.0 - yRel) * 0.25, 0.0, 1.0));

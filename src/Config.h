@@ -24,10 +24,18 @@ struct SnowConfig {
     bool autoGustsEnabled = true;       // Periodic automatic clearing gusts & melt boost
     float parallaxDepth = 1.0f;         // Multiplier (0.0 - 2.0)
 
+    // Dynamic weather cycle
+    bool weatherCycleEnabled = false;      // Rotate calm/steady/flurry/blizzard states (off by default)
+    int weatherCyclePeriodMin = 20;        // Minutes per full weather cycle (5 - 60)
+    float weatherIntensityScale = 1.0f;    // Multiplier for dynamic weather strength (0.5 - 2.0)
+    bool weatherAllowBlizzard = true;      // Allow cycle to escalate to Blizzard state
+
     // Mouse interactivity
     float mouseRepulsionRadius = 84.0f;      // px (20 - 300)
     float mouseRepulsionForce = 860.0f;      // px/s^2 impulse scale (0 - 1200)
     bool cursorAccumulationEnabled = true;   // Pile snow on cursor after 15s still
+    bool cursorShoveEnabled = true;          // Shovel / push piles while moving cursor through snow
+    float cursorShoveForce = 1.0f;           // Multiplier for cursor shove strength (0.2 - 2.0)
 
     // Accumulation & weather interactions
     float accumulationHeightLimit = 24.0f; // Max snow pile height in px (0 - 120)
@@ -37,6 +45,11 @@ struct SnowConfig {
     bool linkMeltToFallRate = false;       // Scale melt speed with density & fall speed
     bool windowSnowEnabled = true;         // Accumulate snow on top of open windows
     bool windowShakeAvalanche = true;      // Shake windows to shed snow
+    float windowSnowBoost = 1.0f;          // Multiplier for window-top snow accumulation (0.5 - 3.0)
+    float windowMeltScale = 0.75f;         // Multiplier for window-top melt speed (0.3 - 1.0)
+    float windowGustRetention = 0.75f;     // Fraction of window-top snow surviving wind gusts (0.0 - 1.0)
+    bool windowSlideEnabled = true;        // Slide overfull window snow off as falling clumps
+    float windowSlideScale = 1.0f;         // Multiplier for window slide-off clump size (0.5 - 2.0)
     bool iciclesEnabled = true;            // Translucent icicles on screen top / window bottoms
     bool topIciclesEnabled = true;         // Icicles along top screen edge
     bool windowIciclesEnabled = true;      // Icicles along bottom edges of open windows
@@ -64,6 +77,14 @@ struct SnowConfig {
     float giftScale = 1.0f;             // Multiplier for gift & parachute size (0.5 - 2.5)
     float giftFallSpeed = 1.0f;         // Multiplier for gift descent speed (0.4 - 2.2)
     bool giftClickEnabled = true;       // Click falling or landed gifts to open them
+
+    // Snowball throwing
+    bool snowballEnabled = false;       // Arm slingshot snowball mode (off by default)
+    float snowballScale = 1.0f;         // Multiplier for snowball radius (0.5 - 2.0)
+    float snowballThrowSpeed = 1.0f;    // Multiplier for launch velocity (0.5 - 2.0)
+    int snowballCooldownMs = 400;       // Minimum delay between throws in ms (100 - 2000)
+    int snowballArmTimeoutSec = 10;     // Auto-disarm timeout in seconds (5 - 60)
+
     bool treeEnabled = true;
     bool treeWindEnabled = true;        // Flex corner tree gently in wind
     float treeScale = 1.15f;            // Multiplier (0.5 - 4.0) for corner tree & snowman
@@ -91,7 +112,7 @@ struct SnowConfig {
     bool pauseOnScreenLock = true;
     bool idleThrottleEnabled = true;
     int idleTimeoutSec = 120;           // 30..900 seconds before idle throttle kicks in
-    int idleFpsCap = 20;                // 10..60 FPS cap while idle
+    int idleFpsCap = 30;                // 10..60 FPS cap while idle
     bool autoPauseOnMedia = true;
     bool nightLightSync = true;         // Soften snow & light brightness during KDE Night Light
     bool accentColorSync = true;        // Sync bulb/ornament palette with KDE Plasma accent color
@@ -107,6 +128,20 @@ struct SnowConfig {
     float dimmedOverlayBrightness = 0.35f; // Multiplier (0.15 - 1.0) while focused on dimmed apps
     QString batteryPreset;              // Optional preset name applied on battery (empty = default scale)
     QString excludedAppClasses = QStringLiteral("mpv, vlc, kodi, steam_app_*");
+
+    // Adaptive quality
+    bool adaptiveQualityEnabled = false;      // Automatically lower detail over frame budget (off by default)
+    float adaptiveQualityMinScale = 0.45f;   // Lowest density scale adaptive quality may pick (0.3 - 1.0)
+    float adaptiveQualitySensitivity = 1.0f;  // Reaction speed multiplier (0.5 - 2.0)
+
+    // Real-weather sync (Open-Meteo)
+    bool weatherSyncEnabled = false;          // Opt-in live weather sync (off by default)
+    QString weatherLatitude;                  // Decimal degrees (-90..90), empty = unset
+    QString weatherLongitude;                 // Decimal degrees (-180..180), empty = unset
+    bool weatherAutoLocate = false;           // Opt-in IP geolocation when sync is enabled
+    int weatherSyncIntervalMin = 30;          // Minutes between weather updates (15 - 180)
+    float weatherInfluence = 1.0f;            // Strength of real weather effect (0.2 - 2.0)
+
     QStringList disabledMonitors;       // Legacy screen names where overlay rendering is disabled
     QMap<QString, MonitorOverride> monitorOverrides; // Per-monitor enabled/layer/decor overrides
 
@@ -123,7 +158,10 @@ struct SnowConfig {
     static QStringList listCustomPresets();
     static bool saveCustomPreset(const QString &name, const SnowConfig &cfg);
     static bool loadCustomPreset(const QString &name, SnowConfig &outCfg);
+    static bool loadCustomPresetJson(const QString &name, QJsonObject *out);
+    static SnowConfig overlayCustomPresetJson(const SnowConfig &current, const QJsonObject &json);
     static bool deleteCustomPreset(const QString &name);
+    static SnowConfig mergeWeatherPreset(const SnowConfig &preset, const SnowConfig &current);
     void clamp();
 };
 

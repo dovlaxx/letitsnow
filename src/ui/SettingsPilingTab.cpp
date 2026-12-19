@@ -37,6 +37,66 @@ void SettingsDialog::buildPilingIciclesPage(QVBoxLayout *catPilingIcicles)
         [](SnowConfig &c) { c.windowShakeAvalanche = SnowConfig{}.windowShakeAvalanche; },
         false, true);
 
+    m_windowSnowBoostRow = addSliderRow(
+        1, pilingCard,
+        QStringLiteral("Window pile amount"),
+        QString(),
+        QStringLiteral("Multiplier for how much snow accumulates on window tops (0.50x\u20133.00x)."),
+        QStringLiteral("window snow pile amount boost multiplier"),
+        50, 300, &m_windowSnowBoostSlider, &m_windowSnowBoostLabel,
+        [](const SnowConfig &c, const SnowConfig &d) { return std::abs(c.windowSnowBoost - d.windowSnowBoost) > 0.005f; },
+        [](SnowConfig &c) { c.windowSnowBoost = SnowConfig{}.windowSnowBoost; },
+        false, true);
+
+
+    m_windowMeltScaleRow = addSliderRow(
+        1, pilingCard,
+        QStringLiteral("Window melt speed"),
+        QString(),
+        QStringLiteral("Scales how quickly snow melts from the tops of open windows (0.30x\u20131.00x)."),
+        QStringLiteral("window snow melt speed rate thaw scale"),
+        30, 100, &m_windowMeltScaleSlider, &m_windowMeltScaleLabel,
+        [](const SnowConfig &c, const SnowConfig &d) { return std::abs(c.windowMeltScale - d.windowMeltScale) > 0.005f; },
+        [](SnowConfig &c) { c.windowMeltScale = SnowConfig{}.windowMeltScale; },
+        false, true);
+
+
+    m_windowGustRetentionRow = addSliderRow(
+        1, pilingCard,
+        QStringLiteral("Window gust retention"),
+        QString(),
+        QStringLiteral("Percentage of window-top snow that survives wind gusts (0\u2013100%). 100% keeps window snow through gusts; lower values let gusts blow it down to the taskbar."),
+        QStringLiteral("window snow gust retention blow off wind erosion survive"),
+        0, 100, &m_windowGustRetentionSlider, &m_windowGustRetentionLabel,
+        [](const SnowConfig &c, const SnowConfig &d) { return std::abs(c.windowGustRetention - d.windowGustRetention) > 0.005f; },
+        [](SnowConfig &c) { c.windowGustRetention = SnowConfig{}.windowGustRetention; },
+        false, true);
+
+
+    m_windowSlideEnabledRow = addSwitchRow(
+        1, pilingCard,
+        QStringLiteral("Slide off when overfull"),
+        QStringLiteral("Heavy window-top snow slides off as falling snow clumps"),
+        QStringLiteral("Converts excess snow on overfull window tops into visible falling clumps that land on surfaces below."),
+        QStringLiteral("window slide clump fall off overfull avalanche"),
+        &m_windowSlideCheck,
+        [](const SnowConfig &c, const SnowConfig &d) { return c.windowSlideEnabled != d.windowSlideEnabled; },
+        [](SnowConfig &c) { c.windowSlideEnabled = SnowConfig{}.windowSlideEnabled; },
+        false, true);
+
+
+    m_windowSlideScaleRow = addSliderRow(
+        1, pilingCard,
+        QStringLiteral("Clump size"),
+        QString(),
+        QStringLiteral("Controls the size of snow clumps that slide off overfull windows (0.50x\u20132.00x)."),
+        QStringLiteral("window slide clump size scale"),
+        50, 200, &m_windowSlideScaleSlider, &m_windowSlideScaleLabel,
+        [](const SnowConfig &c, const SnowConfig &d) { return std::abs(c.windowSlideScale - d.windowSlideScale) > 0.005f; },
+        [](SnowConfig &c) { c.windowSlideScale = SnowConfig{}.windowSlideScale; },
+        false, true);
+
+
     addSliderRow(1, pilingCard,
                  QStringLiteral("Melt Speed"),
                  QString(),

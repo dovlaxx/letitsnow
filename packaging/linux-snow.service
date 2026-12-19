@@ -1,12 +1,12 @@
 [Unit]
 Description=Linux Snow KDE Plasma 6 Wayland Overlay
-Documentation=https://github.com/linux-snow/linux-snow
+Documentation=https://github.com/dovlaxx/letitsnow
 PartOf=graphical-session.target
 After=graphical-session.target plasma-workspace.target
 
 [Service]
 Type=simple
-ExecStart=/usr/bin/linux-snow
+ExecStart=@CMAKE_INSTALL_PREFIX@/bin/linux-snow
 Restart=on-failure
 RestartSec=2
 

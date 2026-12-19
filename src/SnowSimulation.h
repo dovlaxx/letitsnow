@@ -2,11 +2,14 @@
 
 #include "Config.h"
 #include "DBusBridge.h"
+#include "Snowball.h"
+#include "WeatherModifiers.h"
 
 #include <QPointF>
 #include <QRectF>
 #include <QString>
 #include <QVector>
+#include <array>
 #include <chrono>
 #include <cstdint>
 #include <random>
@@ -42,8 +45,38 @@ struct ExposedSpan {
 };
 
 struct PendingGpuDeposit {
+    int row = 0; // Home surface row (0 = bottom taskbar)
     int bin = 0;
     uint32_t fixedAmount = 0;
+};
+
+struct SnowClump {
+    float x = 0.0f;
+    float y = 0.0f;
+    float vx = 0.0f;
+    float vy = 0.0f;
+    float size = 6.0f;
+    float rotation = 0.0f;
+    float spin = 0.0f;
+    float mass = 0.0f; // Snow height-sum units (px per 2 px bin row), conserved on landing
+    int sourceSurface = -1;
+    float spriteIndex = 0.0f;
+};
+
+struct GpuSlideEvent {
+    int surfaceIdx = 0;
+    int bin = 0;
+    float mass = 0.0f;
+};
+
+// Coarse local-X bucket for parked window slide-off overflow. Mirrored by the
+// CPU/GPU slide buffering path in SnowSimulation.
+inline constexpr int kSlideBucketBins = 32;
+
+struct SlideOverflowBucket {
+    float mass = 0.0f;
+    float localXMoment = 0.0f; // sum(localOffsetX * mass), relative to surf.localX
+    float topH = 0.0f;
 };
 
 struct AccumSurface {
@@ -64,6 +97,8 @@ struct AccumSurface {
     bool isActive = false;
     bool pendingGpuAvalanche = false;
     float pendingAvalancheVx = 0.0f;
+    bool pendingGpuHeightWrite = false;
+    float pendingGpuDragShedSigned = 0.0f;
     bool hasMoveTime = false;
     float lastVx = 0.0f;
     float lastVy = 0.0f;
@@ -73,6 +108,9 @@ struct AccumSurface {
     float shakeEnergy = 0.0f;
     float shakeCooldown = 0.0f;
     float icicleGrowth = 0.0f;
+    float leftSpillAccum = 0.0f;
+    float rightSpillAccum = 0.0f;
+    std::array<SlideOverflowBucket, kSlideBucketBins> slideBuckets{};
     std::vector<ExposedSpan> topExposedSpans;
     std::vector<ExposedSpan> bottomExposedSpans;
     std::vector<float> heights;    // px per bin
@@ -123,12 +161,35 @@ public:
     static constexpr int kBinWidthPx = 2;
     static constexpr int kMaxSurfaces = 24;
     static constexpr size_t kMaxPendingGpuDeposits = 32;
+    // Bounded window slide-off clump pool. Mirrored by the GPU slide event tail
+    // (count word + 64 * 3 event words + overflow mass word) in snow_accum.comp.
+    static constexpr size_t kMaxSnowClumps = 64;
+    static constexpr size_t kSlideEventTailWords = 1 + kMaxSnowClumps * 3 + 1;
+    static constexpr int kSlideBucketBins = ::kSlideBucketBins;
+    // Internal DPI-scaled slide-off calibration: overflow/clump spawn threshold and
+    // per-clump mass cap, both multiplied by clamp(windowSlideScale, 0.5, 2.0).
+    static constexpr float kBaseSlideSpawnThreshold = 3.0f;
+    static constexpr float kBaseMaxClumpMass = 12.0f;
+    // Parallax layers accepted by window tops: layers 2 and 3 (layer 1 keeps falling through
+    // to the taskbar so depth still reads). Mirrored by uWindowDepositLayerMask in snow_sim.comp.
+    static constexpr uint32_t kWindowDepositLayerMask = (1u << 2) | (1u << 3);
+    // Internal calibration so window-top equilibrium pile height matches the taskbar at
+    // config.windowSnowBoost == 1.0 (tuned empirically with --pile-parity). This is NOT a
+    // user-facing default; effective boost = kBaseWindowDepositBoost * windowSnowBoost.
+    static constexpr float kBaseWindowDepositBoost = 0.72f;
 
     SnowSimulation();
 
     void resize(const QRectF &globalScreenRect);
     void applyConfig(const SnowConfig &config);
+    // Power-profile density scale (clamped [0.2, 1.0]). Updates the active particle cursor in O(1)
+    // without reallocating or rebuilding the particle pool.
     void setDensityScale(float scale);
+    // Composed dynamic/real/adaptive weather modifiers. Density changes move the active particle
+    // cursor in O(1) (pool is fixed at max size); fall/wind/gust/accumulation/decor detail are
+    // applied in simulation/render paths.
+    void setWeatherModifiers(const WeatherModifiers &modifiers);
+    WeatherModifiers weatherModifiers() const { return m_weatherModifiers; }
     void setSpriteCount(int count);
     void setSeed(uint32_t seed);
 
@@ -137,6 +198,7 @@ public:
     void setDocksGlobal(const QVector<QRectF> &docks);
     void clearAccumulation();
     void triggerGust();
+    void spawnDecorPuff(float x, float y, float width, int count);
     bool findHoveredGiftRect(float giftScale, QRectF &outBoxRect, int *outGiftIndex = nullptr) const;
     bool triggerGiftClick(float localX, float localY, float giftScale);
     void setComputeMode(bool enabled)
@@ -155,11 +217,16 @@ public:
     }
     uint32_t consumeGpuAvalancheMask();
     void applyGpuAvalancheHeights(int surfaceIdx, const float *rowHeights, int binCount);
+    void syncGpuHeights(int surfaceIdx, const float *rowHeights, int binCount);
+    uint32_t consumeGpuHeightWriteMask();
+    void consumeGpuDragShed(std::array<float, kMaxSurfaces> &outSignedShed);
+    void applyGpuSlideEvents(const std::vector<GpuSlideEvent> &events, float overflowMass);
     std::vector<PendingGpuDeposit> consumePendingGpuDeposits();
 
     void step(float dt, const GlobalSleighState &sleigh);
     void stepGpuAux(float dt, const GlobalSleighState &sleigh);
 
+    // Test seam
     float elapsedTime() const { return static_cast<float>(m_time); }
     float shaderTime() const;
     float currentTimeWindBase() const { return sampleTimeWindBase(m_time); }
@@ -176,13 +243,34 @@ public:
     const std::vector<SnowInstanceData> &instances() const { return m_instances; }
     const std::vector<SnowInstanceData> &sparkleInstances() const { return m_sparkleInstances; }
     const std::vector<GiftDrop> &giftDrops() const { return m_gifts; }
-    std::vector<GpuParticleData> exportGpuParticles() const;
+    const std::vector<SnowClump> &clumps() const { return m_clumps; }
+    // Test seam
+    float totalClumpMassSpawned() const { return m_totalClumpMassSpawned; }
+    // Mass parked in the per-window slide overflow buffers (edge accumulators + buckets),
+    // outside surface heights and active clumps. Lets conservation tests account for it.
+    float bufferedSlideMass() const;
+    bool throwSnowball(const SnowballLaunch &launch);
+    const std::vector<Snowball> &snowballs() const { return m_snowballs; }
+    // Test seam
+    float totalSnowballCraterMass() const { return m_totalSnowballCraterMass; }
+    // Full pre-allocated particle pool for the GPU storage buffer; compute dispatch/draw is
+    // still gated by activeParticleCount().
+    std::vector<GpuParticleData> exportGpuParticlePool() const;
     const std::vector<AccumSurface> &surfaces() const { return m_surfaces; }
     int maxBins() const { return m_maxBins; }
-    // Resolution-aware flake count used for rendering/telemetry:
-    // round(flakeDensity * densityScale * clamp((w*h)/(1920*1080), 0.25, 4.0)), clamped to [50, 8000].
+    // Resolution-aware active flake count used for simulation, rendering and telemetry:
+    // round(flakeDensity * powerDensityScale * weatherDensityScale *
+    //       clamp((w*h)/(1920*1080), 0.25, 4.0)), clamped to [50, 8000].
     // Base density is defined at 1920x1080; e.g. 4K yields ~4x flakes.
     int effectiveFlakeCount() const;
+    // Active particle cursor: first N particles of the fixed pool are simulated and drawn.
+    int activeParticleCount() const { return m_activeParticleCount; }
+    // Allocated pool size (max particle count for the current config/screen). Constant across
+    // density/weather/adaptive ramps; only config base density or screen resize rebuilds it.
+    // Test seam
+    int particlePoolSize() const { return static_cast<int>(m_particles.size()); }
+    float effectiveFallSpeed() const;
+    float effectiveWindStrength() const;
     bool accumulationDirty() const { return m_accumulationDirty; }
     bool consumeAccumulationDirty();
     bool consumeParticlePoolDirty();
@@ -254,9 +342,16 @@ private:
         float icicleGrowth = 0.0f;
         bool pendingGpuAvalanche = false;
         float pendingAvalancheVx = 0.0f;
+        bool pendingGpuHeightWrite = false;
+        float pendingGpuDragShedSigned = 0.0f;
+        float leftSpillAccum = 0.0f;
+        float rightSpillAccum = 0.0f;
+        std::array<SlideOverflowBucket, kSlideBucketBins> slideBuckets{};
         std::vector<float> heights;
     };
 
+    int maxParticlePoolCount() const;
+    void updateActiveParticleCount();
     void rebuildParticlePool();
     void seedInitialSurfaceSnow(AccumSurface &surf, float avgFraction, float maxBasePx, float phaseSeed);
     void seedInitialBottomIfNeeded();
@@ -280,10 +375,52 @@ private:
                                    int heightCount,
                                    float vx,
                                    bool useFallbackIfEmpty);
+    void spawnSnowClump(float x, float y, float mass, float vx, float vy, int sourceSurfaceIdx);
+    void spawnSnowClumpInternal(float x,
+                                float y,
+                                float mass,
+                                float vx,
+                                float vy,
+                                int sourceSurfaceIdx);
+    float slideSpawnThreshold() const;
+    float clumpSizeForMass(float mass, float scale) const;
+    void spawnSnowClumpRespectingCap(float x,
+                                     float y,
+                                     float mass,
+                                     float vx,
+                                     float vy,
+                                     int sourceSurfaceIdx);
+    void accumulateSurfaceSlideOverflow(AccumSurface &surf,
+                                        int surfIdx,
+                                        int bin,
+                                        float mass,
+                                        float topH);
+    void accumulateEdgeSpill(AccumSurface &surf,
+                             int surfIdx,
+                             bool rightEdge,
+                             float mass,
+                             float topH);
+    void flushEdgeSpillAccumulators(AccumSurface &surf, int surfIdx);
+    void flushSurfaceSlideBuffers(AccumSurface &surf, int surfIdx);
+    void spawnCraterKnockoff(const AccumSurface &surf,
+                             float impactX,
+                             float impactY,
+                             float mass,
+                             const Snowball &ball);
+    void updateSnowballs(float dt);
+    void spawnClumpsFromWindowRow(const AccumSurface &surf,
+                                 int surfaceIdx,
+                                 const float *heightsData,
+                                 int heightCount,
+                                 float yBase);
+    void spawnResizeLossClumps(const AccumSurface &surf, int surfaceIdx, float lostMass);
+    void updateSnowClumps(float dt);
+    float depositClumpMassToSurface(AccumSurface &surf, float worldX, float mass);
+    int surfaceIndex(const AccumSurface &surf) const;
     void relaxSurfaces(float dt);
     bool tryDepositFlake(const Particle &p, float prevY);
     void depositToSurface(AccumSurface &surf, int bin, float gain, float surfLimit);
-    void enqueueGpuDeposit(int bin, float gainPx);
+    void enqueueGpuDeposit(int bin, float gainPx, int surfaceRow = 0);
     void updateSparkles(float dt, const GlobalSleighState &sleigh, bool allowCpuSurfaceDeposit = true);
     void updateGiftDrops(float dt, const GlobalSleighState &sleigh);
     void updateCursorStillAndShed(float dt);
@@ -294,6 +431,8 @@ private:
 
     SnowConfig m_config;
     float m_densityScale = 1.0f;
+    WeatherModifiers m_weatherModifiers;
+    int m_activeParticleCount = 0;
     QRectF m_screenRect{0.0, 0.0, 1920.0, 1080.0};
     int m_maxBins = 960;
     int m_spriteCount = 1;
@@ -316,6 +455,10 @@ private:
     std::vector<Particle> m_particles;
     std::vector<SparkleParticle> m_sparkles;
     std::vector<GiftDrop> m_gifts;
+    std::vector<SnowClump> m_clumps;
+    float m_totalClumpMassSpawned = 0.0f;
+    std::vector<Snowball> m_snowballs;
+    float m_totalSnowballCraterMass = 0.0f;
     std::vector<PendingGpuDeposit> m_pendingGpuDeposits;
     bool m_giftPassInitialized = false;
     int m_giftsRemainingThisPass = 0;
@@ -345,6 +488,7 @@ private:
     float m_cursorVx = 0.0f;
     float m_cursorVy = 0.0f;
     float m_cursorMotionStrength = 0.0f;
+    float m_cursorShoveSprayAccum = 0.0f;
     float m_cursorStillTime = 0.0f;
     float m_cursorIdleSec = 0.0f;
     bool m_cursorCapActive = false;

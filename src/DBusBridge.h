@@ -52,12 +52,15 @@ public:
     bool registerService();
     bool hasKWinBridgeTraffic() const { return m_hasTraffic; }
     void setTelemetryProvider(std::function<QString()> provider);
+    void setDiagnosticsProvider(std::function<QString()> provider);
 
     // Call at the start of your render/physics tick to consume the newest D-Bus packet immediately
     void flushPendingUpdates();
 
 public Q_SLOTS:
     void updateCursorPos(const QString &coords);
+    // Legacy/deprecated: the in-tree KWin bridge uses updateWindowsCompact(); this
+    // JSON entry point is retained unchanged for backwards compatibility and external callers.
     void updateWindowsJson(const QString &json);
     void updateWindowsCompact(const QString &payload);
     void updateDocksJson(const QString &json);
@@ -70,7 +73,10 @@ public Q_SLOTS:
     void triggerReindeer();
     void triggerSleigh();
     void triggerGust();
+    void toggleSnowballArm();
+    void setSnowballArmed(bool armed);
     QString dumpTelemetrySnapshot();
+    QString dumpDiagnostics();
     void applyPreset(const QString &name);
     void openSettings();
     void quit();
@@ -86,6 +92,8 @@ Q_SIGNALS:
     void clearSnowRequested();
     void triggerReindeerRequested();
     void triggerGustRequested();
+    void snowballArmToggleRequested();
+    void snowballArmedSetRequested(bool armed);
     void presetRequested(const QString &name);
     void openSettingsRequested();
     void quitRequested();
@@ -118,4 +126,5 @@ private:
     QRectF m_lastActiveRect;
     bool m_hasLastActive = false;
     std::function<QString()> m_telemetryProvider;
+    std::function<QString()> m_diagnosticsProvider;
 };

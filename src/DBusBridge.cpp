@@ -48,6 +48,11 @@ void DBusBridge::setTelemetryProvider(std::function<QString()> provider)
     m_telemetryProvider = std::move(provider);
 }
 
+void DBusBridge::setDiagnosticsProvider(std::function<QString()> provider)
+{
+    m_diagnosticsProvider = std::move(provider);
+}
+
 void DBusBridge::markTrafficReceived()
 {
     if (!m_hasTraffic) {
@@ -125,6 +130,8 @@ void DBusBridge::flushCursor()
     Q_EMIT cursorMoved(pos);
 }
 
+// Legacy/deprecated JSON window-list entry point (see header); kept unchanged for
+// external D-Bus callers. The in-tree KWin bridge sends updateWindowsCompact().
 void DBusBridge::updateWindowsJson(const QString &json)
 {
     markTrafficReceived();
@@ -429,6 +436,16 @@ void DBusBridge::triggerGust()
     Q_EMIT triggerGustRequested();
 }
 
+void DBusBridge::toggleSnowballArm()
+{
+    Q_EMIT snowballArmToggleRequested();
+}
+
+void DBusBridge::setSnowballArmed(bool armed)
+{
+    Q_EMIT snowballArmedSetRequested(armed);
+}
+
 QString DBusBridge::dumpTelemetrySnapshot()
 {
     const QString snapshot = m_telemetryProvider
@@ -436,6 +453,13 @@ QString DBusBridge::dumpTelemetrySnapshot()
                                  : QStringLiteral("No active overlay telemetry available.");
     qInfo().noquote() << "[linux-snow][telemetry]" << snapshot;
     return snapshot;
+}
+
+QString DBusBridge::dumpDiagnostics()
+{
+    return m_diagnosticsProvider
+               ? m_diagnosticsProvider()
+               : QStringLiteral("No diagnostics provider available.");
 }
 
 void DBusBridge::applyPreset(const QString &name)

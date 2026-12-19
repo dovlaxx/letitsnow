@@ -1,4 +1,5 @@
 #include "AppController.h"
+#include "ConfigLimits.h"
 
 #include <QApplication>
 #include <QDBusConnection>
@@ -58,6 +59,7 @@ AppController::AppController(QObject *parent)
     , m_dbusBridge(this)
     , m_wlrootsBridge(this)
     , m_idleMonitor(this)
+    , m_weatherService(this)
     , m_tray(this)
 {
     m_kwinButtonLayout = loadKWinButtonLayout();
@@ -65,6 +67,128 @@ AppController::AppController(QObject *parent)
     rebuildDimmedRegexCache();
     m_scheduleTimer.setInterval(60000);
     connect(&m_scheduleTimer, &QTimer::timeout, this, &AppController::updateEffectivePauseState);
+    // Real weather is strictly opt-in: WeatherService::configure()/start() performs no network
+    // activity unless weatherSyncEnabled (and, for IP lookup, weatherAutoLocate) is true.
+    connect(&m_weatherService, &WeatherService::readingUpdated, this,
+            [this](const WeatherReading &) { applyRealWeatherToOverlays(); });
+    connect(&m_weatherService, &WeatherService::statusChanged, this,
+            [this](const QString &status) {
+                if (m_settingsDialog) {
+                    m_settingsDialog->setWeatherStatusText(status);
+                }
+            });
+    m_snowballDisarmTimer.setSingleShot(true);
+    m_snowballDisarmTimer.setTimerType(Qt::PreciseTimer);
+    connect(&m_snowballDisarmTimer, &QTimer::timeout, this, [this]() {
+        setSnowballArmed(false);
+    });
+}
+
+void AppController::syncSnowballConfigToController()
+{
+    SnowballGestureConfig cfg;
+    cfg.enabled = m_config.snowballEnabled;
+    cfg.snowballScale = m_config.snowballScale;
+    cfg.throwSpeed = m_config.snowballThrowSpeed;
+    cfg.cooldownMs = static_cast<float>(m_config.snowballCooldownMs);
+    cfg.armTimeoutSec = static_cast<float>(m_config.snowballArmTimeoutSec);
+    m_snowballArm.setConfig(cfg);
+    if (!m_config.snowballEnabled) {
+        setSnowballArmed(false);
+    } else if (m_snowballArm.isArmed()) {
+        m_snowballDisarmTimer.start(
+            std::clamp(m_config.snowballArmTimeoutSec,
+                       config_limits::kSnowballArmTimeoutSecMin,
+                       config_limits::kSnowballArmTimeoutSecMax) *
+            1000);
+    }
+    m_tray.setSnowballState(m_config.snowballEnabled, m_snowballArm.isArmed());
+}
+
+void AppController::advanceSnowballArmClock()
+{
+    if (!m_snowballArmClock.isValid()) {
+        m_snowballArmClock.start();
+        return;
+    }
+    const qint64 elapsedNs = m_snowballArmClock.nsecsElapsed();
+    m_snowballArmClock.restart();
+    const bool wasArmed = m_snowballArm.isArmed();
+    m_snowballArm.update(std::min(1.0f, static_cast<float>(elapsedNs) * 1e-9f));
+    if (wasArmed && !m_snowballArm.isArmed()) {
+        m_snowballDisarmTimer.stop();
+        for (auto &overlay : m_overlays) {
+            overlay->setSnowballArmed(false);
+        }
+        m_tray.setSnowballState(m_config.snowballEnabled, false);
+    }
+}
+
+void AppController::setSnowballArmed(bool armed)
+{
+    if (!m_config.snowballEnabled) {
+        armed = false;
+    }
+    if (armed) {
+        if (!m_snowballArm.arm()) {
+            armed = false;
+        }
+        if (armed) {
+            m_snowballArmClock.restart();
+            m_snowballDisarmTimer.start(
+                std::clamp(m_config.snowballArmTimeoutSec,
+                           config_limits::kSnowballArmTimeoutSecMin,
+                           config_limits::kSnowballArmTimeoutSecMax) *
+                1000);
+        } else {
+            m_snowballDisarmTimer.stop();
+        }
+    } else {
+        m_snowballArm.disarm();
+        m_snowballDisarmTimer.stop();
+    }
+    const bool state = m_snowballArm.isArmed();
+    for (auto &overlay : m_overlays) {
+        overlay->setSnowballArmed(state);
+    }
+    m_tray.setSnowballState(m_config.snowballEnabled, state);
+}
+
+void AppController::configureWeatherService()
+{
+    m_weatherService.configure(m_config.weatherSyncEnabled, m_config.weatherAutoLocate,
+                               m_config.weatherLatitude, m_config.weatherLongitude,
+                               m_config.weatherSyncIntervalMin);
+    applyRealWeatherToOverlays();
+    if (m_settingsDialog) {
+        m_settingsDialog->setWeatherStatusText(m_weatherService.statusText());
+    }
+}
+
+void AppController::applyRealWeatherToOverlays()
+{
+    WeatherModifiers mods;
+    QStringList statusTags;
+    if (m_config.weatherCycleEnabled) {
+        statusTags << QStringLiteral("Dynamic Weather");
+    }
+    if (m_config.weatherSyncEnabled) {
+        const WeatherReading reading = m_weatherService.lastReading();
+        const WeatherMultipliers mapped =
+            mapWeatherToMultipliers(reading, m_config.weatherInfluence);
+        mods.densityScale = mapped.densityScale;
+        mods.windScale = mapped.windScale;
+        mods.accumScale = mapped.accumulationScale;
+        if (reading.valid) {
+            statusTags << QStringLiteral("Live %1 mm/h").arg(
+                QString::number(reading.snowfallMmPerHour, 'f', 1));
+        }
+    }
+    m_tray.setStatusSummary(statusTags.join(QStringLiteral(", ")));
+    m_realWeatherModifiers = clampWeatherModifiers(mods);
+    for (auto &overlay : m_overlays) {
+        overlay->setRealWeatherModifiers(m_realWeatherModifiers);
+    }
 }
 
 AppController::~AppController()
@@ -88,63 +212,12 @@ void AppController::start(bool startPaused,
         bool isBuiltIn = false;
         if (SnowConfig::resolvePreset(initialPreset, resolved, &isBuiltIn)) {
             if (isBuiltIn) {
-                SnowConfig merged = resolved;
-                merged.flakeScale = m_config.flakeScale;
-                merged.snowflakeStyle = m_config.snowflakeStyle;
-                merged.autoGustsEnabled = m_config.autoGustsEnabled;
-                merged.windowSnowEnabled = m_config.windowSnowEnabled;
-                merged.topIciclesEnabled = m_config.topIciclesEnabled;
-                merged.windowIciclesEnabled = m_config.windowIciclesEnabled;
-                merged.icicleScale = m_config.icicleScale;
-                merged.taskbarOffset = m_config.taskbarOffset;
-                merged.autoDetectTaskbar = m_config.autoDetectTaskbar;
-                merged.lightsScale = m_config.lightsScale;
-                merged.lightsWindEnabled = m_config.lightsWindEnabled;
-                merged.audioReactiveLightsEnabled = m_config.audioReactiveLightsEnabled;
-                merged.audioReactiveSensitivity = m_config.audioReactiveSensitivity;
-                merged.reindeerEnabled = m_config.reindeerEnabled;
-                merged.reindeerIntervalSec = m_config.reindeerIntervalSec;
-                merged.sleighScale = m_config.sleighScale;
-                merged.sleighGiftDropEnabled = m_config.sleighGiftDropEnabled;
-                merged.giftMaxCount = m_config.giftMaxCount;
-                merged.giftScale = m_config.giftScale;
-                merged.giftFallSpeed = m_config.giftFallSpeed;
-                merged.giftClickEnabled = m_config.giftClickEnabled;
-                merged.treeEnabled = m_config.treeEnabled;
-                merged.treeWindEnabled = m_config.treeWindEnabled;
-                merged.treeScale = m_config.treeScale;
-                merged.treeOnLeft = m_config.treeOnLeft;
-                merged.snowmanEnabled = m_config.snowmanEnabled;
-                merged.snowmanWindEnabled = m_config.snowmanWindEnabled;
-                merged.snowmanCorner = m_config.snowmanCorner;
-                merged.overlayBrightness = m_config.overlayBrightness;
-                merged.nightLightSync = m_config.nightLightSync;
-                merged.accentColorSync = m_config.accentColorSync;
-                merged.customAccentColor = m_config.customAccentColor;
-                merged.maxFps = m_config.maxFps;
-                merged.vsyncEnabled = m_config.vsyncEnabled;
-                merged.computeShaderEnabled = m_config.computeShaderEnabled;
-                merged.perfDebugEnabled = m_config.perfDebugEnabled;
-                merged.behindWindows = m_config.behindWindows;
-                merged.decorPrimaryOnly = m_config.decorPrimaryOnly;
-                merged.powerAwareThrottling = m_config.powerAwareThrottling;
-                merged.batteryPreset = m_config.batteryPreset;
-                merged.autoPauseOnMedia = m_config.autoPauseOnMedia;
-                merged.excludedAppClasses = m_config.excludedAppClasses;
-                merged.activeWindowDimmingEnabled = m_config.activeWindowDimmingEnabled;
-                merged.dimmedAppClasses = m_config.dimmedAppClasses;
-                merged.dimmedOverlayBrightness = m_config.dimmedOverlayBrightness;
-                merged.pauseOnScreenLock = m_config.pauseOnScreenLock;
-                merged.idleThrottleEnabled = m_config.idleThrottleEnabled;
-                merged.idleTimeoutSec = m_config.idleTimeoutSec;
-                merged.idleFpsCap = m_config.idleFpsCap;
-                merged.disabledMonitors = m_config.disabledMonitors;
-                merged.monitorOverrides = m_config.monitorOverrides;
-                preserveScheduleFields(merged, m_config);
-                m_config = merged;
+                m_config = SnowConfig::mergeWeatherPreset(resolved, m_config);
             } else {
-                preserveScheduleFields(resolved, m_config);
-                m_config = resolved;
+                QJsonObject presetJson;
+                if (SnowConfig::loadCustomPresetJson(initialPreset, &presetJson)) {
+                    m_config = SnowConfig::overlayCustomPresetJson(m_config, presetJson);
+                }
             }
             m_config.clamp();
             m_config.save();
@@ -163,6 +236,7 @@ void AppController::start(bool startPaused,
         }
         return parts.join(QStringLiteral("\n"));
     });
+    m_dbusBridge.setDiagnosticsProvider([this]() { return buildDiagnosticsReport(); });
     m_dbusBridge.registerService();
 
     connect(&m_dbusBridge, &DBusBridge::cursorMoved, this, [this](const QPointF &pos) {
@@ -198,6 +272,11 @@ void AppController::start(bool startPaused,
     connect(&m_dbusBridge, &DBusBridge::clearSnowRequested, this, &AppController::onClearSnow);
     connect(&m_dbusBridge, &DBusBridge::triggerReindeerRequested, this, &AppController::onTriggerReindeer);
     connect(&m_dbusBridge, &DBusBridge::triggerGustRequested, this, &AppController::onTriggerGust);
+    connect(&m_dbusBridge, &DBusBridge::snowballArmToggleRequested, this, [this]() {
+        setSnowballArmed(!m_snowballArm.isArmed());
+    });
+    connect(&m_dbusBridge, &DBusBridge::snowballArmedSetRequested,
+            this, &AppController::setSnowballArmed);
     connect(&m_dbusBridge, &DBusBridge::presetRequested, this, &AppController::onPresetRequested);
     connect(&m_dbusBridge, &DBusBridge::openSettingsRequested, this, &AppController::onOpenSettings);
     connect(&m_dbusBridge, &DBusBridge::quitRequested, qApp, &QCoreApplication::quit);
@@ -262,6 +341,7 @@ void AppController::start(bool startPaused,
     connect(&m_tray, &TrayController::clearSnowRequested, this, &AppController::onClearSnow);
     connect(&m_tray, &TrayController::triggerReindeerRequested, this, &AppController::onTriggerReindeer);
     connect(&m_tray, &TrayController::triggerGustRequested, this, &AppController::onTriggerGust);
+    connect(&m_tray, &TrayController::snowballArmToggled, this, &AppController::setSnowballArmed);
     connect(&m_tray, &TrayController::reloadAssetsRequested, this, &AppController::onReloadAssets);
     connect(&m_tray, &TrayController::presetSelected, this, &AppController::applyWeatherPresetMerged);
     connect(&m_tray, &TrayController::customPresetSelected,
@@ -298,6 +378,9 @@ void AppController::start(bool startPaused,
     });
     connect(&m_tray, &TrayController::quitRequested, qApp, &QCoreApplication::quit);
     m_tray.syncConfig(m_config);
+    m_snowballArmClock.start();
+    syncSnowballConfigToController();
+    m_tray.setSnowballState(m_config.snowballEnabled, m_snowballArm.isArmed());
     m_tray.show();
     syncScheduleTimer();
 
@@ -311,6 +394,12 @@ void AppController::start(bool startPaused,
 
     connect(qGuiApp, &QGuiApplication::screenAdded, this, &AppController::onScreenAdded);
     connect(qGuiApp, &QGuiApplication::screenRemoved, this, &AppController::onScreenRemoved);
+
+    // Configure and start real-weather sync only after overlays exist. Calls are asynchronous and
+    // strictly opt-in (no network unless weatherSyncEnabled == true; no IP lookup unless
+    // weatherAutoLocate == true as well), so startup is never blocked.
+    configureWeatherService();
+    m_weatherService.start();
 
     // Idle-zero analytical sleigh scheduling (single-shot wait/finish timer, no 16ms polling)
     m_sleighWaitTimer.setSingleShot(true);
@@ -832,15 +921,6 @@ bool AppController::isSeasonallySuppressed() const
            !isWithinSeasonWindow(m_config, QDate::currentDate());
 }
 
-void AppController::preserveScheduleFields(SnowConfig &target, const SnowConfig &source)
-{
-    target.seasonalScheduleEnabled = source.seasonalScheduleEnabled;
-    target.scheduleStartMonth = source.scheduleStartMonth;
-    target.scheduleStartDay = source.scheduleStartDay;
-    target.scheduleEndMonth = source.scheduleEndMonth;
-    target.scheduleEndDay = source.scheduleEndDay;
-}
-
 void AppController::syncScheduleTimer()
 {
     if (m_config.seasonalScheduleEnabled) {
@@ -947,8 +1027,10 @@ void AppController::applyPowerProfileToOverlays()
         fpsCap = (fpsCap > 0) ? std::min(fpsCap, idleCap) : idleCap;
     }
 
+    const bool idleThrottleActive = m_config.idleThrottleEnabled && m_userIdle;
     for (auto &overlay : m_overlays) {
         overlay->applyConfig(eff);
+        overlay->setIdleThrottleActive(idleThrottleActive);
         overlay->setPowerProfile(densityScale, fpsCap);
     }
     if (m_settingsDialog) {
@@ -974,6 +1056,7 @@ void AppController::createOverlayForScreen(QScreen *screen)
     overlay->setAudioReactiveMonitor(&m_audioMonitor);
     connect(overlay.get(), &OverlayWindow::rendererIdentified, this, [this](const QString &info) {
         m_gpuRendererInfo = info;
+        m_tray.clearError();
         if (m_settingsDialog) {
             m_settingsDialog->setRendererInfoText(m_gpuRendererInfo);
         }
@@ -1014,6 +1097,38 @@ void AppController::createOverlayForScreen(QScreen *screen)
                     m_settingsDialog->setPerfStatsText(formatPerfStatsText());
                 }
             });
+    connect(overlay.get(), &OverlayWindow::snowballGesturePressed, this,
+            [this](const QPointF &pos, const QSizeF &size) {
+                advanceSnowballArmClock();
+                m_snowballArm.pointerPress(static_cast<float>(pos.x()),
+                                           static_cast<float>(pos.y()),
+                                           static_cast<float>(size.width()),
+                                           static_cast<float>(size.height()));
+            });
+    connect(overlay.get(), &OverlayWindow::snowballGestureMoved, this,
+            [this](const QPointF &pos) {
+                advanceSnowballArmClock();
+                m_snowballArm.pointerMove(static_cast<float>(pos.x()),
+                                          static_cast<float>(pos.y()));
+            });
+    connect(overlay.get(), &OverlayWindow::snowballGestureReleased, this,
+            [this, overlayRaw = overlay.get()](const QPointF &pos) {
+                advanceSnowballArmClock();
+                SnowballLaunch launch;
+                if (m_snowballArm.pointerRelease(static_cast<float>(pos.x()),
+                                                 static_cast<float>(pos.y()),
+                                                 &launch)) {
+                    if (overlayRaw) {
+                        overlayRaw->throwSnowball(launch);
+                    }
+                }
+            });
+    connect(overlay.get(), &OverlayWindow::snowballGestureRightClicked, this,
+            [this]() {
+                if (m_snowballArm.rightClick()) {
+                    setSnowballArmed(false);
+                }
+            });
     connect(overlay.get(), &OverlayWindow::perfHealthChanged, this,
             [this](const QString &screenName, bool hasWarn, const QString &hintText, int recHz) {
                 if (hasWarn) {
@@ -1030,6 +1145,8 @@ void AppController::createOverlayForScreen(QScreen *screen)
             });
 
     overlay->applyConfig(effectiveOverlayConfig());
+    overlay->setRealWeatherModifiers(m_realWeatherModifiers);
+    overlay->setIdleThrottleActive(m_config.idleThrottleEnabled && m_userIdle);
     overlay->setKWinButtonLayout(m_kwinButtonLayout);
     const bool suppressed = isOverlaySuppressed(overlay.get());
     overlay->setNightBrightness(m_nightBrightness);
@@ -1041,6 +1158,7 @@ void AppController::createOverlayForScreen(QScreen *screen)
     overlay->setSleighFlight(m_sleighFlight);
     overlay->setSuppressed(suppressed);
     overlay->show();
+    overlay->setSnowballArmed(m_snowballArm.isArmed());
 
     qInfo() << "[linux-snow] Overlay attached to monitor:" << screen->name() << screen->geometry();
     m_overlays.push_back(std::move(overlay));
@@ -1188,6 +1306,8 @@ void AppController::onOpenSettings()
                 this, &AppController::onTriggerReindeer);
         connect(m_settingsDialog.get(), &SettingsDialog::triggerGustRequested,
                 this, &AppController::onTriggerGust);
+        connect(m_settingsDialog.get(), &SettingsDialog::armSnowballRequested,
+                this, [this]() { setSnowballArmed(true); });
         connect(m_settingsDialog.get(), &SettingsDialog::presetSelected,
                 this, &AppController::onPresetRequested);
         connect(m_settingsDialog.get(), &SettingsDialog::togglePauseRequested,
@@ -1205,6 +1325,7 @@ void AppController::onOpenSettings()
     m_settingsDialog->refreshMonitorChoices();
     m_settingsDialog->setKWinBridgeConnected(m_dbusBridge.hasKWinBridgeTraffic() || m_wlrootsBridge.isConnected());
     m_settingsDialog->setRendererInfoText(m_gpuRendererInfo);
+    m_settingsDialog->setWeatherStatusText(m_weatherService.statusText());
     m_settingsDialog->setPowerStatusText(formatPowerStatus());
     m_settingsDialog->setAssetsStatusText(formatAssetsStatus());
     m_settingsDialog->setPerfStatsText(formatPerfStatsText());
@@ -1262,58 +1383,7 @@ void AppController::onTriggerGust()
 
 void AppController::applyWeatherPresetMerged(const SnowConfig &preset)
 {
-    SnowConfig merged = preset;
-    merged.flakeScale = m_config.flakeScale;
-    merged.snowflakeStyle = m_config.snowflakeStyle;
-    merged.autoGustsEnabled = m_config.autoGustsEnabled;
-    merged.windowSnowEnabled = m_config.windowSnowEnabled;
-    merged.topIciclesEnabled = m_config.topIciclesEnabled;
-    merged.windowIciclesEnabled = m_config.windowIciclesEnabled;
-    merged.icicleScale = m_config.icicleScale;
-    merged.taskbarOffset = m_config.taskbarOffset;
-    merged.autoDetectTaskbar = m_config.autoDetectTaskbar;
-    merged.lightsScale = m_config.lightsScale;
-    merged.lightsWindEnabled = m_config.lightsWindEnabled;
-    merged.audioReactiveLightsEnabled = m_config.audioReactiveLightsEnabled;
-    merged.audioReactiveSensitivity = m_config.audioReactiveSensitivity;
-    merged.reindeerEnabled = m_config.reindeerEnabled;
-    merged.reindeerIntervalSec = m_config.reindeerIntervalSec;
-    merged.sleighScale = m_config.sleighScale;
-    merged.sleighGiftDropEnabled = m_config.sleighGiftDropEnabled;
-    merged.giftMaxCount = m_config.giftMaxCount;
-    merged.giftScale = m_config.giftScale;
-    merged.giftFallSpeed = m_config.giftFallSpeed;
-    merged.giftClickEnabled = m_config.giftClickEnabled;
-    merged.treeEnabled = m_config.treeEnabled;
-    merged.treeWindEnabled = m_config.treeWindEnabled;
-    merged.treeScale = m_config.treeScale;
-    merged.treeOnLeft = m_config.treeOnLeft;
-    merged.snowmanEnabled = m_config.snowmanEnabled;
-    merged.snowmanWindEnabled = m_config.snowmanWindEnabled;
-    merged.snowmanCorner = m_config.snowmanCorner;
-    merged.overlayBrightness = m_config.overlayBrightness;
-    merged.nightLightSync = m_config.nightLightSync;
-    merged.accentColorSync = m_config.accentColorSync;
-    merged.maxFps = m_config.maxFps;
-    merged.vsyncEnabled = m_config.vsyncEnabled;
-    merged.computeShaderEnabled = m_config.computeShaderEnabled;
-    merged.perfDebugEnabled = m_config.perfDebugEnabled;
-    merged.behindWindows = m_config.behindWindows;
-    merged.decorPrimaryOnly = m_config.decorPrimaryOnly;
-    merged.powerAwareThrottling = m_config.powerAwareThrottling;
-    merged.batteryPreset = m_config.batteryPreset;
-    merged.autoPauseOnMedia = m_config.autoPauseOnMedia;
-    merged.excludedAppClasses = m_config.excludedAppClasses;
-    merged.activeWindowDimmingEnabled = m_config.activeWindowDimmingEnabled;
-    merged.dimmedAppClasses = m_config.dimmedAppClasses;
-    merged.dimmedOverlayBrightness = m_config.dimmedOverlayBrightness;
-    merged.pauseOnScreenLock = m_config.pauseOnScreenLock;
-    merged.idleThrottleEnabled = m_config.idleThrottleEnabled;
-    merged.idleTimeoutSec = m_config.idleTimeoutSec;
-    merged.idleFpsCap = m_config.idleFpsCap;
-    merged.disabledMonitors = m_config.disabledMonitors;
-    merged.monitorOverrides = m_config.monitorOverrides;
-    preserveScheduleFields(merged, m_config);
+    const SnowConfig merged = SnowConfig::mergeWeatherPreset(preset, m_config);
     if (m_settingsDialog) {
         m_settingsDialog->setConfig(merged);
     }
@@ -1330,7 +1400,11 @@ void AppController::onPresetRequested(const QString &name)
     if (isBuiltIn) {
         applyWeatherPresetMerged(loaded);
     } else {
-        preserveScheduleFields(loaded, m_config);
+        QJsonObject presetJson;
+        if (!SnowConfig::loadCustomPresetJson(name, &presetJson)) {
+            return;
+        }
+        loaded = SnowConfig::overlayCustomPresetJson(m_config, presetJson);
         if (m_settingsDialog) {
             m_settingsDialog->setConfig(loaded);
         }
@@ -1340,11 +1414,11 @@ void AppController::onPresetRequested(const QString &name)
 
 void AppController::onCustomPresetSelected(const QString &name)
 {
-    SnowConfig loaded;
-    if (!SnowConfig::loadCustomPreset(name, loaded)) {
+    QJsonObject presetJson;
+    if (!SnowConfig::loadCustomPresetJson(name, &presetJson)) {
         return;
     }
-    preserveScheduleFields(loaded, m_config);
+    const SnowConfig loaded = SnowConfig::overlayCustomPresetJson(m_config, presetJson);
     if (m_settingsDialog) {
         m_settingsDialog->setConfig(loaded);
     }
@@ -1373,7 +1447,9 @@ void AppController::onReloadConfigFromDisk()
     rebuildExcludedRegexCache();
     rebuildDimmedRegexCache();
     m_tray.syncConfig(m_config);
+    syncSnowballConfigToController();
     syncScheduleTimer();
+    configureWeatherService();
     const SnowConfig eff = effectiveOverlayConfig();
     if (!eff.perfDebugEnabled) {
         m_perfStatsByScreen.clear();
@@ -1411,10 +1487,12 @@ void AppController::onConfigChanged(const SnowConfig &newConfig)
     rebuildExcludedRegexCache();
     rebuildDimmedRegexCache();
     m_tray.syncConfig(m_config);
+    syncSnowballConfigToController();
     syncScheduleTimer();
 
     m_lastSelfSaveTimer.start();
     m_config.save();
+    configureWeatherService();
 
     const SnowConfig eff = effectiveOverlayConfig();
     if (!eff.perfDebugEnabled) {
@@ -1666,6 +1744,38 @@ QString AppController::buildDiagnosticsReport() const
         m_config.toJsonObject().value(QStringLiteral("configVersion")).toInt();
     lines << QStringLiteral("Config: %1 (configVersion %2)")
                  .arg(SnowConfig::configFilePath(), QString::number(configVersion));
+    lines << QStringLiteral("Idle FPS cap: %1").arg(m_config.idleFpsCap);
+    lines << QStringLiteral("Dynamic weather: enabled=%1, periodMin=%2, intensityScale=%3, allowBlizzard=%4")
+                 .arg(m_config.weatherCycleEnabled ? QStringLiteral("true") : QStringLiteral("false"))
+                 .arg(m_config.weatherCyclePeriodMin)
+                 .arg(QString::number(m_config.weatherIntensityScale, 'f', 2))
+                 .arg(m_config.weatherAllowBlizzard ? QStringLiteral("true") : QStringLiteral("false"));
+    lines << QStringLiteral("Mouse shovel: enabled=%1, force=%2")
+                 .arg(m_config.cursorShoveEnabled ? QStringLiteral("true") : QStringLiteral("false"))
+                 .arg(QString::number(m_config.cursorShoveForce, 'f', 2));
+    lines << QStringLiteral("Window snow extras: boost=%1, meltScale=%2, gustRetention=%3, slideEnabled=%4, slideScale=%5")
+                 .arg(QString::number(m_config.windowSnowBoost, 'f', 2),
+                      QString::number(m_config.windowMeltScale, 'f', 2),
+                      QString::number(m_config.windowGustRetention, 'f', 2),
+                      m_config.windowSlideEnabled ? QStringLiteral("true") : QStringLiteral("false"),
+                      QString::number(m_config.windowSlideScale, 'f', 2));
+    lines << QStringLiteral("Snowball: enabled=%1, scale=%2, throwSpeed=%3, cooldownMs=%4, armTimeoutSec=%5")
+                 .arg(m_config.snowballEnabled ? QStringLiteral("true") : QStringLiteral("false"),
+                      QString::number(m_config.snowballScale, 'f', 2),
+                      QString::number(m_config.snowballThrowSpeed, 'f', 2),
+                      QString::number(m_config.snowballCooldownMs),
+                      QString::number(m_config.snowballArmTimeoutSec));
+    lines << QStringLiteral("Adaptive quality: enabled=%1, minScale=%2, sensitivity=%3")
+                 .arg(m_config.adaptiveQualityEnabled ? QStringLiteral("true") : QStringLiteral("false"),
+                      QString::number(m_config.adaptiveQualityMinScale, 'f', 2),
+                      QString::number(m_config.adaptiveQualitySensitivity, 'f', 2));
+    lines << QStringLiteral("Real weather: enabled=%1, latitude=%2, longitude=%3, autoLocate=%4, intervalMin=%5, influence=%6")
+                 .arg(m_config.weatherSyncEnabled ? QStringLiteral("true") : QStringLiteral("false"),
+                      m_config.weatherLatitude,
+                      m_config.weatherLongitude,
+                      m_config.weatherAutoLocate ? QStringLiteral("true") : QStringLiteral("false"),
+                      QString::number(m_config.weatherSyncIntervalMin),
+                      QString::number(m_config.weatherInfluence, 'f', 2));
 
     lines << QStringLiteral("Telemetry:");
     bool wroteTelemetry = false;

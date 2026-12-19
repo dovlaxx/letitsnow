@@ -357,7 +357,7 @@ void SettingsDialog::buildPerfSystemPage(QVBoxLayout *catPerfSystem)
         4, perfCard,
         QStringLiteral("Idle FPS Cap"),
         QString(),
-        QStringLiteral("Maximum overlay frame rate while idle (10\u201360 FPS)."),
+        QStringLiteral("Maximum overlay frame rate while idle (10\u201360 FPS). Simulation speed is unaffected by the cap."),
         QStringLiteral("idle fps cap limit"),
         10, 60, &m_idleFpsCapSlider, &m_idleFpsCapLabel,
         [](const SnowConfig &c, const SnowConfig &d) { return c.idleFpsCap != d.idleFpsCap; },
@@ -441,7 +441,159 @@ void SettingsDialog::buildPerfSystemPage(QVBoxLayout *catPerfSystem)
         [](SnowConfig &c) { c.dimmedOverlayBrightness = SnowConfig{}.dimmedOverlayBrightness; },
         true, true);
 
+    QVBoxLayout *adaptiveQualityCard = makeSection(catPerfSystem, QStringLiteral("Adaptive Quality"));
+    addSwitchRow(
+        4, adaptiveQualityCard,
+        QStringLiteral("Adaptive quality"),
+        QStringLiteral("Automatically lower detail when frame times exceed budget"),
+        QStringLiteral("Steps density and decoration detail down while frames run over budget, then recovers after sustained headroom."),
+        QStringLiteral("adaptive quality performance detail resolution fps budget"),
+        &m_adaptiveQualityCheck,
+        [](const SnowConfig &c, const SnowConfig &d) { return c.adaptiveQualityEnabled != d.adaptiveQualityEnabled; },
+        [](SnowConfig &c) { c.adaptiveQualityEnabled = SnowConfig{}.adaptiveQualityEnabled; });
+
+
+    m_adaptiveQualityMinScaleRow = addSliderRow(
+        4, adaptiveQualityCard,
+        QStringLiteral("Minimum detail"),
+        QString(),
+        QStringLiteral("Lowest density scale adaptive quality may drop to (0.30x\u20131.00x)."),
+        QStringLiteral("adaptive quality minimum detail scale floor"),
+        30, 100, &m_adaptiveQualityMinScaleSlider, &m_adaptiveQualityMinScaleLabel,
+        [](const SnowConfig &c, const SnowConfig &d) {
+            return std::abs(c.adaptiveQualityMinScale - d.adaptiveQualityMinScale) > 0.005f;
+        },
+        [](SnowConfig &c) { c.adaptiveQualityMinScale = SnowConfig{}.adaptiveQualityMinScale; },
+        false, true);
+
+
+    m_adaptiveQualitySensitivityRow = addSliderRow(
+        4, adaptiveQualityCard,
+        QStringLiteral("Reaction speed"),
+        QString(),
+        QStringLiteral("How quickly adaptive quality reacts to frame-time changes (0.50x\u20132.00x)."),
+        QStringLiteral("adaptive quality sensitivity reaction speed"),
+        50, 200, &m_adaptiveQualitySensitivitySlider, &m_adaptiveQualitySensitivityLabel,
+        [](const SnowConfig &c, const SnowConfig &d) {
+            return std::abs(c.adaptiveQualitySensitivity - d.adaptiveQualitySensitivity) > 0.005f;
+        },
+        [](SnowConfig &c) { c.adaptiveQualitySensitivity = SnowConfig{}.adaptiveQualitySensitivity; },
+        true, true);
+
+
+    QVBoxLayout *realWeatherCard = makeSection(catPerfSystem, QStringLiteral("Real Weather"));
+    addSwitchRow(
+        4, realWeatherCard,
+        QStringLiteral("Sync with real weather"),
+        QStringLiteral("Use live local weather conditions to modulate snowfall"),
+        QStringLiteral("Opt-in Open-Meteo weather sync. Makes no network calls unless explicitly enabled."),
+        QStringLiteral("weather sync real live network forecast open-meteo"),
+        &m_weatherSyncCheck,
+        [](const SnowConfig &c, const SnowConfig &d) { return c.weatherSyncEnabled != d.weatherSyncEnabled; },
+        [](SnowConfig &c) { c.weatherSyncEnabled = SnowConfig{}.weatherSyncEnabled; });
+
+
+    m_weatherLatitudeRow = addSettingRow(
+        4, realWeatherCard,
+        QStringLiteral("Latitude"),
+        QStringLiteral("Decimal degrees (for example 52.52); leave blank to auto-locate"),
+        QStringLiteral("Latitude in decimal degrees (-90 to 90) used for real-weather sync."),
+        QStringLiteral("weather latitude coordinate location degrees"),
+        [this](QWidget *row, QHBoxLayout *layout) {
+            m_weatherLatitudeEdit = new QLineEdit(row);
+            m_weatherLatitudeEdit->setObjectName(QStringLiteral("weatherLatitudeEdit"));
+            m_weatherLatitudeEdit->setMinimumWidth(235);
+            m_weatherLatitudeEdit->setPlaceholderText(QStringLiteral("52.5200"));
+            layout->addWidget(m_weatherLatitudeEdit);
+            connect(m_weatherLatitudeEdit, &QLineEdit::editingFinished, this, [this]() {
+                if (!m_updatingUi) {
+                    emitUpdatedConfig();
+                }
+            });
+        },
+        [](const SnowConfig &c, const SnowConfig &d) { return c.weatherLatitude != d.weatherLatitude; },
+        [](SnowConfig &c) { c.weatherLatitude = SnowConfig{}.weatherLatitude; },
+        false, true);
+
+
+    m_weatherLongitudeRow = addSettingRow(
+        4, realWeatherCard,
+        QStringLiteral("Longitude"),
+        QStringLiteral("Decimal degrees (for example 13.41); leave blank to auto-locate"),
+        QStringLiteral("Longitude in decimal degrees (-180 to 180) used for real-weather sync."),
+        QStringLiteral("weather longitude coordinate location degrees"),
+        [this](QWidget *row, QHBoxLayout *layout) {
+            m_weatherLongitudeEdit = new QLineEdit(row);
+            m_weatherLongitudeEdit->setObjectName(QStringLiteral("weatherLongitudeEdit"));
+            m_weatherLongitudeEdit->setMinimumWidth(235);
+            m_weatherLongitudeEdit->setPlaceholderText(QStringLiteral("13.4100"));
+            layout->addWidget(m_weatherLongitudeEdit);
+            connect(m_weatherLongitudeEdit, &QLineEdit::editingFinished, this, [this]() {
+                if (!m_updatingUi) {
+                    emitUpdatedConfig();
+                }
+            });
+        },
+        [](const SnowConfig &c, const SnowConfig &d) { return c.weatherLongitude != d.weatherLongitude; },
+        [](SnowConfig &c) { c.weatherLongitude = SnowConfig{}.weatherLongitude; },
+        false, true);
+
+
+    m_weatherAutoLocateRow = addSwitchRow(
+        4, realWeatherCard,
+        QStringLiteral("Auto-locate (IP lookup)"),
+        QStringLiteral("Look up approximate coordinates from your public IP address"),
+        QStringLiteral("When enabled with real-weather sync, performs an HTTPS IP geolocation lookup to find approximate coordinates."),
+        QStringLiteral("weather auto locate geolocation ip lookup location"),
+        &m_weatherAutoLocateCheck,
+        [](const SnowConfig &c, const SnowConfig &d) { return c.weatherAutoLocate != d.weatherAutoLocate; },
+        [](SnowConfig &c) { c.weatherAutoLocate = SnowConfig{}.weatherAutoLocate; },
+        false, true);
+
+
+    m_weatherSyncIntervalRow = addSliderRow(
+        4, realWeatherCard,
+        QStringLiteral("Sync interval"),
+        QString(),
+        QStringLiteral("Minutes between real-weather updates (15\u2013180 min)."),
+        QStringLiteral("weather sync interval refresh minutes update"),
+        15, 180, &m_weatherSyncIntervalMinSlider, &m_weatherSyncIntervalMinLabel,
+        [](const SnowConfig &c, const SnowConfig &d) { return c.weatherSyncIntervalMin != d.weatherSyncIntervalMin; },
+        [](SnowConfig &c) { c.weatherSyncIntervalMin = SnowConfig{}.weatherSyncIntervalMin; },
+        false, true);
+
+
+    m_weatherInfluenceRow = addSliderRow(
+        4, realWeatherCard,
+        QStringLiteral("Weather influence"),
+        QString(),
+        QStringLiteral("Scales how strongly real weather affects snow density, wind, and accumulation (0.20x\u20132.00x)."),
+        QStringLiteral("weather influence strength intensity multiplier"),
+        20, 200, &m_weatherInfluenceSlider, &m_weatherInfluenceLabel,
+        [](const SnowConfig &c, const SnowConfig &d) { return std::abs(c.weatherInfluence - d.weatherInfluence) > 0.005f; },
+        [](SnowConfig &c) { c.weatherInfluence = SnowConfig{}.weatherInfluence; },
+        false, true);
+
+
+    addSettingRow(
+        4, realWeatherCard,
+        QStringLiteral("Weather status"),
+        QStringLiteral("Last fetch, conditions, and cache state (read-only)"),
+        QStringLiteral("Read-only status line showing the last fetch time, current conditions, and cache state for real-weather sync."),
+        QStringLiteral("weather status cache conditions fetch last updated read-only"),
+        [this](QWidget *row, QHBoxLayout *layout) {
+            m_weatherStatusLabel = new QLabel(QStringLiteral("Not fetched yet \u2014 cache empty"), row);
+            m_weatherStatusLabel->setObjectName(QStringLiteral("statusPill"));
+            m_weatherStatusLabel->setWordWrap(true);
+            m_weatherStatusLabel->setAccessibleName(QStringLiteral("Weather status"));
+            layout->addWidget(m_weatherStatusLabel);
+        },
+        nullptr, nullptr, true, true);
+
+
     m_installBridgeBtn = new QPushButton(QStringLiteral("Install / Reload KWin 6 Bridge"), this);
+    m_installBridgeBtn->setAutoDefault(false);
+    m_installBridgeBtn->setDefault(false);
     m_installBridgeBtn->setToolTip(QStringLiteral("Install or reload the KWin 6 script required for cursor tracking and window-top snow piling."));
     connect(m_installBridgeBtn, &QPushButton::clicked, this, &SettingsDialog::installOrReloadKWinBridge);
 

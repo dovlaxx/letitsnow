@@ -4,6 +4,7 @@
 #include "ui/SettingsWidgets.h"
 
 #include <QButtonGroup>
+#include <QCloseEvent>
 #include <QCoreApplication>
 #include <QDir>
 #include <QFileInfo>
@@ -12,8 +13,11 @@
 #include <QHideEvent>
 #include <QIcon>
 #include <QInputDialog>
+#include <QKeyEvent>
 #include <QKeySequence>
+#include <QLocale>
 #include <QProcess>
+#include <QRegularExpression>
 #include <QSaveFile>
 #include <QScreen>
 #include <QShortcut>
@@ -25,6 +29,57 @@
 #include <cmath>
 
 using namespace LinuxSnowUi;
+
+namespace {
+
+struct CoordinateValidation {
+    bool valid = true;
+    QString normalized;
+    QString error;
+};
+
+CoordinateValidation validateCoordinateText(const QString &rawText,
+                                             const QString &label,
+                                             double minValue,
+                                             double maxValue)
+{
+    const QString trimmed = rawText.trimmed();
+    if (trimmed.isEmpty()) {
+        return CoordinateValidation{true, QString(), QString()};
+    }
+    const QString rangeText = QStringLiteral("%1 to %2")
+                                  .arg(QString::number(minValue), QString::number(maxValue));
+    static const QRegularExpression decimalPattern(
+        QStringLiteral("^[+-]?\\d+(?:\\.\\d+)?$"));
+    if (!decimalPattern.match(trimmed).hasMatch()) {
+        return CoordinateValidation{
+            false,
+            QString(),
+            QStringLiteral("Invalid %1 value: enter a complete decimal number from %2, "
+                           "or leave blank to auto-locate.")
+                .arg(label, rangeText)};
+    }
+    bool ok = false;
+    const double value = QLocale::c().toDouble(trimmed, &ok);
+    if (!ok || !std::isfinite(value)) {
+        return CoordinateValidation{
+            false,
+            QString(),
+            QStringLiteral("Invalid %1 value: enter a complete decimal number from %2, "
+                           "or leave blank to auto-locate.")
+                .arg(label, rangeText)};
+    }
+    if (value < minValue || value > maxValue) {
+        return CoordinateValidation{
+            false,
+            QString(),
+            QStringLiteral("Invalid %1 value: must be between %2 degrees.")
+                .arg(label, rangeText)};
+    }
+    return CoordinateValidation{true, trimmed, QString()};
+}
+
+} // namespace
 
 SettingsDialog::SettingsDialog(const SnowConfig &initialConfig, QWidget *parent)
     : QDialog(parent)
@@ -76,7 +131,22 @@ void SettingsDialog::applyTheme()
     }
     m_appliedAccentSync = m_config.accentColorSync;
     m_appliedCustomAccent = m_config.customAccentColor;
-    setStyleSheet(buildThemeStyleSheet(effectivePal));
+    const QColor disabledText = effectivePal.color(QPalette::Disabled, QPalette::WindowText);
+    const QString resetDisabledRule = QStringLiteral(
+        "\nQToolButton#resetBtn:disabled {\n"
+        "    color: rgba(%1, %2, %3, 115);\n"
+        "    background-color: transparent;\n"
+        "    border-color: transparent;\n"
+        "}\n"
+        "QToolButton#resetBtn:hover:disabled {\n"
+        "    color: rgba(%1, %2, %3, 115);\n"
+        "    background-color: transparent;\n"
+        "    border-color: transparent;\n"
+        "}\n")
+        .arg(disabledText.red())
+        .arg(disabledText.green())
+        .arg(disabledText.blue());
+    setStyleSheet(buildThemeStyleSheet(effectivePal) + resetDisabledRule);
     setPalette(effectivePal);
     const QColor accentCol = effectivePal.color(QPalette::Highlight);
     const QColor accentText = effectivePal.color(QPalette::HighlightedText);
@@ -311,6 +381,14 @@ QFrame *SettingsDialog::addSwitchRow(int catIndex,
         std::move(isModified), std::move(resetFn), isLastRow, indented);
 }
 
+void SettingsDialog::setFeatureRowEnabled(QFrame *row, bool parentEnabled)
+{
+    if (!row) {
+        return;
+    }
+    row->setEnabled(parentEnabled);
+}
+
 void SettingsDialog::buildUi()
 {
     auto *rootLayout = new QVBoxLayout(this);
@@ -337,6 +415,7 @@ void SettingsDialog::buildUi()
     m_searchEdit->setPlaceholderText(QStringLiteral("Filter settings... (Ctrl+F)"));
     m_searchEdit->setClearButtonEnabled(true);
     m_searchEdit->setToolTip(QStringLiteral("Search settings across all categories in real time."));
+    m_searchEdit->installEventFilter(this);
     sidebarLayout->addWidget(m_searchEdit);
     sidebarLayout->addSpacing(4);
 
@@ -344,12 +423,6 @@ void SettingsDialog::buildUi()
     connect(focusSearchShortcut, &QShortcut::activated, this, [this]() {
         m_searchEdit->setFocus(Qt::ShortcutFocusReason);
         m_searchEdit->selectAll();
-    });
-    auto *clearSearchShortcut = new QShortcut(QKeySequence(Qt::Key_Escape), m_searchEdit);
-    connect(clearSearchShortcut, &QShortcut::activated, this, [this]() {
-        if (!m_searchEdit->text().isEmpty()) {
-            m_searchEdit->clear();
-        }
     });
 
     auto *navGroup = new QButtonGroup(this);
@@ -725,6 +798,9 @@ void SettingsDialog::updateResetButtons()
         const bool modified = rb.isModified(m_config, defaults);
         if (rb.button) {
             rb.button->setVisible(modified);
+            const QWidget *row = rb.button->parentWidget();
+            const bool rowEnabled = !row || row->isEnabled();
+            rb.button->setEnabled(rowEnabled);
         }
         if (modified) {
             modifiedCount++;
@@ -949,11 +1025,26 @@ void SettingsDialog::setConfig(const SnowConfig &config)
     }
     m_cachedPresets = SnowConfig::listCustomPresets();
     m_autostartEnabledCached = isAutostartEnabled();
+    refreshPresetChoices();
     refreshBatteryPresetChoices();
     syncWidgetsFromConfig();
 }
 
-void SettingsDialog::hideEvent(QHideEvent *event)
+bool SettingsDialog::eventFilter(QObject *watched, QEvent *event)
+{
+    if (watched == m_searchEdit && event->type() == QEvent::KeyPress) {
+        auto *keyEvent = static_cast<QKeyEvent *>(event);
+        if (keyEvent->key() == Qt::Key_Escape) {
+            if (!m_searchEdit->text().isEmpty()) {
+                m_searchEdit->clear();
+                return true;
+            }
+        }
+    }
+    return QDialog::eventFilter(watched, event);
+}
+
+void SettingsDialog::flushDirtyConfig()
 {
     if (m_configDirty) {
         m_configDirty = false;
@@ -962,7 +1053,112 @@ void SettingsDialog::hideEvent(QHideEvent *event)
         }
         Q_EMIT configChanged(m_config);
     }
+}
+
+void SettingsDialog::showWeatherValidationStatus(const QString &message)
+{
+    if (!m_weatherStatusLabel) {
+        return;
+    }
+    m_weatherStatusLabel->setText(message);
+    m_weatherStatusLabel->setProperty("statusState", QStringLiteral("warn"));
+    m_weatherStatusLabel->style()->unpolish(m_weatherStatusLabel);
+    m_weatherStatusLabel->style()->polish(m_weatherStatusLabel);
+}
+
+void SettingsDialog::flushPendingTextInputs()
+{
+    if (m_updatingUi) {
+        return;
+    }
+
+    bool changed = false;
+    QStringList validationErrors;
+
+    if (m_excludedAppsEdit) {
+        const QString next = m_excludedAppsEdit->text().trimmed();
+        if (next != m_config.excludedAppClasses) {
+            m_config.excludedAppClasses = next;
+            changed = true;
+        }
+    }
+    if (m_dimmedAppsEdit) {
+        const QStringList parts =
+            m_dimmedAppsEdit->text().split(QLatin1Char(','), Qt::SkipEmptyParts);
+        QStringList cleaned;
+        for (const QString &part : parts) {
+            const QString trimmed = part.trimmed().toLower();
+            if (!trimmed.isEmpty() && !cleaned.contains(trimmed)) {
+                cleaned.push_back(trimmed);
+            }
+        }
+        if (cleaned != m_config.dimmedAppClasses) {
+            m_config.dimmedAppClasses = cleaned;
+            changed = true;
+        }
+    }
+    if (m_weatherLatitudeEdit) {
+        const CoordinateValidation lat =
+            validateCoordinateText(m_weatherLatitudeEdit->text(),
+                                   QStringLiteral("Latitude"),
+                                   -90.0,
+                                   90.0);
+        if (!lat.valid) {
+            validationErrors.push_back(lat.error);
+        } else if (lat.normalized != m_config.weatherLatitude) {
+            m_config.weatherLatitude = lat.normalized;
+            changed = true;
+        }
+    }
+    if (m_weatherLongitudeEdit) {
+        const CoordinateValidation lon =
+            validateCoordinateText(m_weatherLongitudeEdit->text(),
+                                   QStringLiteral("Longitude"),
+                                   -180.0,
+                                   180.0);
+        if (!lon.valid) {
+            validationErrors.push_back(lon.error);
+        } else if (lon.normalized != m_config.weatherLongitude) {
+            m_config.weatherLongitude = lon.normalized;
+            changed = true;
+        }
+    }
+
+    if (changed) {
+        m_config.clamp();
+        syncWidgetsFromConfig();
+        m_configDirty = true;
+    } else if (!validationErrors.isEmpty()) {
+        const bool prevUpdating = m_updatingUi;
+        m_updatingUi = true;
+        if (m_weatherLatitudeEdit &&
+            m_weatherLatitudeEdit->text() != m_config.weatherLatitude) {
+            m_weatherLatitudeEdit->setText(m_config.weatherLatitude);
+        }
+        if (m_weatherLongitudeEdit &&
+            m_weatherLongitudeEdit->text() != m_config.weatherLongitude) {
+            m_weatherLongitudeEdit->setText(m_config.weatherLongitude);
+        }
+        m_updatingUi = prevUpdating;
+    }
+
+    if (!validationErrors.isEmpty()) {
+        showWeatherValidationStatus(validationErrors.join(QLatin1Char(' ')));
+    }
+}
+
+void SettingsDialog::hideEvent(QHideEvent *event)
+{
+    flushPendingTextInputs();
+    flushDirtyConfig();
     QDialog::hideEvent(event);
+}
+
+void SettingsDialog::closeEvent(QCloseEvent *event)
+{
+    flushPendingTextInputs();
+    flushDirtyConfig();
+    QDialog::closeEvent(event);
 }
 
 void SettingsDialog::setKWinBridgeConnected(bool connected)
@@ -999,6 +1195,16 @@ void SettingsDialog::setPowerStatusText(const QString &powerText)
         const QString prefix = QStringLiteral("Power: ");
         m_powerStatusLabel->setText(powerText.startsWith(prefix) ? powerText.mid(prefix.size()) : powerText);
     }
+}
+
+void SettingsDialog::setWeatherStatusText(const QString &statusText)
+{
+    if (!m_weatherStatusLabel) {
+        return;
+    }
+    m_weatherStatusLabel->setText(statusText.isEmpty()
+                                      ? QStringLiteral("Not fetched yet \u2014 cache empty")
+                                      : statusText);
 }
 
 void SettingsDialog::setPerfStatsText(const QString &perfText)
@@ -1084,10 +1290,40 @@ void SettingsDialog::syncWidgetsFromConfig()
     m_autoGustsCheck->setChecked(m_config.autoGustsEnabled);
     if (m_gustsRow) {
         m_gustsRow->setEnabled(gustsActive);
+        QString gustReason;
+        if (!gustsActive) {
+            gustReason = (m_config.windMode == 3)
+                             ? QStringLiteral("Wind is set to Calm Drift \u2014 choose a wind pattern to blow a gust.")
+                             : QStringLiteral("Wind strength is 0 \u2014 raise Wind Strength to enable gusts.");
+        }
+        const QString gustTip =
+            gustsActive
+                ? QStringLiteral("Trigger a strong wind gust across the screen right now.")
+                : gustReason;
+        if (auto *gustBtn = m_gustsRow->findChild<QPushButton *>()) {
+            gustBtn->setToolTip(gustTip);
+        }
+        m_gustsRow->setToolTip(gustsActive ? QString() : gustReason);
+        if (auto *hintLbl = m_gustsRow->findChild<QLabel *>(QStringLiteral("rowHint"))) {
+            hintLbl->setText(gustsActive
+                                 ? QStringLiteral("Periodically sweep strong clearing gusts across snow piles")
+                                 : gustReason);
+        }
     }
 
     m_parallaxSlider->setValue(qRound(m_config.parallaxDepth * 100.0f));
     m_parallaxLabel->setText(QString::number(m_config.parallaxDepth, 'f', 2) + QStringLiteral("x"));
+
+    // Dynamic Weather
+    m_weatherCycleCheck->setChecked(m_config.weatherCycleEnabled);
+    m_weatherCyclePeriodSlider->setValue(m_config.weatherCyclePeriodMin);
+    m_weatherCyclePeriodLabel->setText(QString::number(m_config.weatherCyclePeriodMin) + QStringLiteral(" min"));
+    m_weatherIntensityScaleSlider->setValue(qRound(m_config.weatherIntensityScale * 100.0f));
+    m_weatherIntensityScaleLabel->setText(QString::number(m_config.weatherIntensityScale, 'f', 2) + QStringLiteral("x"));
+    m_weatherAllowBlizzardCheck->setChecked(m_config.weatherAllowBlizzard);
+    setFeatureRowEnabled(m_weatherCyclePeriodRow, m_config.weatherCycleEnabled);
+    setFeatureRowEnabled(m_weatherIntensityScaleRow, m_config.weatherCycleEnabled);
+    setFeatureRowEnabled(m_weatherAllowBlizzardRow, m_config.weatherCycleEnabled);
 
     // Mouse Interaction
     m_repulsionRadiusSlider->setValue(qRound(m_config.mouseRepulsionRadius));
@@ -1096,6 +1332,10 @@ void SettingsDialog::syncWidgetsFromConfig()
     m_repulsionForceSlider->setValue(qRound(m_config.mouseRepulsionForce));
     m_repulsionForceLabel->setText(QString::number(qRound(m_config.mouseRepulsionForce)));
     m_cursorAccumCheck->setChecked(m_config.cursorAccumulationEnabled);
+    m_cursorShoveCheck->setChecked(m_config.cursorShoveEnabled);
+    m_cursorShoveForceSlider->setValue(qRound(m_config.cursorShoveForce * 100.0f));
+    m_cursorShoveForceLabel->setText(QString::number(m_config.cursorShoveForce, 'f', 2) + QStringLiteral("x"));
+    setFeatureRowEnabled(m_cursorShoveForceRow, m_config.cursorShoveEnabled);
 
     // Piling & Melting
     m_accumLimitSlider->setValue(qRound(m_config.accumulationHeightLimit));
@@ -1110,6 +1350,21 @@ void SettingsDialog::syncWidgetsFromConfig()
     if (m_windowShakeRow) {
         m_windowShakeRow->setEnabled(m_config.windowSnowEnabled && pilingActive);
     }
+    m_windowSnowBoostSlider->setValue(qRound(m_config.windowSnowBoost * 100.0f));
+    m_windowSnowBoostLabel->setText(QString::number(m_config.windowSnowBoost, 'f', 2) + QStringLiteral("x"));
+    m_windowMeltScaleSlider->setValue(qRound(m_config.windowMeltScale * 100.0f));
+    m_windowMeltScaleLabel->setText(QString::number(m_config.windowMeltScale, 'f', 2) + QStringLiteral("x"));
+    m_windowGustRetentionSlider->setValue(qRound(m_config.windowGustRetention * 100.0f));
+    m_windowGustRetentionLabel->setText(QString::number(qRound(m_config.windowGustRetention * 100.0f)) + QStringLiteral("%"));
+    m_windowSlideCheck->setChecked(m_config.windowSlideEnabled);
+    m_windowSlideScaleSlider->setValue(qRound(m_config.windowSlideScale * 100.0f));
+    m_windowSlideScaleLabel->setText(QString::number(m_config.windowSlideScale, 'f', 2) + QStringLiteral("x"));
+    const bool windowPilingActive = m_config.windowSnowEnabled && pilingActive;
+    setFeatureRowEnabled(m_windowSnowBoostRow, windowPilingActive);
+    setFeatureRowEnabled(m_windowMeltScaleRow, windowPilingActive);
+    setFeatureRowEnabled(m_windowGustRetentionRow, windowPilingActive);
+    setFeatureRowEnabled(m_windowSlideEnabledRow, windowPilingActive);
+    setFeatureRowEnabled(m_windowSlideScaleRow, windowPilingActive && m_config.windowSlideEnabled);
 
     m_meltRateSlider->setValue(qRound(m_config.meltRate * 1000.0f));
     m_linkMeltCheck->setChecked(m_config.linkMeltToFallRate);
@@ -1281,6 +1536,24 @@ void SettingsDialog::syncWidgetsFromConfig()
         m_giftFallSpeedRow->setEnabled(giftsActive);
     }
 
+    // Snowball
+    m_snowballCheck->setChecked(m_config.snowballEnabled);
+    m_snowballScaleSlider->setValue(qRound(m_config.snowballScale * 100.0f));
+    m_snowballScaleLabel->setText(QString::number(m_config.snowballScale, 'f', 2) + QStringLiteral("x"));
+    m_snowballThrowSpeedSlider->setValue(qRound(m_config.snowballThrowSpeed * 100.0f));
+    m_snowballThrowSpeedLabel->setText(QString::number(m_config.snowballThrowSpeed, 'f', 2) + QStringLiteral("x"));
+    m_snowballCooldownMsSlider->setValue(m_config.snowballCooldownMs);
+    m_snowballCooldownMsLabel->setText(QString::number(m_config.snowballCooldownMs) + QStringLiteral(" ms"));
+    m_snowballArmTimeoutSecSlider->setValue(m_config.snowballArmTimeoutSec);
+    m_snowballArmTimeoutSecLabel->setText(QString::number(m_config.snowballArmTimeoutSec) + QStringLiteral(" s"));
+    setFeatureRowEnabled(m_snowballScaleRow, m_config.snowballEnabled);
+    setFeatureRowEnabled(m_snowballThrowSpeedRow, m_config.snowballEnabled);
+    setFeatureRowEnabled(m_snowballCooldownMsRow, m_config.snowballEnabled);
+    setFeatureRowEnabled(m_snowballArmTimeoutSecRow, m_config.snowballEnabled);
+    if (m_armSnowballBtn) {
+        m_armSnowballBtn->setEnabled(m_config.snowballEnabled);
+    }
+
     // Performance & System
     if (m_scheduleCheck) {
         m_scheduleCheck->setChecked(m_config.seasonalScheduleEnabled);
@@ -1379,6 +1652,38 @@ void SettingsDialog::syncWidgetsFromConfig()
     if (m_idleFpsCapRow) {
         m_idleFpsCapRow->setEnabled(m_config.idleThrottleEnabled);
     }
+    // Adaptive Quality
+    m_adaptiveQualityCheck->setChecked(m_config.adaptiveQualityEnabled);
+    m_adaptiveQualityMinScaleSlider->setValue(qRound(m_config.adaptiveQualityMinScale * 100.0f));
+    m_adaptiveQualityMinScaleLabel->setText(
+        QString::number(m_config.adaptiveQualityMinScale, 'f', 2) + QStringLiteral("x"));
+    m_adaptiveQualitySensitivitySlider->setValue(qRound(m_config.adaptiveQualitySensitivity * 100.0f));
+    m_adaptiveQualitySensitivityLabel->setText(
+        QString::number(m_config.adaptiveQualitySensitivity, 'f', 2) + QStringLiteral("x"));
+    setFeatureRowEnabled(m_adaptiveQualityMinScaleRow, m_config.adaptiveQualityEnabled);
+    setFeatureRowEnabled(m_adaptiveQualitySensitivityRow, m_config.adaptiveQualityEnabled);
+
+    // Real Weather
+    m_weatherSyncCheck->setChecked(m_config.weatherSyncEnabled);
+    if (m_weatherLatitudeEdit->text() != m_config.weatherLatitude) {
+        m_weatherLatitudeEdit->setText(m_config.weatherLatitude);
+    }
+    if (m_weatherLongitudeEdit->text() != m_config.weatherLongitude) {
+        m_weatherLongitudeEdit->setText(m_config.weatherLongitude);
+    }
+    m_weatherAutoLocateCheck->setChecked(m_config.weatherAutoLocate);
+    m_weatherSyncIntervalMinSlider->setValue(m_config.weatherSyncIntervalMin);
+    m_weatherSyncIntervalMinLabel->setText(
+        QString::number(m_config.weatherSyncIntervalMin) + QStringLiteral(" min"));
+    m_weatherInfluenceSlider->setValue(qRound(m_config.weatherInfluence * 100.0f));
+    m_weatherInfluenceLabel->setText(
+        QString::number(m_config.weatherInfluence, 'f', 2) + QStringLiteral("x"));
+    setFeatureRowEnabled(m_weatherLatitudeRow, m_config.weatherSyncEnabled);
+    setFeatureRowEnabled(m_weatherLongitudeRow, m_config.weatherSyncEnabled);
+    setFeatureRowEnabled(m_weatherAutoLocateRow, m_config.weatherSyncEnabled);
+    setFeatureRowEnabled(m_weatherSyncIntervalRow, m_config.weatherSyncEnabled);
+    setFeatureRowEnabled(m_weatherInfluenceRow, m_config.weatherSyncEnabled);
+
     m_autoPauseMediaCheck->setChecked(m_config.autoPauseOnMedia);
     if (m_excludedAppsEdit->text() != m_config.excludedAppClasses) {
         m_excludedAppsEdit->setText(m_config.excludedAppClasses);
@@ -1432,9 +1737,16 @@ void SettingsDialog::emitUpdatedConfig(bool immediate)
     m_config.autoGustsEnabled = m_autoGustsCheck->isChecked();
     m_config.parallaxDepth = static_cast<float>(m_parallaxSlider->value()) / 100.0f;
 
+    m_config.weatherCycleEnabled = m_weatherCycleCheck->isChecked();
+    m_config.weatherCyclePeriodMin = m_weatherCyclePeriodSlider->value();
+    m_config.weatherIntensityScale = static_cast<float>(m_weatherIntensityScaleSlider->value()) / 100.0f;
+    m_config.weatherAllowBlizzard = m_weatherAllowBlizzardCheck->isChecked();
+
     m_config.mouseRepulsionRadius = static_cast<float>(m_repulsionRadiusSlider->value());
     m_config.mouseRepulsionForce = static_cast<float>(m_repulsionForceSlider->value());
     m_config.cursorAccumulationEnabled = m_cursorAccumCheck->isChecked();
+    m_config.cursorShoveEnabled = m_cursorShoveCheck->isChecked();
+    m_config.cursorShoveForce = static_cast<float>(m_cursorShoveForceSlider->value()) / 100.0f;
 
     m_config.accumulationHeightLimit = static_cast<float>(m_accumLimitSlider->value());
     m_config.autoDetectTaskbar = m_autoTaskbarCheck->isChecked();
@@ -1443,6 +1755,11 @@ void SettingsDialog::emitUpdatedConfig(bool immediate)
     m_config.windowSnowEnabled = m_windowSnowCheck->isChecked();
     m_config.linkMeltToFallRate = m_linkMeltCheck->isChecked();
     m_config.windowShakeAvalanche = m_windowShakeCheck->isChecked();
+    m_config.windowSnowBoost = static_cast<float>(m_windowSnowBoostSlider->value()) / 100.0f;
+    m_config.windowMeltScale = static_cast<float>(m_windowMeltScaleSlider->value()) / 100.0f;
+    m_config.windowGustRetention = static_cast<float>(m_windowGustRetentionSlider->value()) / 100.0f;
+    m_config.windowSlideEnabled = m_windowSlideCheck->isChecked();
+    m_config.windowSlideScale = static_cast<float>(m_windowSlideScaleSlider->value()) / 100.0f;
     m_config.iciclesEnabled = m_iciclesCheck->isChecked();
     m_config.topIciclesEnabled = m_topIciclesCheck->isChecked();
     m_config.windowIciclesEnabled = m_windowIciclesCheck->isChecked();
@@ -1484,6 +1801,12 @@ void SettingsDialog::emitUpdatedConfig(bool immediate)
     m_config.giftScale = static_cast<float>(m_giftScaleSlider->value()) / 100.0f;
     m_config.giftFallSpeed = static_cast<float>(m_giftFallSpeedSlider->value()) / 100.0f;
     m_config.giftClickEnabled = m_giftClickCheck->isChecked();
+
+    m_config.snowballEnabled = m_snowballCheck->isChecked();
+    m_config.snowballScale = static_cast<float>(m_snowballScaleSlider->value()) / 100.0f;
+    m_config.snowballThrowSpeed = static_cast<float>(m_snowballThrowSpeedSlider->value()) / 100.0f;
+    m_config.snowballCooldownMs = m_snowballCooldownMsSlider->value();
+    m_config.snowballArmTimeoutSec = m_snowballArmTimeoutSecSlider->value();
 
     m_config.treeEnabled = m_treeCheck->isChecked();
     if (m_treeWindCheck) {
@@ -1566,8 +1889,46 @@ void SettingsDialog::emitUpdatedConfig(bool immediate)
             static_cast<float>(m_dimmedBrightnessSlider->value()) / 100.0f;
     }
 
+    m_config.adaptiveQualityEnabled = m_adaptiveQualityCheck->isChecked();
+    m_config.adaptiveQualityMinScale =
+        static_cast<float>(m_adaptiveQualityMinScaleSlider->value()) / 100.0f;
+    m_config.adaptiveQualitySensitivity =
+        static_cast<float>(m_adaptiveQualitySensitivitySlider->value()) / 100.0f;
+    m_config.weatherSyncEnabled = m_weatherSyncCheck->isChecked();
+    QStringList coordinateErrors;
+    if (m_weatherLatitudeEdit) {
+        const CoordinateValidation lat =
+            validateCoordinateText(m_weatherLatitudeEdit->text(),
+                                   QStringLiteral("Latitude"),
+                                   -90.0,
+                                   90.0);
+        if (lat.valid) {
+            m_config.weatherLatitude = lat.normalized;
+        } else {
+            coordinateErrors.push_back(lat.error);
+        }
+    }
+    if (m_weatherLongitudeEdit) {
+        const CoordinateValidation lon =
+            validateCoordinateText(m_weatherLongitudeEdit->text(),
+                                   QStringLiteral("Longitude"),
+                                   -180.0,
+                                   180.0);
+        if (lon.valid) {
+            m_config.weatherLongitude = lon.normalized;
+        } else {
+            coordinateErrors.push_back(lon.error);
+        }
+    }
+    m_config.weatherAutoLocate = m_weatherAutoLocateCheck->isChecked();
+    m_config.weatherSyncIntervalMin = m_weatherSyncIntervalMinSlider->value();
+    m_config.weatherInfluence = static_cast<float>(m_weatherInfluenceSlider->value()) / 100.0f;
+
     m_config.clamp();
     syncWidgetsFromConfig();
+    if (!coordinateErrors.isEmpty()) {
+        showWeatherValidationStatus(coordinateErrors.join(QLatin1Char(' ')));
+    }
     if (immediate) {
         m_configDirty = false;
         if (m_updateTimer) {
@@ -1677,6 +2038,21 @@ void SettingsDialog::installOrReloadKWinBridge()
     }
 
     auto *proc = new QProcess(this);
+    connect(proc, &QProcess::errorOccurred, this, [this, proc](QProcess::ProcessError error) {
+        if (m_installBridgeBtn) {
+            m_installBridgeBtn->setEnabled(true);
+        }
+        if (m_bridgeStatusLabel) {
+            m_bridgeStatusLabel->setText(
+                QStringLiteral("Install failed: %1").arg(proc->errorString()));
+            m_bridgeStatusLabel->setProperty("statusState", QStringLiteral("warn"));
+            m_bridgeStatusLabel->style()->unpolish(m_bridgeStatusLabel);
+            m_bridgeStatusLabel->style()->polish(m_bridgeStatusLabel);
+        }
+        if (error == QProcess::FailedToStart) {
+            proc->deleteLater();
+        }
+    });
     connect(proc, &QProcess::finished, this,
             [this, proc](int exitCode, QProcess::ExitStatus exitStatus) {
                 if (m_installBridgeBtn) {

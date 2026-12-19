@@ -1,12 +1,26 @@
 #include "SnowSimulation.h"
 
+#include "ConfigLimits.h"
+
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <cstddef>
+#include <limits>
 
 namespace {
 
 constexpr double kTwoPi = 6.28318530717958647692;
+
+// Cursor shovel / drift tuning. Mirrored in resources/shaders/snow_accum.comp.
+constexpr float kCursorShoveMinSpeed = 90.0f;
+constexpr float kCursorShoveMinMotionStrength = 0.04f;
+constexpr float kCursorShoveRatePerPx = 0.04f;
+constexpr float kCursorShoveMaxRate = 0.75f;
+constexpr int kCursorShoveHalfWidthBins = 20; // 40 px at kBinWidthPx == 2
+constexpr float kCursorShoveMinHeight = 0.05f;
+constexpr float kCursorShoveAbovePx = 18.0f;
+constexpr float kCursorShoveBelowPx = 22.0f;
 
 float fastSin(float x)
 {
@@ -35,6 +49,21 @@ float hash1D(int n)
     x *= 0x27d4eb2du;
     x = x ^ (x >> 15u);
     return static_cast<float>(x & 0x00FFFFFFu) / static_cast<float>(0x01000000u);
+}
+
+// Deterministic per-clump noise so slide-off spawning never perturbs the shared particle RNG stream.
+float clumpHash(float x, float y, double t, int salt)
+{
+    uint32_t h = static_cast<uint32_t>(static_cast<int32_t>(std::lround(x * 17.0f))) * 73856093u;
+    h ^= static_cast<uint32_t>(static_cast<int32_t>(std::lround(y * 13.0f))) * 19349663u;
+    h ^= static_cast<uint32_t>(static_cast<int32_t>(std::lround(t * 61.0))) * 83492791u;
+    h ^= static_cast<uint32_t>(salt + 1) * 2654435761u;
+    h ^= h >> 16;
+    h *= 0x7feb352du;
+    h ^= h >> 15;
+    h *= 0x846ca68bu;
+    h ^= h >> 16;
+    return static_cast<float>(h & 0x00FFFFFFu) * (1.0f / 16777216.0f);
 }
 
 float smoothValueNoise1D(double t)
@@ -93,6 +122,8 @@ SnowSimulation::SnowSimulation()
     m_sparkles.reserve(260);
     m_sparkleInstances.reserve(260);
     m_gifts.reserve(16);
+    m_clumps.reserve(kMaxSnowClumps);
+    m_snowballs.reserve(SnowballPhysics::kMaxSnowballs);
     m_pendingGpuDeposits.reserve(kMaxPendingGpuDeposits);
     updateBottomSurface();
     rebuildParticlePool();
@@ -103,8 +134,30 @@ int SnowSimulation::effectiveFlakeCount() const
     constexpr double kRefArea = 1920.0 * 1080.0;
     const double area = m_screenRect.width() * m_screenRect.height();
     const float areaFactor = std::clamp(static_cast<float>(area / kRefArea), 0.25f, 4.0f);
-    const int count = qRound(static_cast<float>(m_config.flakeDensity) * m_densityScale * areaFactor);
+    const float densityScale = m_densityScale * m_weatherModifiers.densityScale;
+    const int count = qRound(static_cast<float>(m_config.flakeDensity) * densityScale * areaFactor);
     return std::clamp(count, 50, 8000);
+}
+
+int SnowSimulation::maxParticlePoolCount() const
+{
+    constexpr double kRefArea = 1920.0 * 1080.0;
+    const double area = m_screenRect.width() * m_screenRect.height();
+    const float areaFactor = std::clamp(static_cast<float>(area / kRefArea), 0.25f, 4.0f);
+    const float maxDensityScale = std::max(weather_modifier_bounds::kMaxDensityScale,
+                                           m_weatherModifiers.densityScale);
+    const int count = qRound(static_cast<float>(m_config.flakeDensity) * maxDensityScale * areaFactor);
+    return std::clamp(count, 50, 8000);
+}
+
+float SnowSimulation::effectiveFallSpeed() const
+{
+    return m_config.fallSpeed * m_weatherModifiers.fallSpeedScale;
+}
+
+float SnowSimulation::effectiveWindStrength() const
+{
+    return m_config.windStrength * m_weatherModifiers.windScale;
 }
 
 bool SnowSimulation::consumeAccumulationDirty()
@@ -149,6 +202,48 @@ uint32_t SnowSimulation::consumeGpuAvalancheMask()
     return mask;
 }
 
+void SnowSimulation::syncGpuHeights(int surfaceIdx, const float *rowHeights, int binCount)
+{
+    if (surfaceIdx < 0 || surfaceIdx >= static_cast<int>(m_surfaces.size()) ||
+        !rowHeights || binCount <= 0) {
+        return;
+    }
+    AccumSurface &surf = m_surfaces[static_cast<size_t>(surfaceIdx)];
+    const int bins = std::min(binCount, static_cast<int>(surf.heights.size()));
+    bool nonZero = false;
+    for (int b = 0; b < bins; ++b) {
+        const float h = std::max(0.0f, rowHeights[b]);
+        surf.heights[static_cast<size_t>(b)] = h;
+        if (h > 0.01f) {
+            nonZero = true;
+        }
+    }
+    surf.hasSnow = nonZero;
+}
+
+uint32_t SnowSimulation::consumeGpuHeightWriteMask()
+{
+    uint32_t mask = 0;
+    const size_t limit = std::min<size_t>(32, m_surfaces.size());
+    for (size_t i = 0; i < limit; ++i) {
+        if (m_surfaces[i].pendingGpuHeightWrite) {
+            mask |= (1u << static_cast<uint32_t>(i));
+            m_surfaces[i].pendingGpuHeightWrite = false;
+        }
+    }
+    return mask;
+}
+
+void SnowSimulation::consumeGpuDragShed(std::array<float, kMaxSurfaces> &outSignedShed)
+{
+    outSignedShed.fill(0.0f);
+    const size_t limit = std::min<size_t>(kMaxSurfaces, m_surfaces.size());
+    for (size_t i = 1; i < limit; ++i) {
+        outSignedShed[i] = m_surfaces[i].pendingGpuDragShedSigned;
+        m_surfaces[i].pendingGpuDragShedSigned = 0.0f;
+    }
+}
+
 std::vector<PendingGpuDeposit> SnowSimulation::consumePendingGpuDeposits()
 {
     std::vector<PendingGpuDeposit> out(m_pendingGpuDeposits);
@@ -156,31 +251,37 @@ std::vector<PendingGpuDeposit> SnowSimulation::consumePendingGpuDeposits()
     return out;
 }
 
-void SnowSimulation::enqueueGpuDeposit(int bin, float gainPx)
+void SnowSimulation::enqueueGpuDeposit(int bin, float gainPx, int surfaceRow)
 {
-    if (gainPx <= 0.0f || bin < 0) {
+    if (gainPx <= 0.0f || bin < 0 || surfaceRow < 0) {
         return;
     }
     const uint32_t fixed = static_cast<uint32_t>(std::max(1.0f, std::round(gainPx * 1000.0f)));
     for (PendingGpuDeposit &entry : m_pendingGpuDeposits) {
-        if (entry.bin == bin) {
+        if (entry.bin == bin && entry.row == surfaceRow) {
             entry.fixedAmount += fixed;
             return;
         }
     }
     if (m_pendingGpuDeposits.size() < kMaxPendingGpuDeposits) {
-        m_pendingGpuDeposits.push_back(PendingGpuDeposit{bin, fixed});
+        m_pendingGpuDeposits.push_back(PendingGpuDeposit{surfaceRow, bin, fixed});
         return;
     }
-    // Coalesce into nearest queued bin if all slots are occupied in a single frame
+    // Coalesce into nearest queued bin on the same surface if all slots are occupied in a single frame
     size_t bestIdx = 0;
-    int bestDist = std::abs(m_pendingGpuDeposits[0].bin - bin);
-    for (size_t i = 1; i < m_pendingGpuDeposits.size(); ++i) {
+    int bestDist = std::numeric_limits<int>::max();
+    for (size_t i = 0; i < m_pendingGpuDeposits.size(); ++i) {
+        if (m_pendingGpuDeposits[i].row != surfaceRow) {
+            continue;
+        }
         const int dist = std::abs(m_pendingGpuDeposits[i].bin - bin);
         if (dist < bestDist) {
             bestDist = dist;
             bestIdx = i;
         }
+    }
+    if (bestDist == std::numeric_limits<int>::max()) {
+        bestIdx = 0;
     }
     m_pendingGpuDeposits[bestIdx].fixedAmount += fixed;
 }
@@ -224,10 +325,11 @@ float SnowSimulation::effectiveMeltMultiplier() const
     if (m_config.linkMeltToFallRate) {
         // Deliberately uses base densityScale without the area factor so linked melt speed stays
         // resolution-independent. Keep the historical minimum-50 density floor.
-        const float scaledDensity =
-            std::max(50.0f, static_cast<float>(m_config.flakeDensity) * m_densityScale);
+        const float scaledDensity = std::max(
+            50.0f, static_cast<float>(m_config.flakeDensity) * m_densityScale *
+                       m_weatherModifiers.densityScale);
         const float densityRatio = scaledDensity / static_cast<float>(SnowConfig{}.flakeDensity);
-        mult *= std::clamp(densityRatio * m_config.fallSpeed, 0.05f, 10.0f);
+        mult *= std::clamp(densityRatio * effectiveFallSpeed(), 0.05f, 10.0f);
     }
     return mult;
 }
@@ -251,7 +353,7 @@ float SnowSimulation::bottomSurfaceY() const
     return static_cast<float>(m_screenRect.height()) - static_cast<float>(m_config.taskbarOffset);
 }
 
-std::vector<GpuParticleData> SnowSimulation::exportGpuParticles() const
+std::vector<GpuParticleData> SnowSimulation::exportGpuParticlePool() const
 {
     std::vector<GpuParticleData> out;
     out.reserve(m_particles.size());
@@ -274,6 +376,7 @@ void SnowSimulation::resize(const QRectF &globalScreenRect)
 
     const bool firstInit = (m_particles.empty());
     const int prevCount = effectiveFlakeCount();
+    const int prevPoolSize = maxParticlePoolCount();
     const float oldW = static_cast<float>(m_screenRect.width());
     const float oldH = static_cast<float>(m_screenRect.height());
 
@@ -296,7 +399,8 @@ void SnowSimulation::resize(const QRectF &globalScreenRect)
         setWindowsGlobal(cached);
     }
 
-    if (firstInit || prevCount != effectiveFlakeCount()) {
+    if (firstInit || prevPoolSize != maxParticlePoolCount() ||
+        prevCount != effectiveFlakeCount()) {
         rebuildParticlePool();
     } else if (oldW > 1.0f && oldH > 1.0f) {
         const float sx = newW / oldW;
@@ -315,19 +419,24 @@ void SnowSimulation::resize(const QRectF &globalScreenRect)
 void SnowSimulation::applyConfig(const SnowConfig &config)
 {
     const int prevCount = effectiveFlakeCount();
+    const int prevPoolSize = maxParticlePoolCount();
     const float prevFlakeScale = m_config.flakeScale;
     const int prevOffset = m_config.taskbarOffset;
     const bool prevAutoTaskbar = m_config.autoDetectTaskbar;
     m_config = config;
     m_config.clamp();
 
-    if (prevCount != effectiveFlakeCount() || m_particles.empty()) {
+    if (m_particles.empty() || prevCount != effectiveFlakeCount() ||
+        prevPoolSize != maxParticlePoolCount()) {
         rebuildParticlePool();
     } else if (std::abs(prevFlakeScale - m_config.flakeScale) > 0.001f) {
         syncCpuInstances();
     }
     if (prevOffset != m_config.taskbarOffset || prevAutoTaskbar != m_config.autoDetectTaskbar) {
         updateBottomSurface();
+    }
+    if (!m_config.snowballEnabled) {
+        m_snowballs.clear();
     }
     if (!m_config.cursorAccumulationEnabled) {
         m_cursorStillTime = 0.0f;
@@ -381,19 +490,52 @@ void SnowSimulation::setDensityScale(float scale)
     if (std::abs(clamped - m_densityScale) < 0.01f) {
         return;
     }
-    const int prevCount = effectiveFlakeCount();
     m_densityScale = clamped;
-    if (prevCount != effectiveFlakeCount()) {
-        rebuildParticlePool();
+    // Density ramps only move the active cursor; the pool stays allocated at max size.
+    updateActiveParticleCount();
+}
+
+void SnowSimulation::setWeatherModifiers(const WeatherModifiers &modifiers)
+{
+    const WeatherModifiers next = clampWeatherModifiers(modifiers);
+    const bool densityChanged =
+        std::abs(next.densityScale - m_weatherModifiers.densityScale) > 1e-6f;
+    m_weatherModifiers = next;
+    if (densityChanged) {
+        updateActiveParticleCount();
     }
+}
+
+void SnowSimulation::updateActiveParticleCount()
+{
+    if (m_particles.empty()) {
+        m_activeParticleCount = 0;
+        return;
+    }
+    const int nextCount = std::clamp(effectiveFlakeCount(), 0,
+                                     static_cast<int>(m_particles.size()));
+    if (nextCount == m_activeParticleCount) {
+        return;
+    }
+    m_activeParticleCount = nextCount;
+    syncCpuInstances();
 }
 
 void SnowSimulation::setSpriteCount(int count)
 {
     m_spriteCount = std::max(1, count);
     std::uniform_int_distribution<int> dist(0, m_spriteCount - 1);
-    for (Particle &p : m_particles) {
-        p.spriteIndex = static_cast<float>(dist(m_rng));
+    const int activeCount = std::clamp(m_activeParticleCount, 0,
+                                       static_cast<int>(m_particles.size()));
+    for (int i = 0; i < activeCount; ++i) {
+        m_particles[static_cast<size_t>(i)].spriteIndex = static_cast<float>(dist(m_rng));
+    }
+    if (static_cast<int>(m_particles.size()) > activeCount) {
+        const std::mt19937 savedRng = m_rng;
+        for (int i = activeCount; i < static_cast<int>(m_particles.size()); ++i) {
+            m_particles[static_cast<size_t>(i)].spriteIndex = static_cast<float>(dist(m_rng));
+        }
+        m_rng = savedRng;
     }
     syncCpuInstances();
     m_particlePoolDirty = true;
@@ -564,7 +706,9 @@ void SnowSimulation::spawnAvalancheFromHeights(AccumSurface &surf,
         const int sIdx = std::clamp(static_cast<int>(frac * static_cast<float>(snowyCount)), 0, snowyCount - 1);
         const int b = m_avalancheBinsScratch[static_cast<size_t>(sIdx)];
         const float binH = usingSyntheticFallback ? 4.0f : heightsData[static_cast<size_t>(b)];
-        const float baseSize = std::clamp(2.4f + binH * 0.44f, 2.5f, 34.0f);
+        const float baseSize = m_config.windowSlideEnabled
+                                   ? std::clamp(2.0f + binH * 0.22f, 2.0f, 9.5f)
+                                   : std::clamp(2.4f + binH * 0.44f, 2.5f, 34.0f);
 
         SparkleParticle sp;
         sp.x = std::clamp(surf.localX + (static_cast<float>(b) + random01()) * static_cast<float>(kBinWidthPx),
@@ -580,7 +724,11 @@ void SnowSimulation::spawnAvalancheFromHeights(AccumSurface &surf,
         sp.isSnowClump = true;
         sp.depositsOnBottom = true;
         sp.fallsToGround = true;
-        sp.depositGain = std::clamp(0.45f + binH * 0.12f, 0.45f, 4.5f);
+        // When slide-off clumps carry the avalanche mass, keep these sparkles visual-only
+        // so the bottom surface does not receive the same snow twice.
+        sp.depositGain = m_config.windowSlideEnabled
+                             ? 0.0f
+                             : std::clamp(0.45f + binH * 0.12f, 0.45f, 4.5f);
         sp.avalancheSurfaceIdx = surfaceIdx;
         m_sparkles.push_back(sp);
     }
@@ -601,6 +749,7 @@ void SnowSimulation::applyGpuAvalancheHeights(int surfaceIdx, const float *rowHe
         }
     }
     AccumSurface &surf = m_surfaces[static_cast<size_t>(surfaceIdx)];
+    spawnClumpsFromWindowRow(surf, surfaceIdx, rowHeights, binCount, surf.localY);
     spawnAvalancheFromHeights(surf, surfaceIdx, rowHeights, binCount, surf.pendingAvalancheVx, false);
     surf.pendingAvalancheVx = 0.0f;
 }
@@ -649,43 +798,75 @@ void SnowSimulation::applyWindowMoveShake(AccumSurface &surf, int surfaceIdx, fl
                 break;
             }
         }
-        if (m_config.windowSnowEnabled && !m_computeMode && surf.hasSnow &&
-            std::abs(dx) >= 2.0f && !surf.heights.empty()) {
+        if (m_config.windowSnowEnabled && std::abs(dx) >= 2.0f && !surf.heights.empty()) {
             const float absVx = std::abs(dx) / moveDt;
             if (absVx > 50.0f) {
-                const int bins = static_cast<int>(surf.heights.size());
-                const int edgeBand = std::clamp(bins / 4, 2, 14);
                 const float shedBase = std::clamp(
                     (std::abs(dx) / 110.0f) * std::clamp(absVx / 320.0f, 0.15f, 1.0f),
                     0.0f, 0.36f);
-                const float leftWeight = (dx > 0.0f) ? 1.0f : 0.50f;
-                const float rightWeight = (dx < 0.0f) ? 1.0f : 0.50f;
-                bool shedAny = false;
-                for (int d = 0; d < edgeBand; ++d) {
-                    const float falloff = 1.0f - static_cast<float>(d) / static_cast<float>(edgeBand);
-                    const int leftIdx = d;
-                    const int rightIdx = bins - 1 - d;
-                    if (surf.heights[leftIdx] > 0.02f) {
-                        const float f = std::min(0.65f, shedBase * falloff * leftWeight);
-                        surf.heights[leftIdx] = std::max(0.0f, surf.heights[leftIdx] * (1.0f - f));
-                        shedAny = true;
+                if (m_computeMode) {
+                    const float nextMag =
+                        std::min(0.36f, std::abs(surf.pendingGpuDragShedSigned) + shedBase);
+                    surf.pendingGpuDragShedSigned = (dx > 0.0f) ? nextMag : -nextMag;
+                } else if (surf.hasSnow) {
+                    const int bins = static_cast<int>(surf.heights.size());
+                    const int edgeBand = std::clamp(bins / 4, 2, 14);
+                    const float leftWeight = (dx > 0.0f) ? 1.0f : 0.50f;
+                    const float rightWeight = (dx < 0.0f) ? 1.0f : 0.50f;
+                    bool shedAny = false;
+                    float leftLostMass = 0.0f;
+                    float rightLostMass = 0.0f;
+                    float leftTopH = 0.0f;
+                    float rightTopH = 0.0f;
+                    for (int d = 0; d < edgeBand; ++d) {
+                        const float falloff = 1.0f - static_cast<float>(d) / static_cast<float>(edgeBand);
+                        const int leftIdx = d;
+                        const int rightIdx = bins - 1 - d;
+                        if (surf.heights[leftIdx] > 0.02f) {
+                            const float f = std::min(0.65f, shedBase * falloff * leftWeight);
+                            const float loss = surf.heights[leftIdx] * f;
+                            leftTopH = std::max(leftTopH, surf.heights[leftIdx]);
+                            surf.heights[leftIdx] = std::max(0.0f, surf.heights[leftIdx] - loss);
+                            leftLostMass += loss;
+                            shedAny = true;
+                        }
+                        if (rightIdx != leftIdx && surf.heights[rightIdx] > 0.02f) {
+                            const float f = std::min(0.65f, shedBase * falloff * rightWeight);
+                            const float loss = surf.heights[rightIdx] * f;
+                            rightTopH = std::max(rightTopH, surf.heights[rightIdx]);
+                            surf.heights[rightIdx] = std::max(0.0f, surf.heights[rightIdx] - loss);
+                            rightLostMass += loss;
+                            shedAny = true;
+                        }
                     }
-                    if (rightIdx != leftIdx && surf.heights[rightIdx] > 0.02f) {
-                        const float f = std::min(0.65f, shedBase * falloff * rightWeight);
-                        surf.heights[rightIdx] = std::max(0.0f, surf.heights[rightIdx] * (1.0f - f));
-                        shedAny = true;
+                    if (shedAny) {
+                        if (m_config.windowSlideEnabled) {
+                            const float halfBin = 0.5f * static_cast<float>(kBinWidthPx);
+                            const float dragBias = -std::clamp(vx * 0.12f, -60.0f, 60.0f);
+                            if (leftLostMass > 0.02f) {
+                                spawnSnowClump(surf.localX + halfBin,
+                                               surf.localY - leftTopH - 0.5f,
+                                               leftLostMass, dragBias - 18.0f, 10.0f, surfaceIdx);
+                            }
+                            if (rightLostMass > 0.02f) {
+                                spawnSnowClump(surf.localX + surf.width - halfBin,
+                                               surf.localY - rightTopH - 0.5f,
+                                               rightLostMass, dragBias + 18.0f, 10.0f, surfaceIdx);
+                            }
+                        }
+                        surf.hasSnow = std::any_of(surf.heights.begin(), surf.heights.end(),
+                                                   [](float h) { return h > 0.01f; });
+                        ++surf.textureRevision;
+                        m_accumulationDirty = true;
                     }
-                }
-                if (shedAny) {
-                    surf.hasSnow = std::any_of(surf.heights.begin(), surf.heights.end(),
-                                               [](float h) { return h > 0.01f; });
-                    ++surf.textureRevision;
-                    m_accumulationDirty = true;
                 }
             }
         }
         if (m_config.windowSnowEnabled && m_config.windowShakeAvalanche && (surf.hasSnow || m_computeMode) &&
             surf.shakeEnergy >= 2.2f && surf.shakeCooldown <= 0.0f) {
+            // Flush parked slide-off buffers into clumps rather than clearing them so buffered
+            // mass stays conserved (and never lingers under the avalanche's cleared row).
+            flushSurfaceSlideBuffers(surf, surfaceIdx);
             if (m_computeMode) {
                 surf.pendingAvalancheVx = vx;
                 spawnAvalancheFromHeights(
@@ -697,6 +878,11 @@ void SnowSimulation::applyWindowMoveShake(AccumSurface &surf, int surfaceIdx, fl
                     !surf.hasSnow);
                 surf.pendingGpuAvalanche = true;
             } else {
+                spawnClumpsFromWindowRow(surf,
+                                         surfaceIdx,
+                                         surf.heights.data(),
+                                         static_cast<int>(surf.heights.size()),
+                                         surf.localY);
                 spawnAvalancheFromHeights(
                     surf,
                     surfaceIdx,
@@ -830,6 +1016,11 @@ void SnowSimulation::setWindowsGlobal(const QVector<WindowSurfaceInfo> &windows)
         prev.icicleGrowth = m_surfaces[i].icicleGrowth;
         prev.pendingGpuAvalanche = m_surfaces[i].pendingGpuAvalanche;
         prev.pendingAvalancheVx = m_surfaces[i].pendingAvalancheVx;
+        prev.pendingGpuHeightWrite = m_surfaces[i].pendingGpuHeightWrite;
+        prev.pendingGpuDragShedSigned = m_surfaces[i].pendingGpuDragShedSigned;
+        prev.leftSpillAccum = m_surfaces[i].leftSpillAccum;
+        prev.rightSpillAccum = m_surfaces[i].rightSpillAccum;
+        prev.slideBuckets = m_surfaces[i].slideBuckets;
         prev.heights.swap(m_surfaces[i].heights);
     }
 
@@ -890,7 +1081,35 @@ void SnowSimulation::setWindowsGlobal(const QVector<WindowSurfaceInfo> &windows)
                                      [&w](const PrevSurfState &p) { return p.id == w.id; });
         const bool isNewWindow = (it == m_prevSurfacesScratch.end());
         if (!isNewWindow && !it->heights.empty()) {
-            if (std::abs(surf.unclippedWidth - it->unclippedWidth) < 1.0f) {
+            float srcMass = 0.0f;
+            for (float h : it->heights) {
+                srcMass += h;
+            }
+            const bool widthUnchanged = std::abs(surf.unclippedWidth - it->unclippedWidth) < 1.0f;
+            if (widthUnchanged) {
+                // Window width did not change; preserve parked slide-off buffers verbatim
+                // (their local-X moments are relative to surf.localX, so moves stay aligned).
+                surf.leftSpillAccum = it->leftSpillAccum;
+                surf.rightSpillAccum = it->rightSpillAccum;
+                surf.slideBuckets = it->slideBuckets;
+            } else {
+                // Width changed: flush edge accumulators into clumps at the new edge geometry,
+                // and RESAMPLE the proportional 32-bucket array (same bucket indices, local-X
+                // moments scaled by width ratio) instead of clearing it, so parked overflow
+                // stays conserved and attached to the rescaled window.
+                surf.leftSpillAccum = it->leftSpillAccum;
+                surf.rightSpillAccum = it->rightSpillAccum;
+                const float oldWidth = std::max(1.0f, it->width);
+                const float newWidth = std::max(1.0f, surf.width);
+                const float offsetScale = newWidth / oldWidth;
+                for (int b = 0; b < kSlideBucketBins; ++b) {
+                    surf.slideBuckets[static_cast<size_t>(b)] =
+                        it->slideBuckets[static_cast<size_t>(b)];
+                    surf.slideBuckets[static_cast<size_t>(b)].localXMoment *= offsetScale;
+                }
+                flushEdgeSpillAccumulators(surf, static_cast<int>(m_surfaces.size()));
+            }
+            if (widthUnchanged) {
                 // Window width did not change; shift bins by integer clip offset rather than stretching
                 const int binShift = surf.clipBinOffset - it->clipBinOffset;
                 const int srcCount = static_cast<int>(it->heights.size());
@@ -902,6 +1121,16 @@ void SnowSimulation::setWindowsGlobal(const QVector<WindowSurfaceInfo> &windows)
                 }
             } else {
                 resampleHeights(it->heights, surf.heights);
+            }
+            float dstMass = 0.0f;
+            for (float h : surf.heights) {
+                dstMass += h;
+            }
+            const float lostMass = srcMass - dstMass;
+            if (lostMass > 1e-4f && m_config.windowSlideEnabled) {
+                // A resize/move resample shrank or clipped snow off the top surface: turn the
+                // silently dropped height into visible falling clumps instead of losing it.
+                spawnResizeLossClumps(surf, static_cast<int>(m_surfaces.size()), lostMass);
             }
             surf.prevLocalY = it->prevLocalY;
             surf.hasSnow = std::any_of(surf.heights.begin(), surf.heights.end(),
@@ -917,6 +1146,8 @@ void SnowSimulation::setWindowsGlobal(const QVector<WindowSurfaceInfo> &windows)
             surf.shakeEnergy = it->shakeEnergy;
             surf.pendingGpuAvalanche = it->pendingGpuAvalanche;
             surf.pendingAvalancheVx = it->pendingAvalancheVx;
+            surf.pendingGpuHeightWrite = it->pendingGpuHeightWrite;
+            surf.pendingGpuDragShedSigned = it->pendingGpuDragShedSigned;
             const float dx = w.hasPrevious
                                  ? static_cast<float>(w.delta.x())
                                  : (localX1 - it->unclippedLocalX);
@@ -926,7 +1157,7 @@ void SnowSimulation::setWindowsGlobal(const QVector<WindowSurfaceInfo> &windows)
             applyWindowMoveShake(surf, static_cast<int>(m_surfaces.size()), dx, dy);
         } else if (isNewWindow && !m_initialWindowsSeeded && m_time < 2.5 &&
                    m_config.windowSnowEnabled && m_config.accumulationHeightLimit > 0.5f) {
-            seedInitialSurfaceSnow(surf, 0.09f, 2.0f, localX1 * 0.37f);
+            seedInitialSurfaceSnow(surf, 0.22f, 5.2f, localX1 * 0.37f);
         }
 
         m_surfaces.push_back(std::move(surf));
@@ -965,18 +1196,34 @@ void SnowSimulation::clearAccumulation()
         surf.hasSnow = false;
         surf.icicleGrowth = 0.0f;
         surf.pendingGpuAvalanche = false;
+        surf.pendingGpuHeightWrite = false;
+        surf.pendingGpuDragShedSigned = 0.0f;
+        surf.leftSpillAccum = 0.0f;
+        surf.rightSpillAccum = 0.0f;
+        for (SlideOverflowBucket &bucket : surf.slideBuckets) {
+            bucket = SlideOverflowBucket{};
+        }
         ++surf.textureRevision;
     }
     m_pendingGpuDeposits.clear();
+    m_clumps.clear();
+    m_totalClumpMassSpawned = 0.0f;
+    m_snowballs.clear();
+    m_totalSnowballCraterMass = 0.0f;
     m_topIcicleGrowth = 0.0f;
     m_hasAccumulatedSnow = false;
     m_accumulationDirty = true;
     m_clearAccumRequested = true;
 }
 
+void SnowSimulation::spawnDecorPuff(float x, float y, float width, int count)
+{
+    spawnBurstFlakes(x, y, width, std::clamp(count, 1, 12), 0.75f, false, 0.0f);
+}
+
 void SnowSimulation::triggerGust()
 {
-    if (m_config.windStrength <= 0.05f || m_config.windMode == 3) {
+    if (effectiveWindStrength() <= 0.05f || m_config.windMode == 3) {
         return;
     }
     if (m_config.windMode == 1) {
@@ -1135,7 +1382,7 @@ void SnowSimulation::packSparkleInstance(const SparkleParticle &s, SnowInstanceD
     out.rotation = s.rotation;
     out.alpha = s.fallsToGround ? 0.88f : (1.0f - t) * (s.isSnowClump ? 0.88f : 0.95f);
     out.softness = (s.confettiType > 0) ? std::cos(s.rotation * 2.7f)
-                                        : (s.isSnowClump ? 0.35f : 0.5f);
+                                        : (s.isSnowClump ? 0.72f : 0.5f);
     out.spriteIndex = s.isSnowClump
                           ? ((s.phase / 6.2831853f) * static_cast<float>(std::max(8, m_spriteCount)))
                           : s.phase;
@@ -1145,7 +1392,8 @@ void SnowSimulation::packSparkleInstance(const SparkleParticle &s, SnowInstanceD
 
 void SnowSimulation::syncCpuInstances()
 {
-    const size_t flakeCount = m_particles.size();
+    const size_t flakeCount = static_cast<size_t>(std::clamp(
+        m_activeParticleCount, 0, static_cast<int>(m_particles.size())));
     m_instances.resize(flakeCount + m_sparkles.size());
     const float parallaxFactor = m_config.parallaxDepth;
     const float flakeScale = m_config.flakeScale;
@@ -1176,16 +1424,30 @@ void SnowSimulation::syncCpuInstances()
 void SnowSimulation::rebuildParticlePool()
 {
     const int targetCount = effectiveFlakeCount();
-    m_particles.clear();
-    m_particles.reserve(targetCount);
-    m_instances.reserve(static_cast<size_t>(targetCount) + 260);
+    const int poolCount = std::max(targetCount, maxParticlePoolCount());
+    m_particles.assign(static_cast<size_t>(poolCount), Particle{});
+    m_instances.reserve(static_cast<size_t>(poolCount) + 260);
 
     for (int i = 0; i < targetCount; ++i) {
-        m_particles.push_back(spawnParticle(true));
+        m_particles[static_cast<size_t>(i)] = spawnParticle(true);
     }
     // Keep microscopic layer-0 background flakes contiguous for branch-free CPU/GPU batching
-    std::partition(m_particles.begin(), m_particles.end(),
+    std::partition(m_particles.begin(),
+                   m_particles.begin() + static_cast<std::ptrdiff_t>(targetCount),
                    [](const Particle &p) { return p.layer == 0; });
+
+    // Pre-populate the rest of the fixed pool (for weather/adaptive density ramps) without
+    // perturbing the shared RNG stream: default-config active particles must match the old
+    // behavior bit-for-bit.
+    if (poolCount > targetCount) {
+        const std::mt19937 savedRng = m_rng;
+        for (int i = targetCount; i < poolCount; ++i) {
+            m_particles[static_cast<size_t>(i)] = spawnParticle(true);
+        }
+        m_rng = savedRng;
+    }
+
+    m_activeParticleCount = targetCount;
 
     // Seed the instance buffer from the initial particle state so a paused startup still renders
     // the spawned snowflakes before the first simulation step runs.
@@ -1246,7 +1508,7 @@ SnowSimulation::Particle SnowSimulation::spawnParticle(bool randomY)
     p.swirlSign = (std::sin(p.phase) >= 0.0f) ? 1.0f : -1.0f;
 
     p.vx = sampleWind(m_time, p.y);
-    p.vy = p.baseSpeed * m_config.fallSpeed;
+    p.vy = p.baseSpeed * effectiveFallSpeed();
     return p;
 }
 
@@ -1288,7 +1550,7 @@ void SnowSimulation::seedInitialBottomIfNeeded()
         m_config.accumulationHeightLimit <= 0.5f) {
         return;
     }
-    seedInitialSurfaceSnow(m_surfaces[0], 0.14f, 3.2f, 0.0f);
+    seedInitialSurfaceSnow(m_surfaces[0], 0.22f, 5.2f, 0.0f);
     m_initialAccumSeeded = true;
     ++m_surfaceLayoutRevision;
 }
@@ -1299,7 +1561,7 @@ void SnowSimulation::resetParticleToTop(Particle &p, float timeWindBase)
     p.x = random01() * (monW + 80.0f) - 40.0f;
     p.y = -p.size - random01() * 26.0f;
     p.vx = sampleWindAt(p.y, timeWindBase);
-    p.vy = p.baseSpeed * m_config.fallSpeed;
+    p.vy = p.baseSpeed * effectiveFallSpeed();
 }
 
 void SnowSimulation::updateWeatherGust(float dt)
@@ -1315,7 +1577,7 @@ void SnowSimulation::updateWeatherGust(float dt)
         m_topIcicleGrowth = std::max(0.0f, m_topIcicleGrowth - dt * 0.25f);
     }
 
-    if (m_config.windStrength <= 0.05f || m_config.windMode == 3) {
+    if (effectiveWindStrength() <= 0.05f || m_config.windMode == 3) {
         m_gustTimer = 0.0f;
         m_gustFactor = 0.0f;
         m_postGustMeltTimer = std::max(0.0f, m_postGustMeltTimer - dt);
@@ -1332,7 +1594,8 @@ void SnowSimulation::updateWeatherGust(float dt)
             m_postGustMeltTimer = 9.0f;
         }
     } else if (m_config.autoGustsEnabled) {
-        m_gustCooldown -= dt;
+        // gustScale modulates gust frequency (higher = more frequent auto gusts).
+        m_gustCooldown -= dt * m_weatherModifiers.gustScale;
         if (m_gustCooldown <= 0.0f) {
             if (m_config.windMode == 1) {
                 m_gustDir = 1.0f;
@@ -1374,18 +1637,864 @@ float SnowSimulation::sampleTimeWindBase(double t) const
 float SnowSimulation::sampleWindAt(float y, float timeWindBase) const
 {
     const float verticalWave = 11.0f * sinOfDouble(m_time * 0.28 + static_cast<double>(y) * 0.0038);
-    return (timeWindBase + verticalWave) * m_config.windStrength;
+    return (timeWindBase + verticalWave) * effectiveWindStrength();
 }
 
 float SnowSimulation::sampleWind(double t, float y) const
 {
     const float verticalWave = 11.0f * sinOfDouble(t * 0.28 + static_cast<double>(y) * 0.0038);
-    return (sampleTimeWindBase(t) + verticalWave) * m_config.windStrength;
+    return (sampleTimeWindBase(t) + verticalWave) * effectiveWindStrength();
 }
 
 float SnowSimulation::random01()
 {
     return static_cast<float>(m_rng() >> 8) * (1.0f / 16777216.0f);
+}
+
+int SnowSimulation::surfaceIndex(const AccumSurface &surf) const
+{
+    if (m_surfaces.empty()) {
+        return -1;
+    }
+    const AccumSurface *base = m_surfaces.data();
+    const AccumSurface *ptr = &surf;
+    if (ptr < base || ptr >= base + m_surfaces.size()) {
+        return -1;
+    }
+    return static_cast<int>(ptr - base);
+}
+
+float SnowSimulation::bufferedSlideMass() const
+{
+    double total = 0.0;
+    for (const AccumSurface &surf : m_surfaces) {
+        if (surf.kind != SurfaceKind::Window) {
+            continue;
+        }
+        total += static_cast<double>(surf.leftSpillAccum) +
+                 static_cast<double>(surf.rightSpillAccum);
+        for (const SlideOverflowBucket &bucket : surf.slideBuckets) {
+            total += static_cast<double>(bucket.mass);
+        }
+    }
+    return static_cast<float>(total);
+}
+
+float SnowSimulation::slideSpawnThreshold() const
+{
+    const float scale = std::clamp(m_config.windowSlideScale,
+                                   config_limits::kWindowSlideScaleMin,
+                                   config_limits::kWindowSlideScaleMax);
+    return kBaseSlideSpawnThreshold * scale;
+}
+
+float SnowSimulation::clumpSizeForMass(float mass, float scale) const
+{
+    return std::clamp(2.8f + std::sqrt(std::max(0.0f, mass)) * 1.35f, 2.8f, 16.0f) * scale;
+}
+
+void SnowSimulation::spawnSnowClumpRespectingCap(float x,
+                                                 float y,
+                                                 float mass,
+                                                 float vx,
+                                                 float vy,
+                                                 int sourceSurfaceIdx)
+{
+    if (!m_config.windowSlideEnabled || mass <= 1e-5f) {
+        return;
+    }
+    const float scale = std::clamp(m_config.windowSlideScale,
+                                   config_limits::kWindowSlideScaleMin,
+                                   config_limits::kWindowSlideScaleMax);
+    const float maxClumpMass = std::max(1e-3f, kBaseMaxClumpMass * scale);
+    float remaining = mass;
+    while (remaining > 1e-5f) {
+        if (m_clumps.size() >= kMaxSnowClumps) {
+            // Pool full: let the capped merge/all-cap relief path handle the whole remainder
+            // in one pass so powder puffs stay modest instead of splitting per chunk.
+            spawnSnowClumpInternal(x, y, remaining, vx, vy, sourceSurfaceIdx);
+            break;
+        }
+        const float chunk = std::min(remaining, maxClumpMass);
+        spawnSnowClump(x, y, chunk, vx, vy, sourceSurfaceIdx);
+        remaining -= chunk;
+    }
+}
+
+void SnowSimulation::accumulateSurfaceSlideOverflow(AccumSurface &surf,
+                                                     int surfIdx,
+                                                     int bin,
+                                                     float mass,
+                                                     float topH)
+{
+    if (!m_config.windowSlideEnabled || surf.kind != SurfaceKind::Window || mass <= 1e-5f) {
+        return;
+    }
+    const int bins = static_cast<int>(surf.heights.size());
+    if (bins <= 0) {
+        return;
+    }
+    const int clampedBin = std::clamp(bin, 0, bins - 1);
+    const int bucketIdx = std::clamp(
+        clampedBin * kSlideBucketBins / std::max(1, bins), 0, kSlideBucketBins - 1);
+    SlideOverflowBucket &bucket = surf.slideBuckets[static_cast<size_t>(bucketIdx)];
+    const float localOffsetX =
+        (static_cast<float>(clampedBin) + 0.5f) * static_cast<float>(kBinWidthPx);
+    bucket.mass += mass;
+    bucket.localXMoment += localOffsetX * mass;
+    bucket.topH = std::max(bucket.topH, topH);
+    if (bucket.mass < slideSpawnThreshold()) {
+        return;
+    }
+    float spawnOffsetX = localOffsetX;
+    if (bucket.mass > 1e-5f) {
+        spawnOffsetX = bucket.localXMoment / bucket.mass;
+    }
+    if (!std::isfinite(spawnOffsetX)) {
+        spawnOffsetX = localOffsetX;
+    }
+    const float x = surf.localX + spawnOffsetX;
+    const float y = surf.localY - bucket.topH - 0.5f;
+    const float bias = (clampedBin < bins / 2) ? -18.0f : 18.0f;
+    spawnSnowClumpRespectingCap(x, y, bucket.mass, bias, 10.0f, surfIdx);
+    bucket = SlideOverflowBucket{};
+}
+
+void SnowSimulation::accumulateEdgeSpill(AccumSurface &surf,
+                                         int surfIdx,
+                                         bool rightEdge,
+                                         float mass,
+                                         float topH)
+{
+    if (!m_config.windowSlideEnabled || surf.kind != SurfaceKind::Window || mass <= 1e-5f) {
+        return;
+    }
+    float &accum = rightEdge ? surf.rightSpillAccum : surf.leftSpillAccum;
+    accum += mass;
+    if (accum < slideSpawnThreshold()) {
+        return;
+    }
+    const float halfBin = 0.5f * static_cast<float>(kBinWidthPx);
+    const float x = rightEdge ? (surf.localX + surf.width - halfBin) : (surf.localX + halfBin);
+    const float y = surf.localY - topH - 0.5f;
+    const float vx = rightEdge ? 28.0f : -28.0f;
+    spawnSnowClumpRespectingCap(x, y, accum, vx, 10.0f, surfIdx);
+    accum = 0.0f;
+}
+
+void SnowSimulation::flushEdgeSpillAccumulators(AccumSurface &surf, int surfIdx)
+{
+    if (surf.leftSpillAccum <= 1e-5f && surf.rightSpillAccum <= 1e-5f) {
+        return;
+    }
+    const float halfBin = 0.5f * static_cast<float>(kBinWidthPx);
+    if (m_config.windowSlideEnabled && surf.kind == SurfaceKind::Window) {
+        if (surf.leftSpillAccum > 1e-5f) {
+            spawnSnowClumpRespectingCap(surf.localX + halfBin, surf.localY - 0.5f,
+                                        surf.leftSpillAccum, -28.0f, 10.0f, surfIdx);
+            surf.leftSpillAccum = 0.0f;
+        }
+        if (surf.rightSpillAccum > 1e-5f) {
+            spawnSnowClumpRespectingCap(surf.localX + surf.width - halfBin, surf.localY - 0.5f,
+                                        surf.rightSpillAccum, 28.0f, 10.0f, surfIdx);
+            surf.rightSpillAccum = 0.0f;
+        }
+    } else {
+        surf.leftSpillAccum = 0.0f;
+        surf.rightSpillAccum = 0.0f;
+    }
+}
+
+void SnowSimulation::flushSurfaceSlideBuffers(AccumSurface &surf, int surfIdx)
+{
+    if (surf.kind != SurfaceKind::Window) {
+        for (SlideOverflowBucket &bucket : surf.slideBuckets) {
+            bucket = SlideOverflowBucket{};
+        }
+        surf.leftSpillAccum = 0.0f;
+        surf.rightSpillAccum = 0.0f;
+        return;
+    }
+    const int bins = static_cast<int>(surf.heights.size());
+    for (int b = 0; b < kSlideBucketBins; ++b) {
+        SlideOverflowBucket &bucket = surf.slideBuckets[static_cast<size_t>(b)];
+        if (bucket.mass <= 1e-5f) {
+            bucket = SlideOverflowBucket{};
+            continue;
+        }
+        if (m_config.windowSlideEnabled) {
+            const int approxBin =
+                bins > 0 ? std::clamp((b * bins) / kSlideBucketBins, 0, bins - 1) : 0;
+            const float fallbackOffsetX =
+                (static_cast<float>(approxBin) + 0.5f) * static_cast<float>(kBinWidthPx);
+            float spawnOffsetX = bucket.localXMoment / bucket.mass;
+            if (!std::isfinite(spawnOffsetX)) {
+                spawnOffsetX = fallbackOffsetX;
+            }
+            const float x = std::clamp(surf.localX + spawnOffsetX, surf.localX,
+                                       surf.localX + std::max(0.0f, surf.width));
+            const float y = surf.localY - bucket.topH - 0.5f;
+            const float bias = (approxBin < bins / 2) ? -18.0f : 18.0f;
+            spawnSnowClumpRespectingCap(x, y, bucket.mass, bias, 10.0f, surfIdx);
+        }
+        bucket = SlideOverflowBucket{};
+    }
+    flushEdgeSpillAccumulators(surf, surfIdx);
+}
+
+void SnowSimulation::spawnSnowClump(float x,
+                                    float y,
+                                    float mass,
+                                    float vx,
+                                    float vy,
+                                    int sourceSurfaceIdx)
+{
+    if (!m_config.windowSlideEnabled) {
+        return;
+    }
+    spawnSnowClumpInternal(x, y, mass, vx, vy, sourceSurfaceIdx);
+}
+
+void SnowSimulation::spawnSnowClumpInternal(float x,
+                                            float y,
+                                            float mass,
+                                            float vx,
+                                            float vy,
+                                            int sourceSurfaceIdx)
+{
+    if (mass <= 1e-5f) {
+        return;
+    }
+    const float scale = std::clamp(m_config.windowSlideScale, config_limits::kWindowSlideScaleMin,
+                                   config_limits::kWindowSlideScaleMax);
+    const float maxClumpMass = kBaseMaxClumpMass * scale;
+    const float monW = static_cast<float>(m_screenRect.width());
+
+    if (m_clumps.size() >= kMaxSnowClumps) {
+        // Bounded pool: composite excess mass into under-cap clumps. Prefer clumps in a
+        // vertical band near the spawn point, ranked by squared 2D distance; fall back to
+        // the nearest under-cap clump anywhere if none are in-band. Candidate ranking is
+        // static during the cascade (clumps only fill up), so one O(n) scan + small sort
+        // handles the whole partial merge (n <= 64).
+        float remainingMass = mass;
+        struct Candidate {
+            size_t idx = 0;
+            bool inBand = false;
+            float distSq = 0.0f;
+        };
+        std::array<Candidate, kMaxSnowClumps> candidates{};
+        size_t candidateCount = 0;
+        const float band = 64.0f * scale;
+        for (size_t i = 0; i < m_clumps.size(); ++i) {
+            const SnowClump &c = m_clumps[i];
+            if (c.mass >= maxClumpMass - 1e-4f) {
+                continue;
+            }
+            const float dx = c.x - x;
+            const float dy = c.y - y;
+            candidates[candidateCount++] =
+                Candidate{i, std::abs(dy) <= band, dx * dx + dy * dy};
+        }
+        std::sort(candidates.begin(),
+                  candidates.begin() + static_cast<std::ptrdiff_t>(candidateCount),
+                  [](const Candidate &a, const Candidate &b) {
+                      if (a.inBand != b.inBand) {
+                          return a.inBand;
+                      }
+                      if (a.distSq != b.distSq) {
+                          return a.distSq < b.distSq;
+                      }
+                      return a.idx < b.idx;
+                  });
+        for (size_t ci = 0; ci < candidateCount && remainingMass > 1e-5f; ++ci) {
+            SnowClump &dst = m_clumps[candidates[ci].idx];
+            const float room = maxClumpMass - dst.mass;
+            if (room <= 0.0f) {
+                continue;
+            }
+            const float add = std::min(remainingMass, room);
+            if (add <= 1e-6f) {
+                continue;
+            }
+            dst.mass += add;
+            dst.size = clumpSizeForMass(dst.mass, scale);
+            m_totalClumpMassSpawned += add;
+            remainingMass -= add;
+        }
+        if (remainingMass > 1e-5f) {
+            // All clumps are at the mass cap: convert the unplaceable remainder into a light
+            // puff of bottom-depositing powder with its deposit gain split evenly across a
+            // modest 4 flakes at low speed. Never exceed the cap and never push mass back into
+            // slideBuckets (which would re-trigger every frame). Once the sparkle pool is full
+            // the remainder is dropped cleanly.
+            constexpr int kPressurePowderFlakeCount = 4;
+            constexpr float kPressurePowderSpeedScale = 0.55f;
+            constexpr float kPressurePowderWidth = 18.0f;
+            constexpr size_t kSparklePoolHardCap = 240;
+            const int roomInSparklePool =
+                m_sparkles.size() < kSparklePoolHardCap
+                    ? static_cast<int>(kSparklePoolHardCap - m_sparkles.size())
+                    : 0;
+            const int flakeCount = std::min(kPressurePowderFlakeCount, roomInSparklePool);
+            if (flakeCount > 0) {
+                const float gainPerFlake = remainingMass / static_cast<float>(flakeCount);
+                // spawnBurstFlakes uses random01() (m_rng); clump logic must leave the shared
+                // particle RNG stream untouched, so snapshot/restore around the relief puff.
+                std::mt19937 savedRng = m_rng;
+                spawnBurstFlakes(x, y, kPressurePowderWidth, flakeCount,
+                                 kPressurePowderSpeedScale, true, gainPerFlake);
+                m_rng = savedRng;
+            }
+            remainingMass = 0.0f;
+        }
+        return;
+    }
+
+    SnowClump c;
+    c.x = std::clamp(x, 0.0f, std::max(1.0f, monW));
+    c.y = y;
+    c.vx = vx + (clumpHash(x, y, m_time, 0) - 0.5f) * 14.0f;
+    c.vy = vy + clumpHash(x, y, m_time, 1) * 14.0f;
+    c.size = clumpSizeForMass(mass, scale);
+    c.rotation = clumpHash(x, y, m_time, 2) * 6.2831853f;
+    c.spin = (clumpHash(x, y, m_time, 3) - 0.5f) * 4.2f;
+    c.mass = mass;
+    c.sourceSurface = sourceSurfaceIdx;
+    c.spriteIndex = static_cast<float>(static_cast<int>(
+        clumpHash(x, y, m_time, 4) * static_cast<float>(std::max(8, m_spriteCount))));
+    m_clumps.push_back(c);
+    m_totalClumpMassSpawned += mass;
+}
+
+void SnowSimulation::spawnClumpsFromWindowRow(const AccumSurface &surf,
+                                                int surfaceIdx,
+                                                const float *heightsData,
+                                                int heightCount,
+                                                float yBase)
+{
+    if (!m_config.windowSlideEnabled || !heightsData || heightCount <= 0 || surf.width <= 0.0f) {
+        return;
+    }
+    const int bins = std::min(heightCount,
+                              surf.heights.empty() ? heightCount
+                                                   : static_cast<int>(surf.heights.size()));
+    if (bins <= 0) {
+        return;
+    }
+    float totalMass = 0.0f;
+    int nonZero = 0;
+    for (int b = 0; b < bins; ++b) {
+        const float h = heightsData[b];
+        if (h > 0.02f) {
+            totalMass += h;
+            ++nonZero;
+        }
+    }
+    if (totalMass <= 0.02f || nonZero <= 0) {
+        return;
+    }
+
+    constexpr int kMaxPieces = 16;
+    const int pieces = std::clamp(nonZero, 1, kMaxPieces);
+    float accMass = 0.0f;
+    float accMomentX = 0.0f;
+    int accSampleBin = 0;
+    int emittedPieces = 0;
+    for (int b = 0; b < bins; ++b) {
+        const float h = heightsData[b];
+        if (h <= 0.02f) {
+            continue;
+        }
+        const float binX = surf.localX + (static_cast<float>(b) + 0.5f) * static_cast<float>(kBinWidthPx);
+        accMass += h;
+        accMomentX += binX * h;
+        accSampleBin = b;
+        const float boundary = totalMass * static_cast<float>(emittedPieces + 1) /
+                               static_cast<float>(pieces);
+        if (emittedPieces < pieces - 1 && accMass >= boundary) {
+            const float x = accMomentX / std::max(1e-5f, accMass);
+            const float sampleH = std::clamp(heightsData[accSampleBin], 1.0f,
+                                             std::max(1.0f, m_config.accumulationHeightLimit));
+            const float sideBias = (x < surf.localX + surf.width * 0.5f) ? -14.0f : 14.0f;
+            spawnSnowClump(x, yBase - sampleH - 0.5f, accMass, sideBias, 8.0f, surfaceIdx);
+            ++emittedPieces;
+            accMass = 0.0f;
+            accMomentX = 0.0f;
+        }
+    }
+    if (accMass > 1e-5f) {
+        const float x = accMomentX / std::max(1e-5f, accMass);
+        const float sampleH = std::clamp(heightsData[accSampleBin], 1.0f,
+                                         std::max(1.0f, m_config.accumulationHeightLimit));
+        const float sideBias = (x < surf.localX + surf.width * 0.5f) ? -14.0f : 14.0f;
+        spawnSnowClump(x, yBase - sampleH - 0.5f, accMass, sideBias, 8.0f, surfaceIdx);
+    }
+}
+
+void SnowSimulation::spawnResizeLossClumps(const AccumSurface &surf, int surfaceIdx, float lostMass)
+{
+    if (!m_config.windowSlideEnabled || lostMass <= 1e-4f || surf.width <= 0.0f) {
+        return;
+    }
+    const int pieces = std::clamp(static_cast<int>(std::ceil(lostMass / 6.0f)), 1, 4);
+    float remainingMass = lostMass;
+    const int bins = static_cast<int>(surf.heights.size());
+    for (int i = 0; i < pieces; ++i) {
+        const float part = (i + 1 == pieces) ? remainingMass
+                                             : lostMass / static_cast<float>(pieces);
+        remainingMass -= part;
+        if (part <= 1e-5f) {
+            continue;
+        }
+        const float u = (static_cast<float>(i) + 0.5f) / static_cast<float>(pieces);
+        const float x = surf.localX + surf.width * (0.2f + 0.6f * u);
+        const int bin = bins > 0
+                            ? std::clamp(static_cast<int>((x - surf.localX) /
+                                                          static_cast<float>(kBinWidthPx)),
+                                         0, bins - 1)
+                            : 0;
+        const float h = (bins > 0) ? std::clamp(surf.heights[static_cast<size_t>(bin)], 0.5f,
+                                                std::max(0.5f, m_config.accumulationHeightLimit))
+                                   : 1.0f;
+        spawnSnowClump(x, surf.localY - h - 0.5f, part, (i & 1) ? 10.0f : -10.0f, 6.0f, surfaceIdx);
+    }
+}
+
+float SnowSimulation::depositClumpMassToSurface(AccumSurface &surf, float worldX, float mass)
+{
+    const int bins = static_cast<int>(surf.heights.size());
+    if (bins <= 0 || mass <= 0.0f) {
+        return mass;
+    }
+    const float surfLimit = (surf.kind == SurfaceKind::CursorCap)
+                                ? std::min(m_config.accumulationHeightLimit, 12.0f)
+                                : m_config.accumulationHeightLimit;
+    if (surfLimit <= 0.0f) {
+        return mass;
+    }
+    const int centerBin = std::clamp(
+        static_cast<int>((worldX - surf.localX) / static_cast<float>(kBinWidthPx)), 0, bins - 1);
+    const int radius = std::clamp(
+        static_cast<int>(std::ceil(2.0f + std::sqrt(std::max(0.0f, mass)) * 1.2f)), 2, 10);
+
+    // Normalized smooth (raised-cosine) weights across d in [-radius, +radius], computed
+    // per call. Shares for out-of-bounds or occluded bins are NOT renormalized onto in-bounds
+    // bins so overhanging snow stays accounted and cascades past the edge naturally.
+    constexpr float kPi = 3.14159265358979323846f;
+    const float denom = static_cast<float>(radius + 1);
+    float weightSum = 0.0f;
+    for (int d = -radius; d <= radius; ++d) {
+        weightSum += 0.5f * (1.0f + std::cos(kPi * static_cast<float>(d) / denom));
+    }
+    const float invWeightSum = 1.0f / std::max(1e-6f, weightSum);
+    auto binVisible = [&surf](int nb) {
+        return surf.visibility.size() <= static_cast<size_t>(nb) ||
+               surf.visibility[static_cast<size_t>(nb)] >= 0.5f;
+    };
+
+    float overhangRemaining = 0.0f;
+    float localSaturationRemaining = 0.0f;
+    bool changed = false;
+    for (int d = -radius; d <= radius; ++d) {
+        const int nb = centerBin + d;
+        const float rawWeight = 0.5f * (1.0f + std::cos(kPi * static_cast<float>(d) / denom));
+        const float share = mass * rawWeight * invWeightSum;
+        if (nb < 0 || nb >= bins || !binVisible(nb)) {
+            overhangRemaining += share;
+            continue;
+        }
+        const float room = std::max(0.0f, surfLimit - surf.heights[static_cast<size_t>(nb)]);
+        const float add = std::min(share, room);
+        if (add > 0.0f) {
+            surf.heights[static_cast<size_t>(nb)] += add;
+            changed = true;
+        }
+        localSaturationRemaining += share - add;
+    }
+
+    // Single bounded redistribution pass strictly inside the kernel support: spread locally
+    // saturated share proportionally across unsaturated visible bins in [center-radius, center+radius].
+    if (localSaturationRemaining > 1e-5f) {
+        const int lo = std::max(0, centerBin - radius);
+        const int hi = std::min(bins - 1, centerBin + radius);
+        float totalRoom = 0.0f;
+        int lastEligible = -1;
+        for (int nb = lo; nb <= hi; ++nb) {
+            if (!binVisible(nb)) {
+                continue;
+            }
+            const float room = std::max(0.0f, surfLimit - surf.heights[static_cast<size_t>(nb)]);
+            if (room > 1e-6f) {
+                totalRoom += room;
+                lastEligible = nb;
+            }
+        }
+        if (totalRoom > 0.0f && lastEligible >= 0) {
+            const float distribute = std::min(localSaturationRemaining, totalRoom);
+            float distributed = 0.0f;
+            for (int nb = lo; nb <= hi; ++nb) {
+                if (!binVisible(nb)) {
+                    continue;
+                }
+                const float room =
+                    std::max(0.0f, surfLimit - surf.heights[static_cast<size_t>(nb)]);
+                if (room <= 1e-6f) {
+                    continue;
+                }
+                float add = distribute * (room / totalRoom);
+                if (nb == lastEligible) {
+                    add = distribute - distributed;
+                }
+                add = std::clamp(add, 0.0f, room);
+                if (add > 0.0f) {
+                    surf.heights[static_cast<size_t>(nb)] += add;
+                    distributed += add;
+                    changed = true;
+                }
+            }
+            localSaturationRemaining -= distributed;
+            if (localSaturationRemaining < 0.0f) {
+                localSaturationRemaining = 0.0f;
+            }
+        }
+    }
+
+    if (changed) {
+        surf.hasSnow = true;
+        ++surf.textureRevision;
+        m_hasAccumulatedSnow = true;
+        m_accumulationDirty = true;
+        if (m_computeMode) {
+            surf.pendingGpuHeightWrite = true;
+        }
+    }
+    return overhangRemaining + localSaturationRemaining;
+}
+
+void SnowSimulation::updateSnowClumps(float dt)
+{
+    if (m_clumps.empty() || dt <= 0.0f) {
+        return;
+    }
+    dt = std::min(dt, 0.1f);
+    const float monW = static_cast<float>(m_screenRect.width());
+    const float monH = static_cast<float>(m_screenRect.height());
+    const float timeWindBase = sampleTimeWindBase(m_time);
+    const float gravity = 900.0f;
+    const float maxFallSpeed = 420.0f + effectiveFallSpeed() * 140.0f;
+    const float windBlend = std::clamp(1.5f * dt, 0.0f, 1.0f);
+
+    for (size_t i = 0; i < m_clumps.size();) {
+        SnowClump &c = m_clumps[i];
+        const float prevY = c.y;
+        const float windX = sampleWindAt(c.y, timeWindBase) * 0.85f;
+        c.vx += (windX - c.vx) * windBlend;
+        c.vy = std::min(c.vy + gravity * dt, maxFallSpeed);
+        c.x += c.vx * dt;
+        c.y += c.vy * dt;
+        c.rotation += c.spin * dt;
+        if (c.x < 0.0f) {
+            c.x = 0.0f;
+            if (c.vx < 0.0f) {
+                c.vx = 0.0f;
+            }
+        } else if (c.x > monW) {
+            c.x = monW;
+            if (c.vx > 0.0f) {
+                c.vx = 0.0f;
+            }
+        }
+
+        int hitIdx = -1;
+        float hitTopY = std::numeric_limits<float>::max();
+        for (size_t s = 0; s < m_surfaces.size(); ++s) {
+            const AccumSurface &surf = m_surfaces[s];
+            if (static_cast<int>(s) == c.sourceSurface) {
+                continue;
+            }
+            if (surf.kind == SurfaceKind::CursorCap) {
+                continue;
+            }
+            if (surf.kind == SurfaceKind::Window && !m_config.windowSnowEnabled) {
+                continue;
+            }
+            const int bins = static_cast<int>(surf.heights.size());
+            if (bins <= 0) {
+                continue;
+            }
+            if (c.x < surf.localX || c.x > surf.localX + surf.width) {
+                continue;
+            }
+            const int bin = std::clamp(
+                static_cast<int>((c.x - surf.localX) / static_cast<float>(kBinWidthPx)),
+                0, bins - 1);
+            if (surf.visibility.size() > static_cast<size_t>(bin) &&
+                surf.visibility[static_cast<size_t>(bin)] < 0.5f) {
+                continue;
+            }
+            const float topY = surf.localY - surf.heights[static_cast<size_t>(bin)];
+            if (prevY <= topY + 0.5f && c.y >= topY && topY < hitTopY) {
+                hitTopY = topY;
+                hitIdx = static_cast<int>(s);
+            }
+        }
+
+        if (hitIdx >= 0 || c.y > monH + 60.0f) {
+            if (hitIdx < 0 && !m_surfaces.empty()) {
+                hitIdx = 0;
+            }
+            if (hitIdx >= 0) {
+                AccumSurface &hitSurf = m_surfaces[static_cast<size_t>(hitIdx)];
+                const float remaining = depositClumpMassToSurface(hitSurf, c.x, c.mass);
+                // Saturated/overhanging landing on an intermediate window keeps the remainder
+                // alive as a smaller clump. Setting sourceSurface to the hit window makes the
+                // next frame's hit test skip it, so the remainder falls through to the surface
+                // below instead of bouncing forever. Bottom/floor hits always terminate.
+                if (remaining > 0.01f && hitSurf.kind == SurfaceKind::Window) {
+                    const float scale = std::clamp(m_config.windowSlideScale,
+                                                   config_limits::kWindowSlideScaleMin,
+                                                   config_limits::kWindowSlideScaleMax);
+                    c.sourceSurface = hitIdx;
+                    c.mass = remaining;
+                    c.size = clumpSizeForMass(c.mass, scale);
+                    c.vy *= 0.45f;
+                    c.y = hitTopY + 1.0f;
+                    ++i;
+                    continue;
+                }
+            }
+            m_clumps[i] = m_clumps.back();
+            m_clumps.pop_back();
+            continue;
+        }
+        ++i;
+    }
+}
+
+bool SnowSimulation::throwSnowball(const SnowballLaunch &launch)
+{
+    if (!m_config.snowballEnabled || !launch.valid) {
+        return false;
+    }
+    if (!std::isfinite(launch.x) || !std::isfinite(launch.y) ||
+        !std::isfinite(launch.vx) || !std::isfinite(launch.vy)) {
+        return false;
+    }
+    if (m_snowballs.size() >= SnowballPhysics::kMaxSnowballs) {
+        return false;
+    }
+    const float monW = static_cast<float>(m_screenRect.width());
+    Snowball b;
+    b.x = std::clamp(launch.x, 0.0f, std::max(1.0f, monW));
+    b.y = launch.y;
+    b.vx = launch.vx;
+    b.vy = launch.vy;
+    SnowballPhysics::clampLaunchSpeed(b.vx, b.vy);
+    const float fallbackRadius =
+        SnowballPhysics::kBaseRadiusPx *
+        std::clamp(m_config.snowballScale, config_limits::kSnowballScaleMin,
+                   config_limits::kSnowballScaleMax);
+    b.radius = std::clamp(launch.radius > 0.0f ? launch.radius : fallbackRadius, 3.0f, 48.0f);
+    b.spin = (b.vx >= 0.0f ? 1.0f : -1.0f) * std::clamp(4.0f + std::abs(b.vx) * 0.004f, 4.0f, 14.0f);
+    b.rotation = clumpHash(b.x, b.y, m_time, 6) * 6.2831853f;
+    b.spriteIndex = static_cast<float>(static_cast<int>(
+        clumpHash(b.x, b.y, m_time, 7) * static_cast<float>(std::max(8, m_spriteCount))));
+    m_snowballs.push_back(b);
+    return true;
+}
+
+void SnowSimulation::spawnCraterKnockoff(const AccumSurface &surf,
+                                         float impactX,
+                                         float impactY,
+                                         float mass,
+                                         const Snowball &ball)
+{
+    if (mass <= 1e-5f || surf.width <= 0.0f) {
+        return;
+    }
+    const int surfIdx = surfaceIndex(surf);
+    const int sourceSurface =
+        (surf.kind == SurfaceKind::Bottom) ? -1 : surfIdx;
+    const int pieces = std::clamp(static_cast<int>(std::ceil(mass / 6.0f)), 1, 4);
+    float remaining = mass;
+    for (int i = 0; i < pieces; ++i) {
+        const float part = (i + 1 == pieces) ? remaining : mass / static_cast<float>(pieces);
+        remaining -= part;
+        if (part <= 1e-6f) {
+            continue;
+        }
+        const float u = (static_cast<float>(i) + 0.5f) / static_cast<float>(pieces);
+        const float offset = (u - 0.5f) * std::max(6.0f, ball.radius * 1.6f);
+        const float x = std::clamp(impactX + offset, surf.localX, surf.localX + surf.width);
+        const float vx = ball.vx * 0.30f + (u - 0.5f) * 90.0f;
+        const float vy = -std::abs(ball.vy) * 0.16f - 24.0f - (1.0f - std::abs(u - 0.5f) * 2.0f) * 16.0f;
+        spawnSnowClumpInternal(x, std::max(0.0f, impactY - 1.0f), part, vx, vy, sourceSurface);
+    }
+}
+
+void SnowSimulation::updateSnowballs(float dt)
+{
+    if (m_snowballs.empty() || dt <= 0.0f) {
+        return;
+    }
+    dt = std::min(dt, 0.1f);
+    const float monW = static_cast<float>(m_screenRect.width());
+    const float monH = static_cast<float>(m_screenRect.height());
+    const float timeWindBase = sampleTimeWindBase(m_time);
+    const bool canCarve = m_config.accumulationHeightLimit > 0.5f;
+
+    for (size_t i = 0; i < m_snowballs.size();) {
+        Snowball &b = m_snowballs[i];
+        const float prevBottom = b.y + b.radius;
+        const float windX = sampleWindAt(b.y, timeWindBase) * 0.85f;
+        SnowballPhysics::integrate(b, dt, windX);
+        const float curBottom = b.y + b.radius;
+
+        if (b.x < -b.radius * 4.0f || b.x > monW + b.radius * 4.0f ||
+            b.y > monH + 120.0f || b.age > 15.0f) {
+            m_snowballs[i] = m_snowballs.back();
+            m_snowballs.pop_back();
+            continue;
+        }
+
+        int hitIdx = -1;
+        float hitTopY = std::numeric_limits<float>::max();
+        for (size_t s = 0; s < m_surfaces.size(); ++s) {
+            const AccumSurface &surf = m_surfaces[s];
+            const int bins = static_cast<int>(surf.heights.size());
+            if (bins <= 0) {
+                continue;
+            }
+            if (b.x < surf.localX || b.x > surf.localX + surf.width) {
+                continue;
+            }
+            const int bin = std::clamp(
+                static_cast<int>((b.x - surf.localX) / static_cast<float>(kBinWidthPx)),
+                0, bins - 1);
+            if (surf.visibility.size() > static_cast<size_t>(bin) &&
+                surf.visibility[static_cast<size_t>(bin)] < 0.5f) {
+                continue;
+            }
+            const float topY = surf.localY - surf.heights[static_cast<size_t>(bin)];
+            if (prevBottom <= topY + 0.5f && curBottom >= topY && topY < hitTopY) {
+                hitTopY = topY;
+                hitIdx = static_cast<int>(s);
+            }
+        }
+
+        if (hitIdx >= 0) {
+            AccumSurface &surf = m_surfaces[static_cast<size_t>(hitIdx)];
+            const float impactX =
+                std::clamp(b.x, surf.localX, surf.localX + std::max(0.0f, surf.width));
+            const float impactY = hitTopY;
+            const float impactSpeed = std::hypot(b.vx, b.vy);
+            if (canCarve) {
+                const int bins = static_cast<int>(surf.heights.size());
+                if (bins > 0) {
+                    const int bin = std::clamp(
+                        static_cast<int>((impactX - surf.localX) / static_cast<float>(kBinWidthPx)),
+                        0, bins - 1);
+                    const int radiusBins = std::clamp(
+                        static_cast<int>(std::lround(b.radius * 1.4f / static_cast<float>(kBinWidthPx))),
+                        1, 24);
+                    const float depthFactor = std::clamp(0.5f + impactSpeed / 2200.0f * 0.4f,
+                                                         0.5f, 0.9f);
+                    const float *visibility =
+                        surf.visibility.size() == static_cast<size_t>(bins)
+                            ? surf.visibility.data()
+                            : nullptr;
+                    const SnowballCraterResult crater = SnowballPhysics::carveCrater(
+                        surf.heights.data(), visibility, bins, bin, radiusBins, depthFactor);
+                    if (crater.massRemoved > 1e-6f) {
+                        surf.hasSnow = true;
+                        if (m_computeMode) {
+                            surf.pendingGpuHeightWrite = true;
+                        }
+                        ++surf.textureRevision;
+                        m_hasAccumulatedSnow = true;
+                        m_accumulationDirty = true;
+                        m_totalSnowballCraterMass += crater.massRemoved;
+                        spawnCraterKnockoff(surf, impactX, impactY, crater.massRemoved, b);
+                    }
+                }
+            }
+            const int burstCount =
+                std::clamp(static_cast<int>(std::lround(10.0f + b.radius * 0.75f)), 10, 30);
+            const float burstSpeed = std::clamp(0.8f + impactSpeed / 1400.0f, 0.8f, 2.2f);
+            spawnBurstFlakes(impactX, impactY - 2.0f, b.radius * 2.2f, burstCount, burstSpeed);
+            spawnBurstFlakes(impactX, impactY - 3.0f, b.radius * 3.0f, 6, 0.45f);
+            m_snowballs[i] = m_snowballs.back();
+            m_snowballs.pop_back();
+            continue;
+        }
+        ++i;
+    }
+}
+
+void SnowSimulation::applyGpuSlideEvents(const std::vector<GpuSlideEvent> &events, float overflowMass)
+{
+    if (!m_config.windowSlideEnabled) {
+        return;
+    }
+    int lastEventSurfIdx = -1;
+    int lastEventBin = 0;
+    for (const GpuSlideEvent &ev : events) {
+        if (ev.mass <= 0.0f || ev.surfaceIdx <= 0 ||
+            ev.surfaceIdx >= static_cast<int>(m_surfaces.size())) {
+            continue;
+        }
+        AccumSurface &surf = m_surfaces[static_cast<size_t>(ev.surfaceIdx)];
+        if (surf.kind != SurfaceKind::Window || surf.heights.empty()) {
+            continue;
+        }
+        const int bins = static_cast<int>(surf.heights.size());
+        const int clampedBin = std::clamp(ev.bin, 0, bins - 1);
+        // Route GPU slide events through the same bucketed overflow buffer as CPU overflow so
+        // tiny per-bin GPU events accumulate and flush at the DPI-scaled threshold together.
+        accumulateSurfaceSlideOverflow(surf, ev.surfaceIdx, clampedBin, ev.mass, 0.5f);
+        lastEventSurfIdx = ev.surfaceIdx;
+        lastEventBin = clampedBin;
+    }
+    if (overflowMass > 1e-5f) {
+        int targetSurfIdx = lastEventSurfIdx;
+        int targetBin = lastEventBin;
+        bool useEventTop = (targetSurfIdx > 0);
+        if (targetSurfIdx <= 0) {
+            for (size_t s = 1; s < m_surfaces.size(); ++s) {
+                const AccumSurface &surf = m_surfaces[s];
+                if (surf.kind != SurfaceKind::Window || surf.heights.empty()) {
+                    continue;
+                }
+                targetSurfIdx = static_cast<int>(s);
+                targetBin = static_cast<int>(surf.heights.size() / 2);
+                useEventTop = false;
+                break;
+            }
+        }
+        if (targetSurfIdx > 0 && targetSurfIdx < static_cast<int>(m_surfaces.size())) {
+            const AccumSurface &surf = m_surfaces[static_cast<size_t>(targetSurfIdx)];
+            const int bins = static_cast<int>(surf.heights.size());
+            if (bins > 0) {
+                const int clampedBin = std::clamp(targetBin, 0, bins - 1);
+                const float x = surf.localX +
+                                (static_cast<float>(clampedBin) + 0.5f) *
+                                    static_cast<float>(kBinWidthPx);
+                const float topH =
+                    useEventTop
+                        ? 0.5f
+                        : (std::clamp(surf.heights[static_cast<size_t>(clampedBin)], 1.0f,
+                                      std::max(1.0f, m_config.accumulationHeightLimit)) -
+                           0.5f);
+                const float y = surf.localY - topH - 0.5f;
+                // Capped spawn/merge path replaces the old unbounded front-clump mutation.
+                spawnSnowClumpRespectingCap(x, y, overflowMass, 0.0f, 8.0f, targetSurfIdx);
+            }
+        } else if (!m_clumps.empty()) {
+            const SnowClump &anchor = m_clumps.front();
+            spawnSnowClumpRespectingCap(anchor.x, anchor.y, overflowMass, 0.0f, 8.0f,
+                                        anchor.sourceSurface);
+        }
+    }
 }
 
 void SnowSimulation::depositToSurface(AccumSurface &surf, int bin, float gain, float surfLimit)
@@ -1396,10 +2505,22 @@ void SnowSimulation::depositToSurface(AccumSurface &surf, int bin, float gain, f
     }
     constexpr std::array<int, 5> kOffsets = {-2, -1, 0, 1, 2};
     constexpr std::array<float, 5> kWeights = {0.10f, 0.22f, 0.36f, 0.22f, 0.10f};
+    const bool slideWindow = (surf.kind == SurfaceKind::Window && m_config.windowSlideEnabled);
+    const int surfIdx = slideWindow ? surfaceIndex(surf) : -1;
     for (int k = 0; k < 5; ++k) {
         const int nb = bin + kOffsets[k];
         if (nb >= 0 && nb < bins && surf.visibility[nb] > 0.5f) {
-            surf.heights[nb] = std::min(surfLimit, surf.heights[nb] + gain * kWeights[k]);
+            const float add = gain * kWeights[k];
+            const float next = surf.heights[nb] + add;
+            if (next > surfLimit) {
+                const float overflow = next - surfLimit;
+                surf.heights[nb] = surfLimit;
+                if (slideWindow && overflow > 1e-5f) {
+                    accumulateSurfaceSlideOverflow(surf, surfIdx, nb, overflow, surfLimit);
+                }
+            } else {
+                surf.heights[nb] = next;
+            }
         }
     }
     surf.hasSnow = true;
@@ -1414,11 +2535,16 @@ bool SnowSimulation::tryDepositFlake(const Particle &p, float prevY)
         return false;
     }
 
+    const bool windowAcceptsLayer =
+        m_config.windowSnowEnabled && p.layer >= 0 && p.layer < 32 &&
+        ((kWindowDepositLayerMask >> static_cast<uint32_t>(p.layer)) & 1u) != 0u;
+
     auto checkSurface = [&](AccumSurface &surf) -> bool {
         const bool isBottom = (surf.kind == SurfaceKind::Bottom);
         const bool isCursorCap = (surf.kind == SurfaceKind::CursorCap);
-        // All parallax layers land on the taskbar & cursor cap; only layer 2 lands on open windows
-        if (!isBottom && !isCursorCap && (!m_config.windowSnowEnabled || p.layer != 2)) {
+        const bool isWindow = (surf.kind == SurfaceKind::Window);
+        // All parallax layers land on the taskbar & cursor cap; layers 2 and 3 land on open windows
+        if (!isBottom && !isCursorCap && (!isWindow || !windowAcceptsLayer)) {
             return false;
         }
         if (p.x < surf.localX || p.x >= surf.localX + surf.width) {
@@ -1445,8 +2571,14 @@ bool SnowSimulation::tryDepositFlake(const Particle &p, float prevY)
         // Include prevLocalY so windows dragged upward scoop flakes directly above the rising titlebar
         if (prevY <= prevSurfaceTopY + 3.0f && p.y >= surfaceTopY) {
             if (surf.heights[bin] < surfLimit) {
-                const float roleBoost = (isBottom ? 1.0f : 2.0f);
-                const float gain = (0.75f + 0.55f * p.depth) * roleBoost;
+                float roleBoost = 1.0f;
+                if (isWindow) {
+                    roleBoost = kBaseWindowDepositBoost * m_config.windowSnowBoost;
+                } else if (isCursorCap) {
+                    roleBoost = 2.0f;
+                }
+                const float gain = (0.75f + 0.55f * p.depth) * roleBoost *
+                                   m_weatherModifiers.accumScale;
                 depositToSurface(surf, bin, gain, surfLimit);
             }
             return true;
@@ -1454,7 +2586,7 @@ bool SnowSimulation::tryDepositFlake(const Particle &p, float prevY)
         return false;
     };
 
-    if ((!m_config.windowSnowEnabled || p.layer != 2) && !m_cursorCapActive) {
+    if (!windowAcceptsLayer && !m_cursorCapActive) {
         return !m_surfaces.empty() && checkSurface(m_surfaces[0]);
     }
 
@@ -1526,6 +2658,7 @@ void SnowSimulation::relaxSurfaces(float dt)
         const bool isBottom = (surf.kind == SurfaceKind::Bottom);
         const bool isCursorCap = (surf.kind == SurfaceKind::CursorCap);
         const bool isWindow = (surf.kind == SurfaceKind::Window);
+        const int surfIdx = surfaceIndex(surf);
         const float surfLimit = isCursorCap
                                     ? std::min(m_config.accumulationHeightLimit, 12.0f)
                                     : m_config.accumulationHeightLimit;
@@ -1537,7 +2670,7 @@ void SnowSimulation::relaxSurfaces(float dt)
 
         // Wind-driven snowdrift advection along surfaces (amplified across all surfaces during gusts)
         const float wind = (timeWindBase + 11.0f * fastSin(windTimePhase + surf.localY * 0.0038f)) *
-                           m_config.windStrength;
+                           effectiveWindStrength();
         const bool gustActive = (m_gustFactor > 0.08f);
         const float gustMult = gustActive
                                    ? (1.0f + (isBottom ? 2.1f : 4.0f) * m_gustFactor)
@@ -1547,39 +2680,118 @@ void SnowSimulation::relaxSurfaces(float dt)
         const float minDriftH = gustActive ? 0.15f : 0.60f;
         const float conserveRatio = gustActive ? 0.96f : 0.92f;
         if (driftRate > 0.0005f) {
+            auto driftInto = [&](int dstBin, int srcBin) {
+                const float shifted = surf.heights[srcBin] * driftRate;
+                surf.heights[srcBin] -= shifted;
+                const float want = surf.heights[dstBin] + shifted * conserveRatio;
+                if (isWindow && m_config.windowSlideEnabled && want > surfLimit) {
+                    const float excess = want - surfLimit;
+                    surf.heights[dstBin] = surfLimit;
+                    accumulateSurfaceSlideOverflow(surf, surfIdx, dstBin, excess, surfLimit);
+                } else {
+                    surf.heights[dstBin] = std::min(surfLimit, want);
+                }
+                surfChanged = true;
+            };
             if (wind > 0.0f) {
                 for (int i = bins - 1; i > 0; --i) {
                     if (surf.heights[i - 1] > minDriftH && surf.visibility[i - 1] > 0.5f && surf.visibility[i] > 0.5f) {
-                        const float shifted = surf.heights[i - 1] * driftRate;
-                        surf.heights[i - 1] -= shifted;
-                        surf.heights[i] = std::min(surfLimit, surf.heights[i] + shifted * conserveRatio);
-                        surfChanged = true;
+                        driftInto(i, i - 1);
                     }
                 }
             } else {
                 for (int i = 0; i < bins - 1; ++i) {
                     if (surf.heights[i + 1] > minDriftH && surf.visibility[i + 1] > 0.5f && surf.visibility[i] > 0.5f) {
-                        const float shifted = surf.heights[i + 1] * driftRate;
-                        surf.heights[i + 1] -= shifted;
-                        surf.heights[i] = std::min(surfLimit, surf.heights[i] + shifted * conserveRatio);
+                        driftInto(i, i + 1);
+                    }
+                }
+            }
+        }
+
+        // During strong wind gusts, erode snow smoothly from open windows down to taskbar without spawning sudden mid-screen bursts.
+        // windowGustRetention keeps a fraction of window-top snow through gusts (1.0 = no gust erosion).
+        if (isWindow && m_gustFactor > 0.45f) {
+            const float gustRetention =
+                std::clamp(m_config.windowGustRetention, config_limits::kWindowGustRetentionMin,
+                           config_limits::kWindowGustRetentionMax);
+            const float blowOffScale = 1.0f - gustRetention;
+            if (blowOffScale > 0.0f) {
+                const float blowOffRate = std::clamp(0.27f * m_gustFactor * effectiveWindStrength() * dt, 0.0f, 0.06f) * blowOffScale;
+                for (int i = 0; i < bins; ++i) {
+                    if (surf.heights[i] > 0.45f && surf.visibility[i] > 0.5f) {
+                        const float loss = surf.heights[i] * blowOffRate;
+                        surf.heights[i] -= loss;
+                        if (loss > 0.002f) {
+                            const float worldX = surf.localX + (static_cast<float>(i) + 0.5f) * static_cast<float>(kBinWidthPx);
+                            depositLossToBottom(worldX, loss * 0.85f);
+                        }
                         surfChanged = true;
                     }
                 }
             }
         }
 
-        // During strong wind gusts, erode snow smoothly from open windows down to taskbar without spawning sudden mid-screen bursts
-        if (isWindow && m_gustFactor > 0.25f) {
-            const float blowOffRate = std::clamp(0.45f * m_gustFactor * m_config.windStrength * dt, 0.0f, 0.06f);
-            for (int i = 0; i < bins; ++i) {
-                if (surf.heights[i] > 0.45f && surf.visibility[i] > 0.5f) {
-                    const float loss = surf.heights[i] * blowOffRate;
-                    surf.heights[i] -= loss;
-                    if (loss > 0.002f) {
-                        const float worldX = surf.localX + (static_cast<float>(i) + 0.5f) * static_cast<float>(kBinWidthPx);
-                        depositLossToBottom(worldX, loss * 0.85f);
+        // Mouse shovel / drift: a fast-moving cursor displaces snow from the paired bins
+        // behind it into the mirror bins ahead, conserving the row's total height exactly.
+        // Each source/destination pair is disjoint, so the in-place pairwise transfer needs
+        // no snapshot and no clamp loss (capacity is baked into the transfer amount).
+        // Only active while the cursor is actually moving; the still-cursor cap is untouched.
+        if (!isCursorCap && m_hasCursor && !m_cursorCapActive &&
+            m_config.cursorShoveEnabled && m_config.cursorShoveForce > 0.0f &&
+            m_cursorMotionStrength > kCursorShoveMinMotionStrength) {
+            const float speedX = std::abs(m_cursorVx);
+            if (speedX >= kCursorShoveMinSpeed) {
+                const float sweepPx = speedX * dt;
+                const float shoveRate = std::clamp(
+                    sweepPx * kCursorShoveRatePerPx * m_config.cursorShoveForce,
+                    0.0f, kCursorShoveMaxRate);
+                if (shoveRate > 0.0f) {
+                    const int cBin = static_cast<int>(
+                        std::floor((m_cursorX - surf.localX) / static_cast<float>(kBinWidthPx)));
+                    const int shoveDir = (m_cursorVx >= 0.0f) ? 1 : -1;
+                    float movedThisSurface = 0.0f;
+                    for (int k = 1; k <= kCursorShoveHalfWidthBins; ++k) {
+                        const int src = cBin - shoveDir * k;
+                        const int dst = cBin + shoveDir * k;
+                        if (src < 0 || src >= bins || dst < 0 || dst >= bins) {
+                            continue;
+                        }
+                        if (surf.visibility[src] <= 0.5f || surf.visibility[dst] <= 0.5f) {
+                            continue;
+                        }
+                        const float hSrc = surf.heights[src];
+                        const float hDst = surf.heights[dst];
+                        if (hSrc <= kCursorShoveMinHeight) {
+                            continue;
+                        }
+                        if (m_cursorY < surf.localY - hSrc - kCursorShoveAbovePx ||
+                            m_cursorY > surf.localY + kCursorShoveBelowPx) {
+                            continue;
+                        }
+                        const float transfer = std::min(
+                            hSrc * shoveRate, std::max(0.0f, surfLimit - hDst));
+                        if (transfer > 0.0f) {
+                            surf.heights[src] = std::max(0.0f, hSrc - transfer);
+                            surf.heights[dst] = std::min(surfLimit, hDst + transfer);
+                            movedThisSurface += transfer;
+                            surfChanged = true;
+                        }
                     }
-                    surfChanged = true;
+                    if (movedThisSurface > 0.0f) {
+                        const int cIndex = std::clamp(cBin, 0, bins - 1);
+                        const float topH = std::max(0.5f, surf.heights[cIndex]);
+                        m_cursorShoveSprayAccum +=
+                            dt * 12.0f *
+                            std::clamp(speedX / 320.0f, 0.25f, 2.0f) *
+                            m_config.cursorShoveForce;
+                        int spawned = 0;
+                        while (m_cursorShoveSprayAccum >= 1.0f && spawned < 2) {
+                            m_cursorShoveSprayAccum -= 1.0f;
+                            spawnBurstFlakes(m_cursorX, surf.localY - topH, 18.0f, 1, 0.55f);
+                            ++spawned;
+                        }
+                        m_cursorShoveSprayAccum = std::min(m_cursorShoveSprayAccum, 1.5f);
+                    }
                 }
             }
         }
@@ -1606,14 +2818,31 @@ void SnowSimulation::relaxSurfaces(float dt)
             }
         }
 
+        // Window bins over the accumulation limit (from relaxation/drift/overflow): convert the
+        // excess into falling slide-off clumps rather than swallowing it.
+        if (isWindow && m_config.windowSlideEnabled && surfLimit > 0.0f) {
+            for (int i = 0; i < bins; ++i) {
+                const float h = surf.heights[i];
+                if (h > surfLimit) {
+                    const float excess = h - surfLimit;
+                    surf.heights[i] = surfLimit;
+                    accumulateSurfaceSlideOverflow(surf, surfIdx, i, excess, surfLimit);
+                    surfChanged = true;
+                }
+            }
+        }
+
         // Natural parabolic height rounding on open window ends + edge spilloff onto taskbar
         if (!isBottom) {
             if (isWindow && bins >= 14) {
                 constexpr int kTaperBins = 6;
                 float leftSpill = 0.0f;
                 float rightSpill = 0.0f;
+                float leftTopH = 0.0f;
+                float rightTopH = 0.0f;
                 for (int d = 0; d < kTaperBins; ++d) {
-                    // Leave ~8px rounded-corner inset nearly bare so snow sits on the solid window frame
+                    // Leave ~8px rounded-corner inset nearly bare so snow sits on the solid window frame,
+                    // but keep a thin lip on the outer bins instead of shaving them to zero.
                     float env = 0.0f;
                     if (d >= 2) {
                         const float t = static_cast<float>(d - 1) / static_cast<float>(kTaperBins - 1);
@@ -1621,6 +2850,7 @@ void SnowSimulation::relaxSurfaces(float dt)
                     } else if (d == 1) {
                         env = 0.08f;
                     }
+                    env = std::max(env, 0.04f);
                     const float capH = m_config.accumulationHeightLimit * env;
                     if (surf.heights[d] > capH) {
                         if (surf.visibility[d] > 0.5f) {
@@ -1629,6 +2859,7 @@ void SnowSimulation::relaxSurfaces(float dt)
                         surf.heights[d] = capH;
                         surfChanged = true;
                     }
+                    leftTopH = std::max(leftTopH, surf.heights[d]);
                     const int rightIdx = bins - 1 - d;
                     if (surf.heights[rightIdx] > capH) {
                         if (surf.visibility[rightIdx] > 0.5f) {
@@ -1637,31 +2868,59 @@ void SnowSimulation::relaxSurfaces(float dt)
                         surf.heights[rightIdx] = capH;
                         surfChanged = true;
                     }
+                    rightTopH = std::max(rightTopH, surf.heights[rightIdx]);
                 }
                 const float halfBin = 0.5f * static_cast<float>(kBinWidthPx);
                 if (leftSpill > 0.005f) {
-                    depositLossToBottom(surf.localX + halfBin, leftSpill * 0.9f);
+                    if (m_config.windowSlideEnabled) {
+                        accumulateEdgeSpill(surf, surfIdx, false, leftSpill, leftTopH);
+                    } else {
+                        depositLossToBottom(surf.localX + halfBin, leftSpill * 0.9f);
+                    }
                 }
                 if (rightSpill > 0.005f) {
-                    depositLossToBottom(surf.localX + surf.width - halfBin, rightSpill * 0.9f);
+                    if (m_config.windowSlideEnabled) {
+                        accumulateEdgeSpill(surf, surfIdx, true, rightSpill, rightTopH);
+                    } else {
+                        depositLossToBottom(surf.localX + surf.width - halfBin, rightSpill * 0.9f);
+                    }
                 }
-            } else {
+            } else if (isWindow && bins >= 2) {
                 const float halfBin = 0.5f * static_cast<float>(kBinWidthPx);
                 const float edgeRate = std::clamp(3.6f * dt, 0.0f, 0.25f);
                 if (surf.heights[0] > 0.9f && surf.visibility[0] > 0.5f) {
                     const float spill = (surf.heights[0] - 0.9f) * edgeRate;
                     surf.heights[0] -= spill;
-                    if (isWindow && spill > 0.005f) {
-                        depositLossToBottom(surf.localX + halfBin, spill * 0.9f);
+                    if (spill > 0.005f) {
+                        if (m_config.windowSlideEnabled) {
+                            accumulateEdgeSpill(surf, surfIdx, false, spill, surf.heights[0]);
+                        } else {
+                            depositLossToBottom(surf.localX + halfBin, spill * 0.9f);
+                        }
                     }
                     surfChanged = true;
                 }
                 if (surf.heights[bins - 1] > 0.9f && surf.visibility[bins - 1] > 0.5f) {
                     const float spill = (surf.heights[bins - 1] - 0.9f) * edgeRate;
                     surf.heights[bins - 1] -= spill;
-                    if (isWindow && spill > 0.005f) {
-                        depositLossToBottom(surf.localX + surf.width - halfBin, spill * 0.9f);
+                    if (spill > 0.005f) {
+                        if (m_config.windowSlideEnabled) {
+                            accumulateEdgeSpill(surf, surfIdx, true, spill, surf.heights[bins - 1]);
+                        } else {
+                            depositLossToBottom(surf.localX + surf.width - halfBin, spill * 0.9f);
+                        }
                     }
+                    surfChanged = true;
+                }
+            } else if (!isBottom) {
+                // Non-window secondary surfaces (cursor cap): preserve the original edge shrink.
+                const float edgeRate = std::clamp(3.6f * dt, 0.0f, 0.25f);
+                if (surf.heights[0] > 0.9f && surf.visibility[0] > 0.5f) {
+                    surf.heights[0] -= (surf.heights[0] - 0.9f) * edgeRate;
+                    surfChanged = true;
+                }
+                if (surf.heights[bins - 1] > 0.9f && surf.visibility[bins - 1] > 0.5f) {
+                    surf.heights[bins - 1] -= (surf.heights[bins - 1] - 0.9f) * edgeRate;
                     surfChanged = true;
                 }
             }
@@ -1696,12 +2955,13 @@ void SnowSimulation::relaxSurfaces(float dt)
         }
 
         // Combined melt + active-snow scan in a single pass
+        const float surfMelt = isWindow ? (melt * m_config.windowMeltScale) : melt;
         bool surfNonZero = false;
         for (int i = 0; i < bins; ++i) {
             float h = surf.heights[i];
-            if (melt > 0.0f && h > 0.0f) {
+            if (surfMelt > 0.0f && h > 0.0f) {
                 const float heightFactor = 0.08f + 0.92f * std::clamp(h / 6.0f, 0.0f, 1.35f);
-                h = std::max(0.0f, h - melt * heightFactor);
+                h = std::max(0.0f, h - surfMelt * heightFactor);
                 surf.heights[i] = h;
                 surfChanged = true;
             }
@@ -1842,9 +3102,9 @@ void SnowSimulation::updateSparkles(float dt, const GlobalSleighState &sleigh, b
     const float depositWindBlend = std::clamp(2.8f * dt, 0.0f, 1.0f);
     const float confettiVyBlend = std::clamp(2.6f * dt, 0.0f, 1.0f);
     const float clumpVyBlend = std::clamp(2.4f * dt, 0.0f, 1.0f);
-    const float targetClumpVy = 95.0f + m_config.fallSpeed * 35.0f;
+    const float targetClumpVy = 95.0f + effectiveFallSpeed() * 35.0f;
     const float clumpGravity = 900.0f;
-    const float clumpMaxFallSpeed = 420.0f + m_config.fallSpeed * 140.0f;
+    const float clumpMaxFallSpeed = 420.0f + effectiveFallSpeed() * 140.0f;
     const float confettiTimePhase = static_cast<float>(std::fmod(m_time * 6.5, kTwoPi));
 
     for (size_t i = 0; i < m_sparkles.size();) {
@@ -2214,6 +3474,8 @@ void SnowSimulation::stepGpuAux(float dt, const GlobalSleighState &sleigh)
     updateCursorStillAndShed(dt);
     updateSparkles(dt, sleigh, false);
     updateGiftDrops(dt, sleigh);
+    updateSnowballs(dt);
+    updateSnowClumps(dt);
 
     for (AccumSurface &surf : m_surfaces) {
         if (surf.kind == SurfaceKind::Window) {
@@ -2343,19 +3605,22 @@ void SnowSimulation::step(float dt, const GlobalSleighState &sleigh)
     const float timeWindBase = sampleTimeWindBase(m_time);
     const float windTimePhase = static_cast<float>(std::fmod(m_time * 0.28, kTwoPi));
     const float flutterTime = shaderTime();
-    const float windStrength = m_config.windStrength;
+    const float windStrength = effectiveWindStrength();
     const float flutterWindScale = 0.45f + 0.55f * windStrength;
-    const float fallSpeed = m_config.fallSpeed;
+    const float fallSpeed = effectiveFallSpeed();
 
     updateSparkles(dt, sleigh);
     updateGiftDrops(dt, sleigh);
+    updateSnowballs(dt);
+    updateSnowClumps(dt);
 
     const float flakeScale = m_config.flakeScale;
     const float bgWindX = timeWindBase * windStrength * 0.42f;
     const float bgVyScale = fallSpeed * 0.56f;
     const float bgSizeMult = 0.78f * flakeScale;
 
-    const size_t flakeCount = m_particles.size();
+    const size_t flakeCount = static_cast<size_t>(std::clamp(
+        m_activeParticleCount, 0, static_cast<int>(m_particles.size())));
     m_instances.resize(flakeCount + m_sparkles.size());
 
     for (size_t i = 0; i < flakeCount; ++i) {

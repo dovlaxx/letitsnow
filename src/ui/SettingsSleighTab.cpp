@@ -109,5 +109,66 @@ void SettingsDialog::buildSleighGiftsPage(QVBoxLayout *catSleighGifts)
         [](const SnowConfig &c, const SnowConfig &d) { return std::abs(c.giftFallSpeed - d.giftFallSpeed) > 0.005f; },
         [](SnowConfig &c) { c.giftFallSpeed = SnowConfig{}.giftFallSpeed; },
         true);
+
+    m_armSnowballBtn = new QPushButton(QStringLiteral("Arm Now"), this);
+    m_armSnowballBtn->setAutoDefault(false);
+    m_armSnowballBtn->setDefault(false);
+    m_armSnowballBtn->setToolTip(QStringLiteral("Arm snowball throwing right now (right-click anywhere on screen to disarm)."));
+    connect(m_armSnowballBtn, &QPushButton::clicked, this, &SettingsDialog::armSnowballRequested);
+
+    QVBoxLayout *snowballCard = makeSection(catSleighGifts, QStringLiteral("Snowball"), m_armSnowballBtn);
+    addSwitchRow(
+        3, snowballCard,
+        QStringLiteral("Throw snowballs"),
+        QStringLiteral("Arm slingshot snowball throwing from the tray menu or D-Bus action"),
+        QStringLiteral("Enables armed snowball throwing via the tray toggle or D-Bus action; overlay stays click-through while disarmed."),
+        QStringLiteral("snowball throw slingshot arm projectile"),
+        &m_snowballCheck,
+        [](const SnowConfig &c, const SnowConfig &d) { return c.snowballEnabled != d.snowballEnabled; },
+        [](SnowConfig &c) { c.snowballEnabled = SnowConfig{}.snowballEnabled; });
+
+    m_snowballScaleRow = addSliderRow(
+        3, snowballCard,
+        QStringLiteral("Snowball size"),
+        QString(),
+        QStringLiteral("Scales the radius of thrown snowballs (0.50x\u20132.00x)."),
+        QStringLiteral("snowball size scale radius"),
+        50, 200, &m_snowballScaleSlider, &m_snowballScaleLabel,
+        [](const SnowConfig &c, const SnowConfig &d) { return std::abs(c.snowballScale - d.snowballScale) > 0.005f; },
+        [](SnowConfig &c) { c.snowballScale = SnowConfig{}.snowballScale; },
+        false, true);
+
+    m_snowballThrowSpeedRow = addSliderRow(
+        3, snowballCard,
+        QStringLiteral("Throw speed"),
+        QString(),
+        QStringLiteral("Scales the launch velocity of slingshot snowballs (0.50x\u20132.00x)."),
+        QStringLiteral("snowball throw speed velocity launch"),
+        50, 200, &m_snowballThrowSpeedSlider, &m_snowballThrowSpeedLabel,
+        [](const SnowConfig &c, const SnowConfig &d) { return std::abs(c.snowballThrowSpeed - d.snowballThrowSpeed) > 0.005f; },
+        [](SnowConfig &c) { c.snowballThrowSpeed = SnowConfig{}.snowballThrowSpeed; },
+        false, true);
+
+    m_snowballCooldownMsRow = addSliderRow(
+        3, snowballCard,
+        QStringLiteral("Cooldown"),
+        QString(),
+        QStringLiteral("Minimum delay between consecutive snowball throws in milliseconds (100\u20132000 ms)."),
+        QStringLiteral("snowball cooldown delay milliseconds rate"),
+        100, 2000, &m_snowballCooldownMsSlider, &m_snowballCooldownMsLabel,
+        [](const SnowConfig &c, const SnowConfig &d) { return c.snowballCooldownMs != d.snowballCooldownMs; },
+        [](SnowConfig &c) { c.snowballCooldownMs = SnowConfig{}.snowballCooldownMs; },
+        false, true);
+
+    m_snowballArmTimeoutSecRow = addSliderRow(
+        3, snowballCard,
+        QStringLiteral("Auto-disarm after"),
+        QString(),
+        QStringLiteral("Seconds before armed snowball mode disarms automatically (5\u201360 s)."),
+        QStringLiteral("snowball disarm timeout seconds auto"),
+        5, 60, &m_snowballArmTimeoutSecSlider, &m_snowballArmTimeoutSecLabel,
+        [](const SnowConfig &c, const SnowConfig &d) { return c.snowballArmTimeoutSec != d.snowballArmTimeoutSec; },
+        [](SnowConfig &c) { c.snowballArmTimeoutSec = SnowConfig{}.snowballArmTimeoutSec; },
+        true, true);
     catSleighGifts->addStretch(1);
 }

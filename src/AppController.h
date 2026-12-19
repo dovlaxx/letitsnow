@@ -6,8 +6,11 @@
 #include "IdleMonitor.h"
 #include "OverlayWindow.h"
 #include "SettingsDialog.h"
+#include "Snowball.h"
 #include "TextureManager.h"
 #include "TrayController.h"
+#include "WeatherModifiers.h"
+#include "WeatherService.h"
 #include "WlrootsBridge.h"
 
 #include <QColor>
@@ -27,6 +30,7 @@
 class AppController : public QObject
 {
     Q_OBJECT
+    friend class TestAppController;
 
 public:
     explicit AppController(QObject *parent = nullptr);
@@ -65,14 +69,18 @@ private Q_SLOTS:
     void onConfigChanged(const SnowConfig &newConfig);
     void onStartSleighFlight();
     void onFinishSleighFlight();
+    void setSnowballArmed(bool armed);
 
 private:
+    void syncSnowballConfigToController();
+    void advanceSnowballArmClock();
     void applyWeatherPresetMerged(const SnowConfig &preset);
-    static void preserveScheduleFields(SnowConfig &target, const SnowConfig &source);
     SnowConfig effectiveOverlayConfig() const;
     void createOverlayForScreen(QScreen *screen);
     void setupFileWatchers();
     void setupPowerAndGameModeMonitors();
+    void configureWeatherService();
+    void applyRealWeatherToOverlays();
     void ensureKWinBridgeLoaded();
     void unloadDynamicKWinBridge();
     void applyPowerProfileToOverlays();
@@ -104,6 +112,8 @@ private:
     WlrootsBridge m_wlrootsBridge;
     IdleMonitor m_idleMonitor;
     AudioReactiveMonitor m_audioMonitor;
+    WeatherService m_weatherService;
+    WeatherModifiers m_realWeatherModifiers;
     TrayController m_tray;
     std::unique_ptr<SettingsDialog> m_settingsDialog;
 
@@ -148,4 +158,9 @@ private:
     QTimer m_sleighWaitTimer;
     bool m_sleighLeftToRight = true;
     SleighFlightSpec m_sleighFlight;
+
+    // Armed snowball-throw state machine (tray / D-Bus / global shortcut).
+    SnowballArmController m_snowballArm;
+    QTimer m_snowballDisarmTimer;
+    QElapsedTimer m_snowballArmClock;
 };

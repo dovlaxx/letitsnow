@@ -16,6 +16,7 @@ find_package(Qt6 REQUIRED COMPONENTS
     Widgets
     OpenGL
     DBus
+    Network
 )
 
 find_package(LayerShellQt REQUIRED)
@@ -54,6 +55,7 @@ endif()
 
 add_library(linux_snow_core STATIC
     src/Config.h
+    src/ConfigLimits.h
     src/Config.cpp
     src/GpuEnv.h
     src/PlatformSupport.h
@@ -63,6 +65,9 @@ add_library(linux_snow_core STATIC
     src/WlrootsBridge.cpp
     src/SnowSimulation.h
     src/SnowSimulation.cpp
+    src/WeatherModifiers.h
+    src/Snowball.h
+    src/Snowball.cpp
 )
 
 target_include_directories(linux_snow_core PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/src)
@@ -96,11 +101,19 @@ set(LINUX_SNOW_SETTINGS_SOURCES
 
 qt_add_executable(linux-snow
     src/main.cpp
+    src/ConfigLimits.h
     src/CachedShaderProgram.h
     src/TextureManager.h
     src/TextureManager.cpp
     src/GpuComputeBackend.h
     src/GpuComputeBackend.cpp
+    src/AdaptiveQuality.h
+    src/AdaptiveQuality.cpp
+    src/WeatherCycle.h
+    src/WeatherCycle.cpp
+    src/WeatherService.h
+    src/WeatherService.cpp
+    src/WeatherModifiers.h
     src/IdleMonitor.h
     src/IdleMonitor.cpp
     src/AudioReactiveMonitor.h
@@ -108,6 +121,9 @@ qt_add_executable(linux-snow
     ${LINUX_SNOW_IDLE_PROTO_SOURCES}
     src/GiftHitWindow.h
     src/GiftHitWindow.cpp
+    src/SnowballCatcherWindow.h
+    src/SnowballCatcherWindow.cpp
+    src/FpsCapRamp.h
     src/OverlayWindow.h
     src/OverlayWindow.cpp
     ${LINUX_SNOW_SETTINGS_SOURCES}
@@ -128,6 +144,7 @@ target_link_libraries(linux-snow PRIVATE
     linux_snow_core
     Qt6::Widgets
     Qt6::OpenGL
+    Qt6::Network
     LayerShellQt::Interface
 )
 target_compile_definitions(linux-snow PRIVATE
@@ -153,17 +170,39 @@ else()
     target_compile_definitions(linux-snow PRIVATE LINUX_SNOW_LAYERSHELL_6_6=0)
 endif()
 
+configure_file(
+    "${CMAKE_CURRENT_SOURCE_DIR}/packaging/linux-snow.service"
+    "${CMAKE_CURRENT_BINARY_DIR}/linux-snow.service"
+    @ONLY
+)
+
 install(TARGETS linux-snow RUNTIME DESTINATION bin)
 install(DIRECTORY assets kwin-bridge DESTINATION share/linux-snow)
 install(FILES resources/linux-snow.desktop DESTINATION share/applications)
 install(FILES resources/linux-snow.svg DESTINATION share/icons/hicolor/scalable/apps)
 install(FILES resources/io.github.linuxsnow.Overlay.metainfo.xml DESTINATION share/metainfo)
-install(FILES packaging/linux-snow.service DESTINATION lib/systemd/user)
+install(FILES "${CMAKE_CURRENT_BINARY_DIR}/linux-snow.service" DESTINATION lib/systemd/user)
+# Keep ExecStart aligned with an install-time `cmake --install --prefix` override as well.
+install(CODE [=[
+    set(_linux_snow_unit "$ENV{DESTDIR}${CMAKE_INSTALL_PREFIX}/lib/systemd/user/linux-snow.service")
+    if(EXISTS "${_linux_snow_unit}")
+        file(READ "${_linux_snow_unit}" _linux_snow_unit_contents)
+        string(REGEX REPLACE "ExecStart=[^\n]*"
+            "ExecStart=${CMAKE_INSTALL_PREFIX}/bin/linux-snow"
+            _linux_snow_unit_contents "${_linux_snow_unit_contents}")
+        file(WRITE "${_linux_snow_unit}" "${_linux_snow_unit_contents}")
+    endif()
+]=])
 
 if(BUILD_TESTING)
     enable_testing()
     find_package(Qt6 REQUIRED COMPONENTS Test)
-    qt_add_executable(linux-snow-tests tests/test_snow.cpp)
+    qt_add_executable(linux-snow-tests
+        tests/test_snow.cpp
+        src/ConfigLimits.h
+        src/FpsCapRamp.h
+        src/WeatherModifiers.h
+    )
     target_link_libraries(linux-snow-tests PRIVATE
         linux_snow_core
         Qt6::Test
@@ -217,4 +256,127 @@ if(BUILD_TESTING)
     )
     add_test(NAME linux-snow-gui-tests COMMAND linux-snow-gui-tests)
     set_tests_properties(linux-snow-gui-tests PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
+
+    # Standalone units (3.2 / 3.3 / 3.1). They deliberately do NOT link linux_snow_core so
+    # their targets stay buildable while other lanes are mid-edit on core sources.
+    qt_add_executable(linux-snow-adaptive-quality-tests
+        tests/test_adaptive_quality.cpp
+        src/ConfigLimits.h
+        src/AdaptiveQuality.h
+        src/AdaptiveQuality.cpp
+    )
+    target_include_directories(linux-snow-adaptive-quality-tests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
+    target_link_libraries(linux-snow-adaptive-quality-tests PRIVATE
+        Qt6::Core
+        Qt6::Test
+    )
+    target_compile_options(linux-snow-adaptive-quality-tests PRIVATE
+        -Wall
+        -Wextra
+        -Wpedantic
+    )
+    add_test(NAME adaptive_quality COMMAND linux-snow-adaptive-quality-tests)
+
+    qt_add_executable(linux-snow-weather-service-tests
+        tests/test_weather_service.cpp
+        src/ConfigLimits.h
+        src/WeatherService.h
+        src/WeatherService.cpp
+    )
+    target_include_directories(linux-snow-weather-service-tests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
+    target_link_libraries(linux-snow-weather-service-tests PRIVATE
+        Qt6::Core
+        Qt6::Network
+        Qt6::Test
+    )
+    target_compile_options(linux-snow-weather-service-tests PRIVATE
+        -Wall
+        -Wextra
+        -Wpedantic
+    )
+    add_test(NAME weather_service COMMAND linux-snow-weather-service-tests)
+
+    qt_add_executable(linux-snow-weather-cycle-tests
+        tests/test_weather_cycle.cpp
+        src/ConfigLimits.h
+        src/WeatherCycle.h
+        src/WeatherCycle.cpp
+    )
+    target_include_directories(linux-snow-weather-cycle-tests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
+    target_link_libraries(linux-snow-weather-cycle-tests PRIVATE
+        Qt6::Core
+        Qt6::Test
+    )
+    target_compile_options(linux-snow-weather-cycle-tests PRIVATE
+        -Wall
+        -Wextra
+        -Wpedantic
+    )
+    add_test(NAME weather_cycle COMMAND linux-snow-weather-cycle-tests)
+
+    qt_add_executable(linux-snow-app-tests
+        tests/test_app_controller.cpp
+        src/ConfigLimits.h
+        src/CachedShaderProgram.h
+        src/TextureManager.h
+        src/TextureManager.cpp
+        src/GpuComputeBackend.h
+        src/GpuComputeBackend.cpp
+        src/AdaptiveQuality.h
+        src/AdaptiveQuality.cpp
+        src/WeatherCycle.h
+        src/WeatherCycle.cpp
+        src/WeatherService.h
+        src/WeatherService.cpp
+        src/WeatherModifiers.h
+        src/IdleMonitor.h
+        src/IdleMonitor.cpp
+        src/AudioReactiveMonitor.h
+        src/AudioReactiveMonitor.cpp
+        ${LINUX_SNOW_IDLE_PROTO_SOURCES}
+        src/GiftHitWindow.h
+        src/GiftHitWindow.cpp
+        src/SnowballCatcherWindow.h
+        src/SnowballCatcherWindow.cpp
+        src/FpsCapRamp.h
+        src/OverlayWindow.h
+        src/OverlayWindow.cpp
+        ${LINUX_SNOW_SETTINGS_SOURCES}
+        src/TrayController.h
+        src/TrayController.cpp
+        src/AppController.h
+        src/AppController.cpp
+        resources/resources.qrc
+    )
+    qt_add_resources(linux-snow-app-tests "kwin_bridge_res"
+        PREFIX "/kwin-bridge"
+        BASE "${CMAKE_CURRENT_SOURCE_DIR}/kwin-bridge/contents/code"
+        FILES "${CMAKE_CURRENT_SOURCE_DIR}/kwin-bridge/contents/code/main.js"
+    )
+    target_include_directories(linux-snow-app-tests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
+    target_link_libraries(linux-snow-app-tests PRIVATE
+        linux_snow_core
+        Qt6::Widgets
+        Qt6::OpenGL
+        Qt6::Network
+        Qt6::Test
+        LayerShellQt::Interface
+    )
+    target_compile_definitions(linux-snow-app-tests PRIVATE
+        LINUX_SNOW_HAS_WAYLAND_IDLE=${LINUX_SNOW_HAS_WAYLAND_IDLE}
+    )
+    if(LINUX_SNOW_HAS_WAYLAND_IDLE)
+        target_include_directories(linux-snow-app-tests PRIVATE "${CMAKE_CURRENT_BINARY_DIR}")
+        target_link_libraries(linux-snow-app-tests PRIVATE PkgConfig::WAYLAND_CLIENT)
+    endif()
+    if(LINUX_SNOW_HAS_PIPEWIRE)
+        target_link_libraries(linux-snow-app-tests PRIVATE PkgConfig::PIPEWIRE)
+    endif()
+    target_compile_options(linux-snow-app-tests PRIVATE
+        -Wall
+        -Wextra
+        -Wpedantic
+    )
+    add_test(NAME app_controller COMMAND linux-snow-app-tests)
+    set_tests_properties(app_controller PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
 endif()

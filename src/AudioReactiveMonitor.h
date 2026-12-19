@@ -18,18 +18,8 @@ public:
     void setActive(bool active);
     void setSensitivity(float sensitivity);
 
-    bool isActive() const { return m_active; }
     float level() const { return m_level.load(std::memory_order_relaxed); }
     float bass() const { return m_bass.load(std::memory_order_relaxed); }
-
-    static constexpr bool isSupported()
-    {
-#if LINUX_SNOW_HAS_PIPEWIRE
-        return true;
-#else
-        return false;
-#endif
-    }
 
     // Real-time stream callback entry point
     void handleProcess();

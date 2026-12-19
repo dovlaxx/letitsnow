@@ -18,8 +18,11 @@ public:
 
     void show();
     void setPaused(bool paused);
+    void setStatusSummary(const QString &summary);
     void showErrorNotification(const QString &title, const QString &message);
+    void clearError();
     void syncConfig(const SnowConfig &config);
+    void setSnowballState(bool enabled, bool armed);
     void reloadCustomPresets();
     static void ensureDesktopIconRegistered();
     static QIcon createSnowflakeTrayIcon();
@@ -32,6 +35,7 @@ Q_SIGNALS:
     void triggerReindeerRequested();
     void triggerGustRequested();
     void reloadAssetsRequested();
+    void snowballArmToggled(bool armed);
     void presetSelected(const SnowConfig &preset);
     void customPresetSelected(const QString &name);
     void vsyncToggled(bool enabled);
@@ -40,10 +44,16 @@ Q_SIGNALS:
     void quitRequested();
 
 private:
+    void updateToolTip();
+
     QString m_errorText;
+    QString m_statusSummary;
+    bool m_paused = false;
+    bool m_snowballArmed = false;
     std::unique_ptr<QSystemTrayIcon> m_trayIcon;
     std::unique_ptr<QMenu> m_menu;
     QAction *m_pauseAction = nullptr;
+    QAction *m_snowballAction = nullptr;
     QAction *m_vsyncAction = nullptr;
     QAction *m_perfDebugAction = nullptr;
     QActionGroup *m_fpsGroup = nullptr;

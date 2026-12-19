@@ -1,6 +1,7 @@
 #include "OverlayWindow.h"
 #include "AudioReactiveMonitor.h"
 #include "GiftHitWindow.h"
+#include "SnowballCatcherWindow.h"
 
 #include <LayerShellQt/Window>
 #include <QDebug>
@@ -152,6 +153,10 @@ OverlayWindow::~OverlayWindow()
     disconnect(m_screenGeoConn);
     disconnect(m_screenHzConn);
     m_giftHitWindow.reset();
+    if (m_snowballCatcher) {
+        m_snowballCatcher->setActive(false);
+        m_snowballCatcher.reset();
+    }
     destroyGLResources();
 }
 
@@ -283,6 +288,9 @@ void OverlayWindow::onScreenGeometryChanged(const QRect &geometry)
 {
     setGeometry(geometry);
     m_simulation.resize(QRectF(geometry));
+    if (m_snowballCatcher) {
+        m_snowballCatcher->syncGeometry();
+    }
     if (!m_suppressed && isVisible()) {
         update();
     }
@@ -298,10 +306,28 @@ void OverlayWindow::applyConfig(const SnowConfig &config)
     const bool vsyncChanged = (m_config.vsyncEnabled != config.vsyncEnabled);
     const bool maxFpsChanged = (m_config.maxFps != config.maxFps);
     const bool perfChanged = (m_config.perfDebugEnabled != config.perfDebugEnabled);
+    const bool prevAdaptiveEnabled = m_config.adaptiveQualityEnabled;
     m_config = config;
+    updateFpsCapRamp(0.0f);
     const bool layerChanged = (prevBehind != effectiveBehindWindows());
     const bool decorChanged = (prevDecorHere != effectiveDrawDecorHere());
     updateAccentFlag();
+    {
+        WeatherCycleConfig cycleCfg;
+        cycleCfg.enabled = m_config.weatherCycleEnabled;
+        cycleCfg.periodMinutes = static_cast<float>(m_config.weatherCyclePeriodMin);
+        cycleCfg.intensityScale = m_config.weatherIntensityScale;
+        cycleCfg.allowBlizzard = m_config.weatherAllowBlizzard;
+        m_weatherCycle.setConfig(cycleCfg);
+
+        AdaptiveQualityConfig aqCfg;
+        aqCfg.minScale = m_config.adaptiveQualityMinScale;
+        aqCfg.sensitivity = m_config.adaptiveQualitySensitivity;
+        m_adaptiveQuality.setConfig(aqCfg);
+        if (prevAdaptiveEnabled != m_config.adaptiveQualityEnabled) {
+            m_adaptiveQuality.reset();
+        }
+    }
     m_simulation.applyConfig(config);
     if (vsyncChanged || maxFpsChanged) {
         m_noVsyncNextDeadlineNs = 0;
@@ -337,6 +363,10 @@ void OverlayWindow::applyConfig(const SnowConfig &config)
     if (!m_config.giftClickEnabled && m_giftHitWindow && m_giftHitWindow->isVisible()) {
         m_giftHitWindow->hide();
     }
+    if (!m_config.snowballEnabled) {
+        m_snowballArmed = false;
+    }
+    updateSnowballCatcher();
     if (accentChanged && m_glInitialized) {
         m_staticBaked = false;
     }
@@ -367,6 +397,7 @@ void OverlayWindow::setPowerProfile(float densityScale, int fpsCap)
     const bool capChanged = (m_targetFpsCap != nextCap);
     m_simulation.setDensityScale(densityScale);
     m_targetFpsCap = nextCap;
+    updateFpsCapRamp(0.0f);
     m_noVsyncNextDeadlineNs = 0;
     if ((effectiveFpsCap() == 0 || capChanged) && m_throttleTimer.isActive()) {
         m_throttleTimer.stop();
@@ -380,7 +411,20 @@ void OverlayWindow::setPowerProfile(float densityScale, int fpsCap)
     }
 }
 
-int OverlayWindow::effectiveFpsCap() const
+void OverlayWindow::setIdleThrottleActive(bool active)
+{
+    m_idleThrottleActive = active;
+}
+
+void OverlayWindow::setRealWeatherModifiers(const WeatherModifiers &modifiers)
+{
+    m_realWeatherModifiers = clampWeatherModifiers(modifiers);
+    if (m_paused && !m_suppressed && isVisible()) {
+        update();
+    }
+}
+
+int OverlayWindow::desiredFpsCap() const
 {
     const int userCap = std::max(0, m_config.maxFps);
     const int powerCap = std::max(0, m_targetFpsCap);
@@ -388,6 +432,18 @@ int OverlayWindow::effectiveFpsCap() const
         return std::min(userCap, powerCap);
     }
     return std::max(userCap, powerCap);
+}
+
+void OverlayWindow::updateFpsCapRamp(float dt)
+{
+    (void)m_fpsCapRamp.update(static_cast<double>(dt),
+                              desiredFpsCap(),
+                              m_cachedRefreshHz);
+}
+
+int OverlayWindow::effectiveFpsCap() const
+{
+    return m_fpsCapRamp.effectiveCapFps();
 }
 
 float OverlayWindow::activeBrightness() const
@@ -489,6 +545,8 @@ void OverlayWindow::setPaused(bool paused)
     m_perf.hasLastSwapSample = false;
     m_perfLastWasWatchdog = false;
     if (m_paused) {
+        m_lastCpuWorkMs = 0.0f;
+        m_lastGpuWorkMs = 0.0f;
         if (m_sleighFlight.active) {
             m_sleighPauseStartNs = steadyNowNs();
         }
@@ -497,7 +555,9 @@ void OverlayWindow::setPaused(bool paused)
         if (m_giftHitWindow && m_giftHitWindow->isVisible()) {
             m_giftHitWindow->hide();
         }
+        updateSnowballCatcher();
     } else {
+        updateSnowballCatcher();
         if (m_sleighPauseStartNs != 0) {
             const qint64 nowEpochNs = steadyNowNs();
             if (nowEpochNs > m_sleighPauseStartNs) {
@@ -528,16 +588,22 @@ void OverlayWindow::setSuppressed(bool suppressed)
     m_perf.hasLastSwapSample = false;
     m_perfLastWasWatchdog = false;
     if (m_suppressed) {
+        m_lastCpuWorkMs = 0.0f;
+        m_lastGpuWorkMs = 0.0f;
         m_throttleTimer.stop();
         m_frameWatchdog.stop();
         if (m_giftHitWindow && m_giftHitWindow->isVisible()) {
             m_giftHitWindow->hide();
         }
+        updateSnowballCatcher();
         if (isVisible()) {
             update(); // Immediately render cleared transparent frame without hide/show animation
         }
     } else if (isVisible() && !m_paused) {
+        updateSnowballCatcher();
         requestUpdate();
+    } else {
+        updateSnowballCatcher();
     }
 }
 
@@ -588,6 +654,27 @@ void OverlayWindow::reloadTextures()
     }
 }
 
+void OverlayWindow::setSnowballArmed(bool armed)
+{
+    if (!m_config.snowballEnabled) {
+        armed = false;
+    }
+    m_snowballArmed = armed;
+    updateSnowballCatcher();
+}
+
+void OverlayWindow::throwSnowball(const SnowballLaunch &launch)
+{
+    if (!m_config.snowballEnabled || m_paused || m_suppressed) {
+        return;
+    }
+    if (m_simulation.throwSnowball(launch)) {
+        if (!m_paused && !m_suppressed && isVisible()) {
+            requestUpdate();
+        }
+    }
+}
+
 bool OverlayWindow::event(QEvent *e)
 {
     if (m_glContextFailed &&
@@ -605,6 +692,7 @@ void OverlayWindow::showEvent(QShowEvent *event)
     bindScreenSignals(activeScreen());
     setMask(QRegion());
     // GiftHitWindow is created lazily on first hover in updateGiftHitWindow().
+    updateSnowballCatcher();
     if (!m_paused && !m_suppressed) {
         m_hasLastFrame = false;
         m_hasLastSwap = false;
@@ -612,6 +700,12 @@ void OverlayWindow::showEvent(QShowEvent *event)
         m_lastSwapStalled = false;
         requestUpdate();
     }
+}
+
+void OverlayWindow::hideEvent(QHideEvent *event)
+{
+    QOpenGLWindow::hideEvent(event);
+    updateSnowballCatcher();
 }
 
 void OverlayWindow::resizeEvent(QResizeEvent *event)
@@ -846,6 +940,29 @@ void OverlayWindow::initializeGL()
                               static_cast<const char *>(nullptr) + offsetof(SnowInstanceData, alpha));
         glVertexAttribDivisor(2, 1);
     }
+
+    // Minimal instance stream for window slide-off snow clumps; reuses the snow shader pass.
+    glGenVertexArrays(1, &m_clumpVao);
+    glGenBuffers(1, &m_clumpVbo);
+    glBindVertexArray(m_clumpVao);
+    glBindBuffer(GL_ARRAY_BUFFER, m_quadVbo);
+    glEnableVertexAttribArray(0);
+    glVertexAttribPointer(0, 2, GL_FLOAT, GL_FALSE, 2 * sizeof(float), nullptr);
+    glBindBuffer(GL_ARRAY_BUFFER, m_clumpVbo);
+    glBufferData(GL_ARRAY_BUFFER,
+                 static_cast<GLsizeiptr>((SnowSimulation::kMaxSnowClumps +
+                                          SnowballPhysics::kMaxSnowballs) *
+                                         sizeof(SnowInstanceData)),
+                 nullptr,
+                 GL_STREAM_DRAW);
+    glEnableVertexAttribArray(1);
+    glVertexAttribPointer(1, 4, GL_FLOAT, GL_FALSE, sizeof(SnowInstanceData),
+                          reinterpret_cast<void *>(0));
+    glVertexAttribDivisor(1, 1);
+    glEnableVertexAttribArray(2);
+    glVertexAttribPointer(2, 4, GL_FLOAT, GL_FALSE, sizeof(SnowInstanceData),
+                          static_cast<const char *>(nullptr) + offsetof(SnowInstanceData, alpha));
+    glVertexAttribDivisor(2, 1);
 
     glGenVertexArrays(1, &m_simpleVao);
     glBindVertexArray(m_simpleVao);
@@ -1691,7 +1808,20 @@ void OverlayWindow::drawSnowmanPass(float viewW, float viewH, float windBias)
     m_treeProgram->setUniformValue("uFlipX", onLeft ? 1.0f : -1.0f);
     m_treeProgram->setUniformValue("uHasTreeTex", 0);
     m_treeProgram->setUniformValue("uRenderPass", 3);
-    m_treeProgram->setUniformValue("uWindBias", m_config.snowmanWindEnabled ? windBias : 0.0f);
+    float effectiveWind = m_config.snowmanWindEnabled ? windBias : 0.0f;
+    bool cursorActive = false;
+    float cx = 0.0f, cy = 0.0f, cvx = 0.0f, cvy = 0.0f;
+    m_simulation.queryCursorState(cursorActive, cx, cy, cvx, cvy);
+    if (cursorActive && m_config.snowmanWindEnabled) {
+        const float dx = cx - centerX;
+        const float dy = cy - centerY;
+        const float dist = std::hypot(dx, dy);
+        if (dist < 110.0f) {
+            const float push = (1.0f - dist / 110.0f);
+            effectiveWind += ((dx >= 0.0f) ? -1.0f : 1.0f) * 28.0f * push;
+        }
+    }
+    m_treeProgram->setUniformValue("uWindBias", effectiveWind);
 
     glDrawArrays(GL_TRIANGLES, 0, 6);
 }
@@ -1710,8 +1840,10 @@ void OverlayWindow::drawCornerFrostPass(float viewW, float viewH)
     m_frostProgram->setUniformValue("uViewportSize", QVector2D(viewW, viewH));
     m_frostProgram->setUniformValue("uSize", QVector2D(cornerSize, cornerSize));
     m_frostProgram->setUniformValue("uFlipX", 1.0f);
+    const float detailScale = std::clamp(m_weatherModifiers.decorationDetailScale, 0.1f, 1.0f);
     m_frostProgram->setUniformValue("uOpacity",
-                                    std::clamp(m_config.cornerFrostOpacity, 0.0f, 1.0f) * activeBrightness());
+                                    std::clamp(m_config.cornerFrostOpacity, 0.0f, 1.0f) *
+                                        detailScale * activeBrightness());
     m_frostProgram->setUniformValue("uTime", m_simulation.shaderTime());
 
     const std::array<std::pair<QVector2D, float>, 4> corners = {{
@@ -1761,6 +1893,10 @@ void OverlayWindow::drawIciclesPass(float viewW, float viewH)
     m_iciclesProgram->setUniformValue("uFlipX", 1.0f);
     m_iciclesProgram->setUniformValue("uTime", m_simulation.shaderTime());
     m_iciclesProgram->setUniformValue("uBrightness", activeBrightness());
+    m_iciclesProgram->setUniformValue("uWindBias", m_smoothedWindBias);
+    m_iciclesProgram->setUniformValue(
+        "uMeltBoost",
+        std::max(0.0f, m_simulation.postGustMeltMultiplier() - 1.0f));
 
     glBindVertexArray(m_simpleVao);
     if (topGrowth > 0.02f) {
@@ -1906,12 +2042,46 @@ int OverlayWindow::updateGiftHitWindow()
     return hoveredIdx;
 }
 
+void OverlayWindow::ensureSnowballCatcher()
+{
+    if (!m_snowballCatcher) {
+        m_snowballCatcher = std::make_unique<SnowballCatcherWindow>(
+            activeScreen(),
+            [this](const QPointF &pos) {
+                Q_EMIT snowballGesturePressed(pos, QSizeF(width(), height()));
+            },
+            [this](const QPointF &pos) { Q_EMIT snowballGestureMoved(pos); },
+            [this](const QPointF &pos) { Q_EMIT snowballGestureReleased(pos); },
+            [this]() { Q_EMIT snowballGestureRightClicked(); });
+    }
+    m_snowballCatcher->setThrowSpeed(m_config.snowballThrowSpeed);
+}
+
+void OverlayWindow::updateSnowballCatcher()
+{
+    static const bool kIsOffscreen =
+        QGuiApplication::platformName().contains(QStringLiteral("offscreen"));
+    const bool active = m_snowballArmed && m_config.snowballEnabled && !m_paused &&
+                        !m_suppressed && isVisible() && !kIsOffscreen;
+    if (!active) {
+        if (m_snowballCatcher) {
+            m_snowballCatcher->setActive(false);
+        }
+        return;
+    }
+    ensureSnowballCatcher();
+    m_snowballCatcher->setActive(true);
+}
+
 void OverlayWindow::drawAllLightsEdges(float viewW, float viewH, bool drawMonitorEdges)
 {
     const bool hasMonitorLights = drawMonitorEdges &&
                                   (m_config.lightsTop || m_config.lightsBottom ||
                                    m_config.lightsLeft || m_config.lightsRight);
-    const bool hasActiveWinLights = m_config.activeWindowLightsEnabled;
+    const bool hasActiveWinLights =
+        m_config.activeWindowLightsEnabled &&
+        m_activeLightsFade > 0.01f &&
+        m_weatherModifiers.decorationDetailScale >= 0.75f;
     if (!m_lightsProgram || (!hasMonitorLights && !hasActiveWinLights)) {
         return;
     }
@@ -2001,6 +2171,7 @@ void OverlayWindow::drawAllLightsEdges(float viewW, float viewH, bool drawMonito
                 continue;
             }
             m_lightsProgram->setUniformValue("uRotation", 0.0f);
+            m_lightsProgram->setUniformValue("uBrightness", activeBrightness() * m_activeLightsFade);
             m_lightsProgram->setUniformValue("uWindBias", baseWind * 0.65f);
             // Only reserve space on sides that actually have close/minimize/maximize buttons.
             // If no buttons exist on a side, allow the lights to span cleanly to that edge.
@@ -2116,7 +2287,8 @@ void OverlayWindow::paintGL()
     }
 
     const bool perfDbg = m_config.perfDebugEnabled;
-    const qint64 paintStartNs = perfDbg ? m_frameTimer.nsecsElapsed() : 0;
+    const bool measureWork = perfDbg || m_config.adaptiveQualityEnabled;
+    const qint64 paintStartNs = measureWork ? m_frameTimer.nsecsElapsed() : 0;
     const bool triggeredByWatchdog = m_perfLastWasWatchdog;
     m_perfLastWasWatchdog = false;
 
@@ -2142,37 +2314,77 @@ void OverlayWindow::paintGL()
     const bool hadLastFrame = m_hasLastFrame;
     const qint64 prevFrameNs = m_lastFrameNs;
     float dt = 0.0f;
+    constexpr float kMaxFrameDtSec = 0.1f; // Matches SnowSimulation::step()'s own clamp
+    constexpr float kStallGapSec = 0.25f;  // Compositor stall / TabBox guard threshold
     if (m_hasLastFrame && !m_paused) {
         const int activeCapForDt = effectiveFpsCap();
         const double nominalHz = (activeCapForDt > 0)
                                      ? static_cast<double>(activeCapForDt)
                                      : m_cachedRefreshHz;
         const float nominalDt = 1.0f / static_cast<float>(std::max(30.0, nominalHz));
-        const float maxStepSec = std::clamp(nominalDt * 2.0f, 0.014f, 0.025f);
+        const float stallStepSec = std::clamp(nominalDt * 2.0f, 0.014f, 0.025f);
         const float unclampedDt = static_cast<float>(std::max<qint64>(0, nowNs - m_lastFrameNs)) * 1e-9f;
-        if (unclampedDt > maxStepSec) {
+        if (unclampedDt > kStallGapSec) {
             // Compositor pause (e.g., KWin TabBox stall): clamp step tightly and keep m_smoothedDt clean.
             dt = (m_smoothedDt > 0.0f)
-                     ? std::min(maxStepSec, std::max(m_smoothedDt * 1.5f, nominalDt))
-                     : maxStepSec;
+                     ? std::min(stallStepSec, std::max(m_smoothedDt * 1.5f, nominalDt))
+                     : stallStepSec;
         } else {
-            if (m_smoothedDt > 0.0f && std::abs(unclampedDt - m_smoothedDt) < 0.0045f) {
-                m_smoothedDt = m_smoothedDt * 0.35f + unclampedDt * 0.65f;
+            const float clampedDt = std::min(unclampedDt, kMaxFrameDtSec);
+            if (m_smoothedDt > 0.0f && std::abs(clampedDt - m_smoothedDt) < 0.0045f) {
+                m_smoothedDt = m_smoothedDt * 0.35f + clampedDt * 0.65f;
             } else {
-                m_smoothedDt = unclampedDt;
+                m_smoothedDt = clampedDt;
             }
             dt = m_smoothedDt;
         }
     } else {
         m_smoothedDt = 0.0f;
     }
+    const int simSubsteps = std::clamp(static_cast<int>(std::ceil(dt / 0.017f)), 1, 6);
     m_lastFrameNs = nowNs;
     m_hasLastFrame = true;
+    updateFpsCapRamp(dt);
     if (hadLastFrame && !m_paused) {
         const double rawIntervalMs = static_cast<double>(std::max<qint64>(0, nowNs - prevFrameNs)) * 1e-6;
         m_recentAvgIntervalMs = (m_recentAvgIntervalMs > 0.0)
                                     ? (m_recentAvgIntervalMs * 0.85 + rawIntervalMs * 0.15)
                                     : rawIntervalMs;
+    }
+
+    // --- Wave 5: dynamic weather, adaptive quality, and real-weather composition ---
+    {
+        const float workMs = (!m_paused && hadLastFrame && dt > 0.0f)
+                                 ? std::max(m_lastCpuWorkMs, m_lastGpuWorkMs)
+                                 : 0.0f;
+        const int adaptiveCap = effectiveFpsCap();
+        const float adaptiveTargetHz =
+            (adaptiveCap > 0) ? static_cast<float>(adaptiveCap)
+                              : static_cast<float>(std::max(30.0, m_cachedRefreshHz));
+        const float targetFrameMs = 1000.0f / std::max(1.0f, adaptiveTargetHz);
+
+        const WeatherCycleMultipliers cycleMult = m_weatherCycle.update(dt);
+        WeatherModifiers dynamicMod;
+        dynamicMod.densityScale = cycleMult.densityScale;
+        dynamicMod.fallSpeedScale = cycleMult.fallSpeedScale;
+        dynamicMod.windScale = cycleMult.windScale;
+        dynamicMod.gustScale = cycleMult.gustScale;
+
+        AdaptiveQualityState adaptiveState;
+        if (m_config.adaptiveQualityEnabled) {
+            adaptiveState = m_adaptiveQuality.update(workMs, targetFrameMs,
+                                                     m_idleThrottleActive, dt);
+        } else {
+            // Keep the controller's idle guard/reset path fed even when disabled.
+            (void)m_adaptiveQuality.update(0.0f, targetFrameMs, m_idleThrottleActive, dt);
+            adaptiveState = AdaptiveQualityState{};
+        }
+        WeatherModifiers adaptiveMod;
+        adaptiveMod.densityScale = adaptiveState.densityScale;
+        adaptiveMod.decorationDetailScale = adaptiveState.decorationDetailScale;
+
+        m_weatherModifiers = composeModifiers(dynamicMod, m_realWeatherModifiers, adaptiveMod);
+        m_simulation.setWeatherModifiers(m_weatherModifiers);
     }
 
     const float targetDim = m_focusDimmed ? m_focusDimTarget : 1.0f;
@@ -2207,8 +2419,33 @@ void OverlayWindow::paintGL()
     }
 
     const bool drawDecorHere = effectiveDrawDecorHere();
+    const float decorationDetail =
+        std::clamp(m_weatherModifiers.decorationDetailScale, 0.1f, 1.0f);
     const bool allowActiveWinLights =
-        m_config.activeWindowLightsEnabled && (effectiveMonitorOverride().decorationsMode != 2);
+        m_config.activeWindowLightsEnabled && (effectiveMonitorOverride().decorationsMode != 2) &&
+        decorationDetail >= 0.75f;
+    bool hasVisibleActiveWin = false;
+    if (allowActiveWinLights) {
+        const float stripH = 38.0f * std::clamp(m_config.lightsScale, 0.5f, 2.0f);
+        for (const AccumSurface &surf : m_simulation.surfaces()) {
+            if (surf.kind == SurfaceKind::Window && surf.isActive &&
+                !surf.topExposedSpans.empty() && surf.width >= 60.0f &&
+                surf.localY >= -stripH && surf.localY <= viewH) {
+                hasVisibleActiveWin = true;
+                break;
+            }
+        }
+    }
+    const float targetLightsFade = hasVisibleActiveWin ? 1.0f : 0.0f;
+    if (dt > 0.0f && !m_paused && std::abs(m_activeLightsFade - targetLightsFade) > 0.002f) {
+        const float alpha = 1.0f - std::exp(-12.0f * dt);
+        m_activeLightsFade += (targetLightsFade - m_activeLightsFade) * alpha;
+        if (std::abs(m_activeLightsFade - targetLightsFade) < 0.005f) {
+            m_activeLightsFade = targetLightsFade;
+        }
+    } else if (m_paused || dt <= 0.0f) {
+        m_activeLightsFade = targetLightsFade;
+    }
     if ((drawDecorHere || allowActiveWinLights) && !m_staticBaked) {
         const bool needTreeBake =
             drawDecorHere &&
@@ -2225,37 +2462,51 @@ void OverlayWindow::paintGL()
     }
 
     bool gpuQueryStarted = false;
-    if (perfDbg) {
-        if (m_gpuQueries[0] == 0) {
-            glGenQueries(kGpuQueryRingSize, m_gpuQueries.data());
+    if (measureWork) {
+        if (!m_gpuTimerChecked) {
+            m_gpuTimerChecked = true;
+            while (glGetError() != GL_NO_ERROR) {
+            }
+            GLint counterBits = 0;
+            glGetQueryiv(GL_TIME_ELAPSED, GL_QUERY_COUNTER_BITS, &counterBits);
+            m_gpuTimerSupported = (counterBits > 0) && (glGetError() == GL_NO_ERROR);
+            if (m_gpuTimerSupported) {
+                glGenQueries(kGpuQueryRingSize, m_gpuQueries.data());
+            }
         }
-        const bool recordGpuSamples = (m_perf.windowStartNs != 0);
-        for (int i = 0; i < kGpuQueryRingSize; ++i) {
-            const int idx = (m_gpuQueryWriteIdx + i) % kGpuQueryRingSize;
-            const size_t sIdx = static_cast<size_t>(idx);
-            if (m_gpuQueryActive[sIdx]) {
-                GLint avail = GL_FALSE;
-                glGetQueryObjectiv(m_gpuQueries[sIdx], GL_QUERY_RESULT_AVAILABLE, &avail);
-                if (avail == GL_TRUE) {
-                    GLuint64 gpuNs = 0;
-                    glGetQueryObjectui64v(m_gpuQueries[sIdx], GL_QUERY_RESULT, &gpuNs);
-                    m_gpuQueryActive[sIdx] = false;
-                    if (recordGpuSamples) {
+        if (m_gpuTimerSupported) {
+            const bool recordGpuSamples = perfDbg && (m_perf.windowStartNs != 0);
+            for (int i = 0; i < kGpuQueryRingSize; ++i) {
+                const int idx = (m_gpuQueryWriteIdx + i) % kGpuQueryRingSize;
+                const size_t sIdx = static_cast<size_t>(idx);
+                if (m_gpuQueryActive[sIdx]) {
+                    GLint avail = GL_FALSE;
+                    glGetQueryObjectiv(m_gpuQueries[sIdx], GL_QUERY_RESULT_AVAILABLE, &avail);
+                    if (avail == GL_TRUE) {
+                        GLuint64 gpuNs = 0;
+                        glGetQueryObjectui64v(m_gpuQueries[sIdx], GL_QUERY_RESULT, &gpuNs);
+                        m_gpuQueryActive[sIdx] = false;
                         const double gpuMs = static_cast<double>(gpuNs) * 1e-6;
-                        m_perf.sumGpuMs += gpuMs;
-                        m_perf.maxGpuMs = std::max(m_perf.maxGpuMs, gpuMs);
-                        ++m_perf.gpuSamples;
+                        m_lastGpuWorkMs = static_cast<float>(gpuMs);
+                        if (recordGpuSamples) {
+                            m_perf.sumGpuMs += gpuMs;
+                            m_perf.maxGpuMs = std::max(m_perf.maxGpuMs, gpuMs);
+                            ++m_perf.gpuSamples;
+                        }
                     }
                 }
             }
+            const size_t wIdx = static_cast<size_t>(m_gpuQueryWriteIdx);
+            if (!m_gpuQueryActive[wIdx] && m_gpuQueries[wIdx] != 0) {
+                glBeginQuery(GL_TIME_ELAPSED, m_gpuQueries[wIdx]);
+                m_gpuQueryActive[wIdx] = true;
+                gpuQueryStarted = true;
+                m_gpuQueryWriteIdx = (m_gpuQueryWriteIdx + 1) % kGpuQueryRingSize;
+            }
         }
-        const size_t wIdx = static_cast<size_t>(m_gpuQueryWriteIdx);
-        if (!m_gpuQueryActive[wIdx] && m_gpuQueries[wIdx] != 0) {
-            glBeginQuery(GL_TIME_ELAPSED, m_gpuQueries[wIdx]);
-            m_gpuQueryActive[wIdx] = true;
-            gpuQueryStarted = true;
-            m_gpuQueryWriteIdx = (m_gpuQueryWriteIdx + 1) % kGpuQueryRingSize;
-        }
+    } else {
+        m_lastCpuWorkMs = 0.0f;
+        m_lastGpuWorkMs = 0.0f;
     }
 
     qint64 simNs = 0;
@@ -2316,15 +2567,16 @@ void OverlayWindow::paintGL()
         if (perfDbg) frostNs += m_frameTimer.nsecsElapsed() - t0;
 
         const float rawWindBias = std::clamp(
-            m_simulation.currentTimeWindBase() * m_config.windStrength,
+            m_simulation.currentTimeWindBase() * m_simulation.effectiveWindStrength(),
             -130.0f, 130.0f);
         if (dt > 0.0f && !m_paused) {
             const float windAlpha = 1.0f - std::exp(-1.6f * dt);
             m_smoothedWindBias += (rawWindBias - m_smoothedWindBias) * windAlpha;
         }
 
-        const bool drawTree = m_config.treeEnabled && m_treeProgram;
-        const bool drawSnowman = m_config.snowmanEnabled && m_treeProgram;
+        const bool drawTree = m_config.treeEnabled && m_treeProgram && decorationDetail >= 0.5f;
+        const bool drawSnowman =
+            m_config.snowmanEnabled && m_treeProgram && decorationDetail >= 0.75f;
         if (drawTree || drawSnowman) {
             m_treeProgram->bind();
             m_treeProgram->setUniformValue("uViewportSize", QVector2D(viewW, viewH));
@@ -2345,6 +2597,29 @@ void OverlayWindow::paintGL()
                 t0 = perfDbg ? m_frameTimer.nsecsElapsed() : 0;
                 drawSnowmanPass(viewW, viewH, m_smoothedWindBias);
                 if (perfDbg) snowmanNs += m_frameTimer.nsecsElapsed() - t0;
+            }
+
+            if (!m_paused && dt > 0.0f) {
+                m_decorPuffCooldown = std::max(0.0f, m_decorPuffCooldown - dt);
+                if (m_decorPuffCooldown <= 0.0f && m_simulation.currentGustFactor() > 0.58f) {
+                    const float scale = std::clamp(m_config.treeScale, 0.5f, 4.0f);
+                    const float groundY = std::clamp(m_simulation.bottomSurfaceY(), 120.0f, viewH);
+                    if (drawTree) {
+                        const float treeW = 112.0f * scale;
+                        const float tx = m_config.treeOnLeft ? (24.0f + treeW * 0.5f)
+                                                             : (viewW - 24.0f - treeW * 0.5f);
+                        m_simulation.spawnDecorPuff(tx, groundY - 90.0f * scale, treeW * 0.6f, 5);
+                    }
+                    if (drawSnowman) {
+                        const bool smLeft = (m_config.snowmanCorner == 1)
+                                                ? true
+                                                : ((m_config.snowmanCorner == 2) ? false : m_config.treeOnLeft);
+                        const float sx = smLeft ? (48.0f + 40.0f * scale)
+                                                : (viewW - 48.0f - 40.0f * scale);
+                        m_simulation.spawnDecorPuff(sx, groundY - 82.0f * scale, 32.0f * scale, 4);
+                    }
+                    m_decorPuffCooldown = 1.6f;
+                }
             }
 
             glBindVertexArray(0);
@@ -2416,7 +2691,7 @@ void OverlayWindow::paintGL()
         }
         const qint64 compStartNs = perfDbg ? m_frameTimer.nsecsElapsed() : 0;
         const bool ok = m_computeBackend->stepAndDraw(
-            dt, m_paused, viewW, viewH, m_config, m_sleigh, m_simulation,
+            dt, simSubsteps, m_paused, viewW, viewH, m_config, m_sleigh, m_simulation,
             m_computeHeightTex, m_computeHeightTexWidth,
             m_instanceVbos[computeSlot], m_instanceVboCapacities[computeSlot], m_snowVaos[computeSlot],
             [&, this](int surfCount) {
@@ -2448,8 +2723,13 @@ void OverlayWindow::paintGL()
             }
             if (!m_paused) {
                 const float simDt = (dt <= 0.0f) ? 0.008f : dt;
+                const int cpuSubsteps =
+                    std::clamp(static_cast<int>(std::ceil(simDt / 0.017f)), 1, 6);
+                const float cpuSubstepDt = simDt / static_cast<float>(cpuSubsteps);
                 t0 = perfDbg ? m_frameTimer.nsecsElapsed() : 0;
-                m_simulation.step(simDt, m_sleigh);
+                for (int sub = 0; sub < cpuSubsteps; ++sub) {
+                    m_simulation.step(cpuSubstepDt, m_sleigh);
+                }
                 if (perfDbg) simNs += m_frameTimer.nsecsElapsed() - t0;
             }
             renderCpuSnowAndMid();
@@ -2460,11 +2740,65 @@ void OverlayWindow::paintGL()
         }
     } else {
         if (!m_paused && dt > 0.0f) {
+            const float substepDt = dt / static_cast<float>(simSubsteps);
             t0 = perfDbg ? m_frameTimer.nsecsElapsed() : 0;
-            m_simulation.step(dt, m_sleigh);
+            for (int sub = 0; sub < simSubsteps; ++sub) {
+                m_simulation.step(substepDt, m_sleigh);
+            }
             if (perfDbg) simNs += m_frameTimer.nsecsElapsed() - t0;
         }
         renderCpuSnowAndMid();
+    }
+
+    // 3.4. Window slide-off snow clumps + snowballs (drawn via the instanced snow pass)
+    if ((!m_simulation.clumps().empty() || !m_simulation.snowballs().empty()) &&
+        m_clumpVao != 0 && m_clumpVbo != 0) {
+        const qint64 tClump = perfDbg ? m_frameTimer.nsecsElapsed() : 0;
+        constexpr size_t kMaxClumpInstances =
+            SnowSimulation::kMaxSnowClumps + SnowballPhysics::kMaxSnowballs;
+        std::array<SnowInstanceData, kMaxClumpInstances> clumpInstances{};
+        const size_t clumpCount =
+            std::min(m_simulation.clumps().size(), SnowSimulation::kMaxSnowClumps);
+        for (size_t i = 0; i < clumpCount; ++i) {
+            const SnowClump &c = m_simulation.clumps()[i];
+            SnowInstanceData &inst = clumpInstances[i];
+            inst.x = c.x;
+            inst.y = c.y;
+            inst.size = c.size;
+            inst.rotation = c.rotation;
+            inst.alpha = 0.90f;
+            inst.softness = 0.72f;
+            inst.spriteIndex = c.spriteIndex;
+            inst.depth = 0.85f;
+        }
+        const size_t snowballCount = std::min(
+            m_simulation.snowballs().size(),
+            SnowballPhysics::kMaxSnowballs);
+        for (size_t i = 0; i < snowballCount; ++i) {
+            const Snowball &b = m_simulation.snowballs()[i];
+            SnowInstanceData &inst = clumpInstances[clumpCount + i];
+            inst.x = b.x;
+            inst.y = b.y;
+            inst.size = b.radius * 2.0f;
+            inst.rotation = b.rotation;
+            inst.alpha = 0.96f;
+            inst.softness = 0.68f;
+            inst.spriteIndex = b.spriteIndex;
+            inst.depth = 0.90f;
+        }
+        const size_t instanceCount = clumpCount + snowballCount;
+        glBindBuffer(GL_ARRAY_BUFFER, m_clumpVbo);
+        glBufferData(GL_ARRAY_BUFFER,
+                     static_cast<GLsizeiptr>(kMaxClumpInstances * sizeof(SnowInstanceData)),
+                     nullptr,
+                     GL_STREAM_DRAW);
+        glBufferSubData(GL_ARRAY_BUFFER,
+                        0,
+                        static_cast<GLsizeiptr>(instanceCount * sizeof(SnowInstanceData)),
+                        clumpInstances.data());
+        glBindBuffer(GL_ARRAY_BUFFER, 0);
+        drawSnowInstancedPass(viewW, viewH, static_cast<int>(instanceCount), m_clumpVao, -10.0f, 10.0f);
+        if (perfDbg) snowNs += m_frameTimer.nsecsElapsed() - tClump;
     }
 
     // 3.5. Dropped sleigh gifts
@@ -2488,6 +2822,10 @@ void OverlayWindow::paintGL()
     }
 
     const qint64 paintEndNs = m_frameTimer.nsecsElapsed();
+    if (measureWork && !m_paused) {
+        m_lastCpuWorkMs =
+            static_cast<float>(std::max<qint64>(0, paintEndNs - paintStartNs)) * 1e-6f;
+    }
     if (!m_paused) {
         m_lastPaintEndNs = paintEndNs;
     }
@@ -2787,6 +3125,8 @@ void OverlayWindow::destroyGLResources()
         m_uploadedCounts[idx] = 0;
     }
     if (m_quadVbo) { glDeleteBuffers(1, &m_quadVbo); m_quadVbo = 0; }
+    if (m_clumpVbo) { glDeleteBuffers(1, &m_clumpVbo); m_clumpVbo = 0; }
+    if (m_clumpVao) { glDeleteVertexArrays(1, &m_clumpVao); m_clumpVao = 0; }
     if (m_accumInstanceVbo) { glDeleteBuffers(1, &m_accumInstanceVbo); m_accumInstanceVbo = 0; }
     m_accumInstanceVboCap = 0;
     if (m_accumVao) { glDeleteVertexArrays(1, &m_accumVao); m_accumVao = 0; }
@@ -2797,6 +3137,10 @@ void OverlayWindow::destroyGLResources()
     }
     m_gpuQueryActive.fill(false);
     m_gpuQueryWriteIdx = 0;
+    m_gpuTimerChecked = false;
+    m_gpuTimerSupported = false;
+    m_lastCpuWorkMs = 0.0f;
+    m_lastGpuWorkMs = 0.0f;
 
     m_snowProgram.reset();
     m_accumProgram.reset();

@@ -43,17 +43,64 @@ uniform float uTime;
 uniform float uTimeWindBase;
 uniform float uWindStrength;
 uniform float uMeltStep;
+// Window-top melt scale (matches SnowConfig::windowMeltScale default 0.75).
+uniform float uWindowMeltScale = 0.75;
+// Fraction of window-top snow surviving wind gusts (matches SnowConfig::windowGustRetention default 0.75).
+uniform float uWindowGustRetention = 0.75;
+// Horizontal window-drag edge shedding (signed shedBase per surface row; + = right, - = left).
+uniform float uDragShedSigned[24];
 uniform float uGustFactor;
 uniform float uAccumLimit;
 uniform int uCursorActive;
 uniform vec2 uCursorPos;
 uniform float uPlowRadius;
+// Cursor shovel / drift (mirrors SnowSimulation::relaxSurfaces tuning).
+uniform vec2 uCursorVel = vec2(0.0);
+uniform float uCursorShoveForce = 1.0;
+uniform float uCursorMotionStrength = 0.0;
+uniform int uCursorShoveEnabled = 1;
 uniform uint uAvalancheRowBits;
 uniform int uForceStore;
 uniform int uExtraDepositCount;
 uniform ivec2 uExtraDeposits[32];
+// Window slide-off: when enabled, excess window-top snow is appended to a bounded event
+// tail inside DepositBuffer (at uSlideEventOffset) for the host to spawn SnowClumps from.
+uniform int uWindowSlideEnabled = 0;
+uniform int uSlideEventOffset = -1;
+uniform int uExtraRowDepositCount = 0;
+uniform ivec3 uExtraRowDeposits[32];
 
 shared float s_rowWind;
+
+const int kMaxSlideEvents = 64;
+const int kSlideEventStride = 3;
+
+void emitSlideEvent(int row, int bin, float massPx)
+{
+    if (uWindowSlideEnabled == 0 || uSlideEventOffset < 0 || massPx <= 0.0) {
+        return;
+    }
+    uint fixedMass = uint(max(1.0, round(massPx * 1000.0)));
+    uint slot = atomicAdd(deposits[uSlideEventOffset], 1u);
+    if (slot < uint(kMaxSlideEvents)) {
+        int base = uSlideEventOffset + 1 + int(slot) * kSlideEventStride;
+        deposits[base + 0] = uint(row);
+        deposits[base + 1] = uint(bin);
+        deposits[base + 2] = fixedMass;
+    } else {
+        // Keep mass accounted even past the 64-event cap; host merges this into active clumps.
+        atomicAdd(deposits[uSlideEventOffset + 1 + kMaxSlideEvents * kSlideEventStride], fixedMass);
+    }
+}
+
+const float kShoveMinSpeed = 90.0;
+const float kShoveMinMotionStrength = 0.04;
+const float kShoveRatePerPx = 0.04;
+const float kShoveMaxRate = 0.75;
+const int kShoveHalfWidthBins = 20; // 40 px at uBinWidth == 2
+const float kShoveMinHeight = 0.05;
+const float kShoveAbovePx = 18.0;
+const float kShoveBelowPx = 22.0;
 
 void main()
 {
@@ -111,6 +158,16 @@ void main()
         }
         surfaceData[idx] = vec2(h, 0.0);
         deposits[idx] = dep;
+        if (row > 0 && uWindowSlideEnabled != 0 && bin == 0 && prevBins > newBins) {
+            float droppedMass = 0.0;
+            int prevBase = prevRow * uMaxBins;
+            for (int tb = newBins; tb < prevBins; ++tb) {
+                droppedMass += backupData[prevBase + tb].x;
+            }
+            if (droppedMass > 0.08) {
+                emitSlideEvent(row, max(0, newBins - 1), droppedMass);
+            }
+        }
         return;
     }
 
@@ -155,35 +212,53 @@ void main()
                 }
             }
         }
+        if (vis > 0.5 && uExtraRowDepositCount > 0) {
+            int rowExtraCount = min(uExtraRowDepositCount, 32);
+            for (int k = 0; k < rowExtraCount; ++k) {
+                if (uExtraRowDeposits[k].x != row) {
+                    continue;
+                }
+                int dist = abs(bin - uExtraRowDeposits[k].y);
+                if (dist <= 2) {
+                    float w = (dist == 0) ? 0.36 : ((dist == 1) ? 0.22 : 0.10);
+                    depPx += float(uExtraRowDeposits[k].z) * 0.001 * w;
+                }
+            }
+        }
 
         float prevH = surfaceData[idx].x;
         float heightFactor = 0.08 + 0.92 * clamp(prevH / 6.0, 0.0, 1.35);
-        float h = max(0.0, prevH + depPx - uMeltStep * heightFactor);
+        float surfaceMeltStep = isWindow ? (uMeltStep * uWindowMeltScale) : uMeltStep;
+        float h = max(0.0, prevH + depPx - surfaceMeltStep * heightFactor);
 
         if (uDt > 0.0) {
-            // Wind-driven snowdrift erosion along the surface (amplified during strong gusts)
+            // Wind-driven snowdrift erosion along the surface (amplified across all surfaces during gusts)
             float wind = s_rowWind;
-            float gustMult = (row > 0 && uGustFactor > 0.1) ? (1.0 + 3.8 * uGustFactor) : 1.0;
-            float driftRate = clamp(abs(wind) * 0.0045 * gustMult * uDt, 0.0, 0.24);
+            bool gustActive = (uGustFactor > 0.08);
+            float gustMult = gustActive ? (1.0 + ((row == 0) ? 2.1 : 4.0) * uGustFactor) : 1.0;
+            float driftGain = gustActive ? 0.0068 : 0.0045;
+            float driftRate = clamp(abs(wind) * driftGain * gustMult * uDt, 0.0, 0.36);
+            float minDriftH = gustActive ? 0.15 : 0.60;
+            float conserveRatio = gustActive ? 0.96 : 0.92;
             if (driftRate > 0.0005 && vis > 0.5) {
                 if (wind > 0.0) {
                     if (bin > 0 && surfaceVis[idx - 1] > 0.5) {
                         float hPrev = surfaceData[idx - 1].x;
-                        if (hPrev > 0.6) {
-                            h += hPrev * driftRate * 0.92;
+                        if (hPrev > minDriftH) {
+                            h += hPrev * driftRate * conserveRatio;
                         }
                     }
-                    if (prevH > 0.6 && bin + 1 < bins && surfaceVis[idx + 1] > 0.5) {
+                    if (prevH > minDriftH && bin + 1 < bins && surfaceVis[idx + 1] > 0.5) {
                         h = max(0.0, h - prevH * driftRate);
                     }
                 } else if (wind < 0.0) {
                     if (bin + 1 < bins && surfaceVis[idx + 1] > 0.5) {
                         float hNext = surfaceData[idx + 1].x;
-                        if (hNext > 0.6) {
-                            h += hNext * driftRate * 0.92;
+                        if (hNext > minDriftH) {
+                            h += hNext * driftRate * conserveRatio;
                         }
                     }
-                    if (prevH > 0.6 && bin > 0 && surfaceVis[idx - 1] > 0.5) {
+                    if (prevH > minDriftH && bin > 0 && surfaceVis[idx - 1] > 0.5) {
                         h = max(0.0, h - prevH * driftRate);
                     }
                 }
@@ -203,6 +278,36 @@ void main()
             }
         }
 
+        if (isWindow && uDragShedSigned[row] != 0.0 && vis > 0.5 && h > 0.02) {
+            float signedShed = uDragShedSigned[row];
+            float shedBase = abs(signedShed);
+            int edgeBand = clamp(bins / 4, 2, 14);
+            float leftWeight = (signedShed > 0.0) ? 1.0 : 0.50;
+            float rightWeight = (signedShed < 0.0) ? 1.0 : 0.50;
+            float dragLoss = 0.0;
+            if (bin < edgeBand) {
+                float falloff = 1.0 - float(bin) / float(edgeBand);
+                float f = min(0.65, shedBase * falloff * leftWeight);
+                float stepLoss = h * f;
+                dragLoss += stepLoss;
+                h = max(0.0, h - stepLoss);
+            }
+            int rightDist = bins - 1 - bin;
+            if (rightDist < edgeBand && rightDist != bin && h > 0.02) {
+                float falloff = 1.0 - float(rightDist) / float(edgeBand);
+                float f = min(0.65, shedBase * falloff * rightWeight);
+                float stepLoss = h * f;
+                dragLoss += stepLoss;
+                h = max(0.0, h - stepLoss);
+            }
+            if (uWindowSlideEnabled != 0 && dragLoss > 0.02) {
+                emitSlideEvent(row, bin, dragLoss);
+            }
+        }
+
+        if (isWindow && uWindowSlideEnabled != 0 && h > surfLimit) {
+            emitSlideEvent(row, bin, h - surfLimit);
+        }
         h = clamp(h, 0.0, surfLimit);
         surfaceData[idx].y = h;
     } else {
@@ -211,6 +316,46 @@ void main()
         float vis = surfaceVis[idx];
 
         if (uDt > 0.0) {
+            // Cursor shovel / drift as a conservative gather: each bin pairs with its mirror
+            // across the cursor bin. The destination ahead pulls from the source behind via
+            // a transfer computed identically from read-only .y heights on both bins; the
+            // source subtracts the same amount. Pairs are disjoint and capacity is baked in,
+            // so no race is possible and row mass is preserved exactly.
+            float shoveDelta = 0.0;
+            if (uCursorShoveEnabled != 0 && uCursorActive == 1 && !isCursorCap &&
+                uCursorMotionStrength > kShoveMinMotionStrength && uCursorShoveForce > 0.0) {
+                float speedX = abs(uCursorVel.x);
+                if (speedX >= kShoveMinSpeed) {
+                    float sweepPx = speedX * uDt;
+                    float shoveRate = clamp(sweepPx * kShoveRatePerPx * uCursorShoveForce,
+                                            0.0, kShoveMaxRate);
+                    int cBin = int(floor((uCursorPos.x - surf.rect.x) / uBinWidth));
+                    int rel = bin - cBin;
+                    if (shoveRate > 0.0 && rel != 0 && abs(rel) <= kShoveHalfWidthBins) {
+                        int mirror = 2 * cBin - bin;
+                        if (mirror >= 0 && mirror < bins) {
+                            int mirrorIdx = row * uMaxBins + mirror;
+                            if (vis > 0.5 && surfaceVis[mirrorIdx] > 0.5) {
+                                int shoveDir = (uCursorVel.x >= 0.0) ? 1 : -1;
+                                bool isAhead = (rel * shoveDir) > 0;
+                                float hMirror = surfaceData[mirrorIdx].y;
+                                float hSrc = isAhead ? hMirror : hCenter;
+                                float hDst = isAhead ? hCenter : hMirror;
+                                if (hSrc > kShoveMinHeight &&
+                                    uCursorPos.y >= surf.rect.y - hSrc - kShoveAbovePx &&
+                                    uCursorPos.y <= surf.rect.y + kShoveBelowPx) {
+                                    float transfer = min(hSrc * shoveRate,
+                                                         max(0.0, surfLimit - hDst));
+                                    if (transfer > 0.0) {
+                                        shoveDelta = isAhead ? transfer : -transfer;
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
             float hLeft = (bin > 0) ? surfaceData[idx - 1].y : hCenter;
             float hRight = (bin + 1 < bins) ? surfaceData[idx + 1].y : hCenter;
 
@@ -228,11 +373,16 @@ void main()
                 delta -= (hCenter - hRight - maxSlope) * relaxRate;
             }
 
-            finalH = clamp(hCenter + delta, 0.0, surfLimit);
+            float rawFinal = hCenter + delta + shoveDelta;
+            if (isWindow && uWindowSlideEnabled != 0 && rawFinal > surfLimit) {
+                emitSlideEvent(row, bin, rawFinal - surfLimit);
+            }
+            finalH = clamp(rawFinal, 0.0, surfLimit);
 
             // Strong gust blow-off from open windows down to taskbar (row 0)
-            if (isWindow && uGustFactor > 0.25 && finalH > 0.45 && vis > 0.5) {
-                float blowOffRate = clamp(0.45 * uGustFactor * uWindStrength * uDt, 0.0, 0.06);
+            if (isWindow && uGustFactor > 0.45 && finalH > 0.45 && vis > 0.5) {
+                float blowOffScale = 1.0 - clamp(uWindowGustRetention, 0.0, 1.0);
+                float blowOffRate = clamp(0.27 * uGustFactor * uWindStrength * uDt, 0.0, 0.06) * blowOffScale;
                 float loss = finalH * blowOffRate;
                 finalH -= loss;
                 GpuSurface bottomSurf = surfaces[0];
@@ -258,17 +408,23 @@ void main()
                     } else if (endDist == 1) {
                         capH = uAccumLimit * 0.08;
                     }
+                    // Keep a thin lip on the outer bins instead of shaving them to zero.
+                    capH = max(capH, uAccumLimit * 0.04);
                     float excess = max(0.0, finalH - capH);
                     finalH = min(finalH, capH);
-                    if (uDt > 0.0 && excess > 0.005 && vis > 0.5) {
-                        GpuSurface bottomSurf = surfaces[0];
-                        if (bottomSurf.meta.x > 0) {
-                            float halfBin = 0.5 * uBinWidth;
-                            float edgeX = (bin < 6) ? (surf.rect.x + halfBin)
-                                                    : (surf.rect.x + surf.rect.z - halfBin);
-                            if (edgeX >= bottomSurf.rect.x && edgeX < bottomSurf.rect.x + bottomSurf.rect.z) {
-                                int bBin = clamp(int((edgeX - bottomSurf.rect.x) / uBinWidth), 0, bottomSurf.meta.x - 1);
-                                atomicAdd(deposits[bBin], uint(excess * 900.0));
+                    if (uDt > 0.0 && excess > 0.08 && vis > 0.5) {
+                        if (uWindowSlideEnabled != 0) {
+                            emitSlideEvent(row, bin, excess);
+                        } else {
+                            GpuSurface bottomSurf = surfaces[0];
+                            if (bottomSurf.meta.x > 0) {
+                                float halfBin = 0.5 * uBinWidth;
+                                float edgeX = (bin < 6) ? (surf.rect.x + halfBin)
+                                                        : (surf.rect.x + surf.rect.z - halfBin);
+                                if (edgeX >= bottomSurf.rect.x && edgeX < bottomSurf.rect.x + bottomSurf.rect.z) {
+                                    int bBin = clamp(int((edgeX - bottomSurf.rect.x) / uBinWidth), 0, bottomSurf.meta.x - 1);
+                                    atomicAdd(deposits[bBin], uint(excess * 900.0));
+                                }
                             }
                         }
                     }
@@ -276,15 +432,19 @@ void main()
             } else if (uDt > 0.0 && (bin == 0 || bin == bins - 1) && finalH > 0.9 && vis > 0.5) {
                 float spill = (finalH - 0.9) * clamp(3.6 * uDt, 0.0, 0.25);
                 finalH -= spill;
-                if (isWindow && spill > 0.005) {
-                    GpuSurface bottomSurf = surfaces[0];
-                    if (bottomSurf.meta.x > 0) {
-                        float halfBin = 0.5 * uBinWidth;
-                        float edgeX = (bin == 0) ? (surf.rect.x + halfBin)
-                                                 : (surf.rect.x + surf.rect.z - halfBin);
-                        if (edgeX >= bottomSurf.rect.x && edgeX < bottomSurf.rect.x + bottomSurf.rect.z) {
-                            int bBin = clamp(int((edgeX - bottomSurf.rect.x) / uBinWidth), 0, bottomSurf.meta.x - 1);
-                            atomicAdd(deposits[bBin], uint(spill * 900.0));
+                if (isWindow && spill > 0.08) {
+                    if (uWindowSlideEnabled != 0) {
+                        emitSlideEvent(row, bin, spill);
+                    } else {
+                        GpuSurface bottomSurf = surfaces[0];
+                        if (bottomSurf.meta.x > 0) {
+                            float halfBin = 0.5 * uBinWidth;
+                            float edgeX = (bin == 0) ? (surf.rect.x + halfBin)
+                                                     : (surf.rect.x + surf.rect.z - halfBin);
+                            if (edgeX >= bottomSurf.rect.x && edgeX < bottomSurf.rect.x + bottomSurf.rect.z) {
+                                int bBin = clamp(int((edgeX - bottomSurf.rect.x) / uBinWidth), 0, bottomSurf.meta.x - 1);
+                                atomicAdd(deposits[bBin], uint(spill * 900.0));
+                            }
                         }
                     }
                 }

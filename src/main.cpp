@@ -17,9 +17,11 @@
 #include <QSocketNotifier>
 #include <QSurfaceFormat>
 #include <QTextStream>
+#include <algorithm>
 #include <csignal>
 #include <sys/socket.h>
 #include <unistd.h>
+#include <vector>
 
 namespace {
 
@@ -120,15 +122,211 @@ int runSimulationBenchmark()
     return 0;
 }
 
+float medianExposedHeight(const AccumSurface &surface)
+{
+    std::vector<float> heights;
+    heights.reserve(surface.heights.size());
+    const size_t count = std::min(surface.heights.size(), surface.visibility.size());
+    for (size_t i = 0; i < count; ++i) {
+        if (surface.visibility[i] > 0.5f) {
+            heights.push_back(surface.heights[i]);
+        }
+    }
+    if (heights.empty()) {
+        return 0.0f;
+    }
+    const size_t mid = heights.size() / 2;
+    std::nth_element(heights.begin(), heights.begin() + static_cast<std::ptrdiff_t>(mid), heights.end());
+    const float upper = heights[mid];
+    if ((heights.size() & 1u) != 0u) {
+        return upper;
+    }
+    const float lower = *std::max_element(
+        heights.begin(), heights.begin() + static_cast<std::ptrdiff_t>(mid));
+    return 0.5f * (lower + upper);
+}
+
+float maxExposedHeight(const AccumSurface &surface)
+{
+    float maxH = 0.0f;
+    const size_t count = std::min(surface.heights.size(), surface.visibility.size());
+    for (size_t i = 0; i < count; ++i) {
+        if (surface.visibility[i] > 0.5f) {
+            maxH = std::max(maxH, surface.heights[i]);
+        }
+    }
+    return maxH;
+}
+
+int runPileParityReport()
+{
+    QTextStream out(stdout);
+    constexpr float kDt = 1.0f / 60.0f;
+    constexpr float kDurationSec = 120.0f;
+    constexpr int kReportEverySec = 10;
+
+    auto runScenario = [&](const char *label, bool autoGustsEnabled) {
+        SnowSimulation sim;
+        sim.setSeed(12345u);
+        sim.resize(QRectF(0.0, 0.0, 1920.0, 1080.0));
+
+        SnowConfig cfg; // defaults: windowSnowBoost = 1.0, windowMeltScale = 0.75
+        cfg.autoGustsEnabled = autoGustsEnabled;
+        sim.applyConfig(cfg);
+
+        WindowSurfaceInfo win;
+        win.id = QStringLiteral("parity-window");
+        win.rect = QRectF(480.0, 260.0, 960.0, 520.0); // spans half the screen width
+        win.stackingOrder = 1;
+        sim.setWindowsGlobal({win});
+
+        GlobalSleighState sleigh;
+        out << "\nLinux Snow window/bottom pile parity — " << label
+            << " (1920x1080, boost=" << QString::number(cfg.windowSnowBoost, 'f', 2)
+            << ", windowMeltScale=" << QString::number(cfg.windowMeltScale, 'f', 2)
+            << ", 1 window spanning half the screen, " << QString::number(kDurationSec, 'f', 0)
+            << " s)\n";
+        out << "  time(s)  bottom_med  window_med  ratio    bottom_max  window_max\n";
+
+        auto printRow = [&](float timeSec) {
+            const AccumSurface &bottom = sim.surfaces()[0];
+            const AccumSurface &window = sim.surfaces()[1];
+            const float bMed = medianExposedHeight(bottom);
+            const float wMed = medianExposedHeight(window);
+            const float ratio = (bMed > 1e-4f) ? (wMed / bMed) : 0.0f;
+            out << QStringLiteral("  %1        %2        %3       %4      %5        %6\n")
+                       .arg(timeSec, 7, 'f', 1)
+                       .arg(QString::number(bMed, 'f', 3), 9)
+                       .arg(QString::number(wMed, 'f', 3), 9)
+                       .arg(QString::number(ratio, 'f', 3), 7)
+                       .arg(QString::number(maxExposedHeight(bottom), 'f', 3), 9)
+                       .arg(QString::number(maxExposedHeight(window), 'f', 3), 9);
+            out.flush();
+        };
+
+        printRow(0.0f);
+        const int totalSteps = static_cast<int>(std::lround(kDurationSec / kDt));
+        for (int stepIdx = 1; stepIdx <= totalSteps; ++stepIdx) {
+            sim.step(kDt, sleigh);
+            if (stepIdx % (60 * kReportEverySec) == 0) {
+                printRow(static_cast<float>(stepIdx) * kDt);
+            }
+        }
+    };
+
+    runScenario("default config (auto gusts on)", true);
+    runScenario("quiescent equilibrium (auto gusts off)", false);
+    return 0;
+}
+
+struct CliOptions {
+    QCommandLineOption paused{
+        QStringList{QStringLiteral("p"), QStringLiteral("paused")},
+        QStringLiteral("Start paused (or pause an already-running instance).")};
+    QCommandLineOption settings{
+        QStringList{QStringLiteral("s"), QStringLiteral("settings")},
+        QStringLiteral("Open the Settings dialog.")};
+    QCommandLineOption toggle{
+        QStringList{QStringLiteral("t"), QStringLiteral("toggle")},
+        QStringLiteral("Toggle pause on an already-running instance.")};
+    QCommandLineOption clear{
+        QStringList{QStringLiteral("c"), QStringLiteral("clear")},
+        QStringLiteral("Clear accumulated snow on an already-running instance.")};
+    QCommandLineOption reindeer{
+        QStringList{QStringLiteral("r"), QStringLiteral("reindeer")},
+        QStringLiteral("Trigger a flying reindeer pass on an already-running instance.")};
+    QCommandLineOption gust{
+        QStringList{QStringLiteral("g"), QStringLiteral("gust")},
+        QStringLiteral("Trigger a wind gust sweep on an already-running instance.")};
+    QCommandLineOption preset{
+        QStringLiteral("preset"),
+        QStringLiteral("Apply a built-in or custom preset by name."),
+        QStringLiteral("name")};
+    QCommandLineOption quit{
+        QStringList{QStringLiteral("q"), QStringLiteral("quit")},
+        QStringLiteral("Quit an already-running instance.")};
+    QCommandLineOption benchmark{
+        QStringLiteral("benchmark"),
+        QStringLiteral("Run a headless 1000-frame physics throughput benchmark and exit.")};
+    QCommandLineOption pileParity{
+        QStringLiteral("pile-parity"),
+        QStringLiteral("Run a headless window/bottom pile parity report and exit.")};
+    QCommandLineOption compute{
+        QStringLiteral("compute"),
+        QStringLiteral("Enable experimental OpenGL 4.3 compute shader GPU simulation.")};
+    QCommandLineOption noCompute{
+        QStringLiteral("no-compute"),
+        QStringLiteral("Force OpenGL 3.3 CPU simulation (default).")};
+    QCommandLineOption perfDebug{
+        QStringLiteral("perf-debug"),
+        QStringLiteral("Enable per-frame GPU/CPU/swap lag diagnostics logging.")};
+};
+
+CliOptions addCliOptions(QCommandLineParser &parser)
+{
+    CliOptions opts;
+    parser.setApplicationDescription(
+        QStringLiteral("Hardware-accelerated Wayland snow & festive overlay for KDE Plasma 6."));
+    parser.addHelpOption();
+    parser.addVersionOption();
+    parser.addOption(opts.paused);
+    parser.addOption(opts.settings);
+    parser.addOption(opts.toggle);
+    parser.addOption(opts.clear);
+    parser.addOption(opts.reindeer);
+    parser.addOption(opts.gust);
+    parser.addOption(opts.preset);
+    parser.addOption(opts.quit);
+    parser.addOption(opts.benchmark);
+    parser.addOption(opts.pileParity);
+    parser.addOption(opts.compute);
+    parser.addOption(opts.noCompute);
+    parser.addOption(opts.perfDebug);
+    return opts;
+}
+
+enum class HeadlessMode { None, Benchmark, PileParity };
+
+HeadlessMode detectHeadlessMode(int argc, char *argv[])
+{
+    for (int i = 1; i < argc; ++i) {
+        if (qstrcmp(argv[i], "--benchmark") == 0) {
+            return HeadlessMode::Benchmark;
+        }
+        if (qstrcmp(argv[i], "--pile-parity") == 0) {
+            return HeadlessMode::PileParity;
+        }
+    }
+    return HeadlessMode::None;
+}
+
 } // namespace
 
 int main(int argc, char *argv[])
 {
-    for (int i = 1; i < argc; ++i) {
-        if (qstrcmp(argv[i], "--benchmark") == 0) {
-            QCoreApplication benchApp(argc, argv);
-            return runSimulationBenchmark();
+    const HeadlessMode headlessMode = detectHeadlessMode(argc, argv);
+    if (headlessMode != HeadlessMode::None) {
+        // Keep the early raw-argv pre-check so headless modes never construct a QApplication
+        // (or need a display). The QCommandLineParser options are then consulted for the
+        // actual dispatch, and the raw scan remains the fallback for malformed/unknown args
+        // whose historical behaviour was to run the requested mode anyway.
+        QCoreApplication headlessApp(argc, argv);
+        QCommandLineParser parser;
+        const CliOptions opts = addCliOptions(parser);
+        const bool parsed = parser.parse(headlessApp.arguments());
+        if (parsed) {
+            const bool benchmarkSet = parser.isSet(opts.benchmark);
+            const bool pileParitySet = parser.isSet(opts.pileParity);
+            if (benchmarkSet && !pileParitySet) {
+                return runSimulationBenchmark();
+            }
+            if (pileParitySet && !benchmarkSet) {
+                return runPileParityReport();
+            }
+            // Both set: fall through to the argv-order choice from detectHeadlessMode().
         }
+        return headlessMode == HeadlessMode::Benchmark ? runSimulationBenchmark()
+                                                       : runPileParityReport();
     }
 
     // Pin Mesa via GLVND on hybrid iGPU+NVIDIA systems unless the user supplied GPU overrides
@@ -156,102 +354,71 @@ int main(int argc, char *argv[])
     app.setQuitOnLastWindowClosed(false);
 
     QCommandLineParser parser;
-    parser.setApplicationDescription(
-        QStringLiteral("Hardware-accelerated Wayland snow & festive overlay for KDE Plasma 6."));
-    parser.addHelpOption();
-    parser.addVersionOption();
-
-    const QCommandLineOption pausedOpt(
-        QStringList{QStringLiteral("p"), QStringLiteral("paused")},
-        QStringLiteral("Start paused (or pause an already-running instance)."));
-    const QCommandLineOption settingsOpt(
-        QStringList{QStringLiteral("s"), QStringLiteral("settings")},
-        QStringLiteral("Open the Settings dialog."));
-    const QCommandLineOption toggleOpt(
-        QStringList{QStringLiteral("t"), QStringLiteral("toggle")},
-        QStringLiteral("Toggle pause on an already-running instance."));
-    const QCommandLineOption clearOpt(
-        QStringList{QStringLiteral("c"), QStringLiteral("clear")},
-        QStringLiteral("Clear accumulated snow on an already-running instance."));
-    const QCommandLineOption reindeerOpt(
-        QStringList{QStringLiteral("r"), QStringLiteral("reindeer")},
-        QStringLiteral("Trigger a flying reindeer pass on an already-running instance."));
-    const QCommandLineOption gustOpt(
-        QStringList{QStringLiteral("g"), QStringLiteral("gust")},
-        QStringLiteral("Trigger a wind gust sweep on an already-running instance."));
-    const QCommandLineOption presetOpt(
-        QStringLiteral("preset"),
-        QStringLiteral("Apply a built-in or custom preset by name."),
-        QStringLiteral("name"));
-    const QCommandLineOption quitOpt(
-        QStringList{QStringLiteral("q"), QStringLiteral("quit")},
-        QStringLiteral("Quit an already-running instance."));
-    const QCommandLineOption benchOpt(
-        QStringLiteral("benchmark"),
-        QStringLiteral("Run a headless 1000-frame physics throughput benchmark and exit."));
-    const QCommandLineOption computeOpt(
-        QStringLiteral("compute"),
-        QStringLiteral("Enable experimental OpenGL 4.3 compute shader GPU simulation."));
-    const QCommandLineOption noComputeOpt(
-        QStringLiteral("no-compute"),
-        QStringLiteral("Force OpenGL 3.3 CPU simulation (default)."));
-    const QCommandLineOption perfDebugOpt(
-        QStringLiteral("perf-debug"),
-        QStringLiteral("Enable per-frame GPU/CPU/swap lag diagnostics logging."));
-
-    parser.addOption(pausedOpt);
-    parser.addOption(settingsOpt);
-    parser.addOption(toggleOpt);
-    parser.addOption(clearOpt);
-    parser.addOption(reindeerOpt);
-    parser.addOption(gustOpt);
-    parser.addOption(presetOpt);
-    parser.addOption(quitOpt);
-    parser.addOption(benchOpt);
-    parser.addOption(computeOpt);
-    parser.addOption(noComputeOpt);
-    parser.addOption(perfDebugOpt);
+    const CliOptions opts = addCliOptions(parser);
     parser.process(app);
 
     // Single-instance check via session D-Bus
     QDBusConnection bus = QDBusConnection::sessionBus();
     if (bus.isConnected() && bus.interface() &&
         bus.interface()->isServiceRegistered(QStringLiteral("org.linuxsnow.Overlay"))) {
-        if (parser.isSet(quitOpt)) {
+        // Startup-only flags cannot be applied to an already-running instance. Refuse the whole
+        // invocation (even when combined with forwardable flags) instead of silently doing
+        // something else such as opening Settings.
+        QStringList startupOnlyFlags;
+        if (parser.isSet(opts.compute)) {
+            startupOnlyFlags << QStringLiteral("--compute");
+        }
+        if (parser.isSet(opts.noCompute)) {
+            startupOnlyFlags << QStringLiteral("--no-compute");
+        }
+        if (parser.isSet(opts.perfDebug)) {
+            startupOnlyFlags << QStringLiteral("--perf-debug");
+        }
+        if (!startupOnlyFlags.isEmpty()) {
+            QTextStream err(stderr);
+            err << QStringLiteral("linux-snow: %1 %2 startup-only and ignored because an instance is already running.\n"
+                                  "Quit the running instance (linux-snow --quit) and start it again with the flag.\n")
+                       .arg(startupOnlyFlags.join(QStringLiteral(", ")),
+                            startupOnlyFlags.size() == 1 ? QStringLiteral("is") : QStringLiteral("are"));
+            err.flush();
+            return 2;
+        }
+
+        if (parser.isSet(opts.quit)) {
             forwardToExistingInstance(QStringLiteral("quit"));
             return 0;
         }
         bool forwardedAny = false;
-        if (parser.isSet(pausedOpt)) {
+        if (parser.isSet(opts.paused)) {
             forwardToExistingInstance(QStringLiteral("setPaused"), {true});
             forwardedAny = true;
-        } else if (parser.isSet(toggleOpt)) {
+        } else if (parser.isSet(opts.toggle)) {
             forwardToExistingInstance(QStringLiteral("togglePause"));
             forwardedAny = true;
         }
-        if (parser.isSet(clearOpt)) {
+        if (parser.isSet(opts.clear)) {
             forwardToExistingInstance(QStringLiteral("clearSnow"));
             forwardedAny = true;
         }
-        if (parser.isSet(reindeerOpt)) {
+        if (parser.isSet(opts.reindeer)) {
             forwardToExistingInstance(QStringLiteral("triggerReindeer"));
             forwardedAny = true;
         }
-        if (parser.isSet(gustOpt)) {
+        if (parser.isSet(opts.gust)) {
             forwardToExistingInstance(QStringLiteral("triggerGust"));
             forwardedAny = true;
         }
-        if (parser.isSet(presetOpt)) {
-            forwardToExistingInstance(QStringLiteral("applyPreset"), {parser.value(presetOpt)});
+        if (parser.isSet(opts.preset)) {
+            forwardToExistingInstance(QStringLiteral("applyPreset"), {parser.value(opts.preset)});
             forwardedAny = true;
         }
-        if (parser.isSet(settingsOpt) || !forwardedAny) {
+        if (parser.isSet(opts.settings) || !forwardedAny) {
             forwardToExistingInstance(QStringLiteral("openSettings"));
         }
         return 0;
     }
 
-    if (parser.isSet(quitOpt)) {
+    if (parser.isSet(opts.quit)) {
         return 0;
     }
 
@@ -273,15 +440,15 @@ int main(int argc, char *argv[])
 
     installSignalHandlers(&app);
 
-    const int computeOverride = parser.isSet(computeOpt)
+    const int computeOverride = parser.isSet(opts.compute)
                                       ? 1
-                                      : (parser.isSet(noComputeOpt) ? 0 : -1);
+                                      : (parser.isSet(opts.noCompute) ? 0 : -1);
     AppController controller;
-    controller.start(parser.isSet(pausedOpt),
-                     parser.isSet(settingsOpt),
+    controller.start(parser.isSet(opts.paused),
+                     parser.isSet(opts.settings),
                      computeOverride,
-                     parser.isSet(presetOpt) ? parser.value(presetOpt) : QString(),
-                     parser.isSet(perfDebugOpt));
+                     parser.isSet(opts.preset) ? parser.value(opts.preset) : QString(),
+                     parser.isSet(opts.perfDebug));
 
     return app.exec();
 }

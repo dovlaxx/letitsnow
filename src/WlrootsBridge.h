@@ -27,7 +27,6 @@ public:
     ~WlrootsBridge() override;
 
     bool start();
-    Backend backend() const { return m_backend; }
     bool isConnected() const { return m_connected; }
     QString backendName() const;
 

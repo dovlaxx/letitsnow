@@ -4,15 +4,21 @@
 
 #include <QCheckBox>
 #include <QComboBox>
+#include <QCoreApplication>
 #include <QFrame>
+#include <QKeyEvent>
 #include <QLabel>
 #include <QLineEdit>
 #include <QPushButton>
 #include <QSignalSpy>
+#include <QSlider>
 #include <QTemporaryDir>
 #include <QToolButton>
 #include <QtTest/QtTest>
 #include <cmath>
+#include <functional>
+#include <utility>
+#include <vector>
 
 class TestLinuxSnowGui : public QObject
 {
@@ -28,6 +34,12 @@ private Q_SLOTS:
     void testTrayErrorNotificationAndRendererErrorText();
     void testSeasonalScheduleUi();
     void testDiagnosticsCopyUi();
+    void testFeatureSettingsPlaceholdersAndWiring();
+    void testParentGatedResetButtonState();
+    void testSearchEscapeEventFilter();
+    void testTextFlushValidationOnHide();
+    void testSetConfigRefreshesPresetCombo();
+    void testHeaderButtonsAndCalmDriftGustHint();
 };
 
 namespace {
@@ -41,6 +53,84 @@ QCheckBox *findSettingSwitch(const SettingsDialog &dialog, const QString &title)
     }
     return nullptr;
 }
+
+QFrame *findSettingRowByTitle(const SettingsDialog &dialog, const QString &title)
+{
+    for (QLabel *label : dialog.findChildren<QLabel *>()) {
+        if (label->text() != title) {
+            continue;
+        }
+        QWidget *widget = label->parentWidget();
+        while (widget) {
+            if (widget->objectName() == QStringLiteral("settingRow")) {
+                return qobject_cast<QFrame *>(widget);
+            }
+            if (widget == &dialog) {
+                break;
+            }
+            widget = widget->parentWidget();
+        }
+    }
+    return nullptr;
+}
+
+QCheckBox *findSwitchInRow(QFrame *row)
+{
+    if (!row) {
+        return nullptr;
+    }
+    const QList<QCheckBox *> checks = row->findChildren<QCheckBox *>();
+    return checks.isEmpty() ? nullptr : checks.first();
+}
+
+QSlider *findSliderInRow(QFrame *row)
+{
+    if (!row) {
+        return nullptr;
+    }
+    const QList<QSlider *> sliders = row->findChildren<QSlider *>();
+    return sliders.isEmpty() ? nullptr : sliders.first();
+}
+
+QLineEdit *findLineEditInRow(QFrame *row)
+{
+    if (!row) {
+        return nullptr;
+    }
+    const QList<QLineEdit *> edits = row->findChildren<QLineEdit *>();
+    return edits.isEmpty() ? nullptr : edits.first();
+}
+
+QToolButton *findResetButtonInRow(QFrame *row)
+{
+    if (!row) {
+        return nullptr;
+    }
+    const QList<QToolButton *> buttons =
+        row->findChildren<QToolButton *>(QStringLiteral("resetBtn"));
+    return buttons.isEmpty() ? nullptr : buttons.first();
+}
+
+QLineEdit *findSearchEdit(SettingsDialog &dialog)
+{
+    for (QLineEdit *le : dialog.findChildren<QLineEdit *>()) {
+        if (le->placeholderText().contains(QStringLiteral("Filter"), Qt::CaseInsensitive)) {
+            return le;
+        }
+    }
+    return nullptr;
+}
+
+class TestableSettingsDialog : public SettingsDialog
+{
+public:
+    using SettingsDialog::SettingsDialog;
+
+    bool invokeEventFilter(QObject *watched, QEvent *event)
+    {
+        return eventFilter(watched, event);
+    }
+};
 
 } // namespace
 
@@ -655,6 +745,660 @@ void TestLinuxSnowGui::testDiagnosticsCopyUi()
     }
     QVERIFY(copyBtn != nullptr);
     QVERIFY(copyBtn->isEnabled());
+}
+
+void TestLinuxSnowGui::testFeatureSettingsPlaceholdersAndWiring()
+{
+    SnowConfig defaults;
+    SettingsDialog dialog(defaults);
+
+    // Wave 5/6: every feature row is live; Snowball rows follow snowballEnabled.
+    const QStringList liveSwitchRows = {
+        QStringLiteral("Dynamic weather"),
+        QStringLiteral("Shovel with cursor"),
+        QStringLiteral("Slide off when overfull"),
+        QStringLiteral("Throw snowballs"),
+        QStringLiteral("Adaptive quality"),
+        QStringLiteral("Sync with real weather")};
+    const QStringList dependencySwitchRows = {
+        QStringLiteral("Allow blizzard"),
+        QStringLiteral("Auto-locate (IP lookup)")};
+    const QStringList liveSliderRows = {
+        QStringLiteral("Shovel strength"),
+        QStringLiteral("Window pile amount"),
+        QStringLiteral("Window melt speed"),
+        QStringLiteral("Window gust retention"),
+        QStringLiteral("Clump size")};
+    const QStringList snowballSliderRows = {
+        QStringLiteral("Snowball size"),
+        QStringLiteral("Throw speed"),
+        QStringLiteral("Cooldown"),
+        QStringLiteral("Auto-disarm after")};
+    const QStringList dependencySliderRows = {
+        QStringLiteral("Cycle period"),
+        QStringLiteral("Weather intensity"),
+        QStringLiteral("Minimum detail"),
+        QStringLiteral("Reaction speed"),
+        QStringLiteral("Sync interval"),
+        QStringLiteral("Weather influence")};
+    const QStringList textRowTitles = {
+        QStringLiteral("Latitude"),
+        QStringLiteral("Longitude")};
+    const QStringList allConfigRowTitles =
+        liveSwitchRows + dependencySwitchRows + liveSliderRows +
+        dependencySliderRows + snowballSliderRows + textRowTitles;
+
+    // Top-level implemented switches are enabled at defaults.
+    for (const QString &title : liveSwitchRows) {
+        QFrame *row = findSettingRowByTitle(dialog, title);
+        QVERIFY2(row != nullptr, qPrintable(QStringLiteral("Missing row: ") + title));
+        QVERIFY2(row->isEnabled(), qPrintable(QStringLiteral("Live row disabled: ") + title));
+        QCheckBox *sw = findSwitchInRow(row);
+        QVERIFY2(sw != nullptr, qPrintable(QStringLiteral("Missing switch: ") + title));
+        QVERIFY2(sw->isEnabled(), qPrintable(QStringLiteral("Live switch disabled: ") + title));
+    }
+    // Parent-linked switches are live but disabled while their parent toggle is off (default).
+    for (const QString &title : dependencySwitchRows) {
+        QFrame *row = findSettingRowByTitle(dialog, title);
+        QVERIFY2(row != nullptr, qPrintable(QStringLiteral("Missing row: ") + title));
+        QVERIFY2(!row->isEnabled(), qPrintable(QStringLiteral("Dependent row should be disabled at defaults: ") + title));
+        QCheckBox *sw = findSwitchInRow(row);
+        QVERIFY2(sw != nullptr, qPrintable(QStringLiteral("Missing switch: ") + title));
+        QVERIFY2(!sw->isEnabled(), qPrintable(QStringLiteral("Dependent switch should be disabled at defaults: ") + title));
+    }
+    // Live sliders whose parent toggle is on by default are enabled.
+    for (const QString &title : liveSliderRows) {
+        QFrame *row = findSettingRowByTitle(dialog, title);
+        QVERIFY2(row != nullptr, qPrintable(QStringLiteral("Missing row: ") + title));
+        QVERIFY2(row->isEnabled(), qPrintable(QStringLiteral("Live slider row disabled: ") + title));
+        QSlider *slider = findSliderInRow(row);
+        QVERIFY2(slider != nullptr, qPrintable(QStringLiteral("Missing slider: ") + title));
+        QVERIFY2(slider->isEnabled(), qPrintable(QStringLiteral("Live slider disabled: ") + title));
+    }
+    // Live sliders whose parent toggle is off by default are disabled until enabled.
+    for (const QString &title : dependencySliderRows) {
+        QFrame *row = findSettingRowByTitle(dialog, title);
+        QVERIFY2(row != nullptr, qPrintable(QStringLiteral("Missing row: ") + title));
+        QVERIFY2(!row->isEnabled(), qPrintable(QStringLiteral("Dependent slider row should be disabled at defaults: ") + title));
+        QSlider *slider = findSliderInRow(row);
+        QVERIFY2(slider != nullptr, qPrintable(QStringLiteral("Missing slider: ") + title));
+        QVERIFY2(!slider->isEnabled(), qPrintable(QStringLiteral("Dependent slider should be disabled at defaults: ") + title));
+    }
+    // Snowball sliders are live but disabled while snowballEnabled is off (default).
+    for (const QString &title : snowballSliderRows) {
+        QFrame *row = findSettingRowByTitle(dialog, title);
+        QVERIFY2(row != nullptr, qPrintable(QStringLiteral("Missing row: ") + title));
+        QVERIFY2(!row->isEnabled(), qPrintable(QStringLiteral("Snowball slider row should be disabled while off: ") + title));
+        QVERIFY2(!row->property("placeholderDisabled").toBool(), qPrintable(title));
+        QSlider *slider = findSliderInRow(row);
+        QVERIFY2(slider != nullptr, qPrintable(QStringLiteral("Missing slider: ") + title));
+        QVERIFY2(!slider->isEnabled(), qPrintable(QStringLiteral("Snowball slider should be disabled while off: ") + title));
+    }
+    // Coordinate edits are live but disabled while real-weather sync is off (default).
+    for (const QString &title : textRowTitles) {
+        QFrame *row = findSettingRowByTitle(dialog, title);
+        QVERIFY2(row != nullptr, qPrintable(QStringLiteral("Missing row: ") + title));
+        QVERIFY2(!row->isEnabled(), qPrintable(QStringLiteral("Coordinate row should be disabled at defaults: ") + title));
+        QLineEdit *edit = findLineEditInRow(row);
+        QVERIFY2(edit != nullptr, qPrintable(QStringLiteral("Missing text edit: ") + title));
+        QVERIFY2(!edit->isEnabled(), qPrintable(QStringLiteral("Coordinate edit should be disabled at defaults: ") + title));
+    }
+    // Read-only weather status row is live and connected to WeatherService::statusText() by AppController.
+    {
+        QFrame *statusRow = findSettingRowByTitle(dialog, QStringLiteral("Weather status"));
+        QVERIFY(statusRow != nullptr);
+        QVERIFY2(statusRow->isEnabled(), "Weather status row must be live");
+        QLabel *statusLabel = nullptr;
+        for (QLabel *label : statusRow->findChildren<QLabel *>()) {
+            if (label->objectName() == QStringLiteral("statusPill")) {
+                statusLabel = label;
+                break;
+            }
+        }
+        QVERIFY(statusLabel != nullptr);
+        QVERIFY(statusLabel->text().contains(QStringLiteral("Not fetched"), Qt::CaseInsensitive));
+        dialog.setWeatherStatusText(QStringLiteral("Live: Light snow, -2 C (cache warm)"));
+        QCOMPARE(statusLabel->text(), QStringLiteral("Live: Light snow, -2 C (cache warm)"));
+        dialog.setWeatherStatusText(QString());
+        QVERIFY(statusLabel->text().contains(QStringLiteral("Not fetched"), Qt::CaseInsensitive));
+    }
+
+    // Every config-backed new row has a reset button, hidden at defaults.
+    for (const QString &title : allConfigRowTitles) {
+        QFrame *row = findSettingRowByTitle(dialog, title);
+        QToolButton *resetBtn = findResetButtonInRow(row);
+        QVERIFY2(resetBtn != nullptr, qPrintable(QStringLiteral("Missing reset button: ") + title));
+        QVERIFY2(resetBtn->isHidden(), qPrintable(QStringLiteral("Reset visible at defaults: ") + title));
+    }
+
+    SnowConfig modified = defaults;
+    modified.weatherCycleEnabled = true;
+    modified.weatherCyclePeriodMin = 47;
+    modified.weatherIntensityScale = 1.35f;
+    modified.weatherAllowBlizzard = false;
+    modified.cursorShoveEnabled = false;
+    modified.cursorShoveForce = 1.65f;
+    modified.windowSnowBoost = 2.25f;
+    modified.windowMeltScale = 0.55f;
+    modified.windowGustRetention = 0.42f;
+    modified.windowSlideEnabled = false;
+    modified.windowSlideScale = 1.45f;
+    modified.snowballEnabled = true;
+    modified.snowballScale = 1.3f;
+    modified.snowballThrowSpeed = 1.7f;
+    modified.snowballCooldownMs = 850;
+    modified.snowballArmTimeoutSec = 24;
+    modified.adaptiveQualityEnabled = true;
+    modified.adaptiveQualityMinScale = 0.62f;
+    modified.adaptiveQualitySensitivity = 1.4f;
+    modified.weatherSyncEnabled = true;
+    modified.weatherLatitude = QStringLiteral("52.5200");
+    modified.weatherLongitude = QStringLiteral("13.4050");
+    modified.weatherAutoLocate = true;
+    modified.weatherSyncIntervalMin = 75;
+    modified.weatherInfluence = 1.55f;
+    dialog.setConfig(modified);
+
+    // Widgets read from config; every isModified callback un-hides its reset button.
+    for (const QString &title : allConfigRowTitles) {
+        QFrame *row = findSettingRowByTitle(dialog, title);
+        QToolButton *resetBtn = findResetButtonInRow(row);
+        QVERIFY2(resetBtn != nullptr, qPrintable(title));
+        QVERIFY2(!resetBtn->isHidden(), qPrintable(QStringLiteral("Reset hidden while modified: ") + title));
+    }
+
+    // With parent toggles on, every implemented row becomes enabled (including Snowball
+    // sliders, since snowballEnabled is true in modified).
+    // Shovel strength follows cursorShoveEnabled (false in modified); Clump size follows
+    // windowSlideEnabled (false in modified).
+    for (const QString &title : liveSwitchRows + dependencySwitchRows + liveSliderRows +
+                                    dependencySliderRows + snowballSliderRows + textRowTitles) {
+        QFrame *row = findSettingRowByTitle(dialog, title);
+        QVERIFY2(row != nullptr, qPrintable(title));
+        if (title == QStringLiteral("Clump size") || title == QStringLiteral("Shovel strength")) {
+            QVERIFY2(!row->isEnabled(),
+                     qPrintable(QStringLiteral("Child row must follow its disabled parent: ") + title));
+        } else {
+            QVERIFY2(row->isEnabled(), qPrintable(QStringLiteral("Implemented row stayed disabled: ") + title));
+        }
+    }
+
+    auto checkSwitch = [&](const QString &title, bool expected) {
+        QCheckBox *sw = findSwitchInRow(findSettingRowByTitle(dialog, title));
+        QVERIFY2(sw != nullptr, qPrintable(title));
+        QCOMPARE(sw->isChecked(), expected);
+    };
+    checkSwitch(QStringLiteral("Dynamic weather"), true);
+    checkSwitch(QStringLiteral("Allow blizzard"), false);
+    checkSwitch(QStringLiteral("Shovel with cursor"), false);
+    checkSwitch(QStringLiteral("Slide off when overfull"), false);
+    checkSwitch(QStringLiteral("Throw snowballs"), true);
+    checkSwitch(QStringLiteral("Adaptive quality"), true);
+    checkSwitch(QStringLiteral("Sync with real weather"), true);
+    checkSwitch(QStringLiteral("Auto-locate (IP lookup)"), true);
+
+    auto checkSlider = [&](const QString &title, int expected, int minVal, int maxVal) {
+        QSlider *slider = findSliderInRow(findSettingRowByTitle(dialog, title));
+        QVERIFY2(slider != nullptr, qPrintable(title));
+        QCOMPARE(slider->minimum(), minVal);
+        QCOMPARE(slider->maximum(), maxVal);
+        QCOMPARE(slider->value(), expected);
+    };
+    checkSlider(QStringLiteral("Cycle period"), 47, 5, 60);
+    checkSlider(QStringLiteral("Weather intensity"), 135, 50, 200);
+    checkSlider(QStringLiteral("Shovel strength"), 165, 20, 200);
+    checkSlider(QStringLiteral("Window pile amount"), 225, 50, 300);
+    checkSlider(QStringLiteral("Window melt speed"), 55, 30, 100);
+    checkSlider(QStringLiteral("Window gust retention"), 42, 0, 100);
+    checkSlider(QStringLiteral("Clump size"), 145, 50, 200);
+    checkSlider(QStringLiteral("Snowball size"), 130, 50, 200);
+    checkSlider(QStringLiteral("Throw speed"), 170, 50, 200);
+    checkSlider(QStringLiteral("Cooldown"), 850, 100, 2000);
+    checkSlider(QStringLiteral("Auto-disarm after"), 24, 5, 60);
+    checkSlider(QStringLiteral("Minimum detail"), 62, 30, 100);
+    checkSlider(QStringLiteral("Reaction speed"), 140, 50, 200);
+    checkSlider(QStringLiteral("Sync interval"), 75, 15, 180);
+    checkSlider(QStringLiteral("Weather influence"), 155, 20, 200);
+
+    QLineEdit *latEdit = findLineEditInRow(findSettingRowByTitle(dialog, QStringLiteral("Latitude")));
+    QLineEdit *lonEdit = findLineEditInRow(findSettingRowByTitle(dialog, QStringLiteral("Longitude")));
+    QVERIFY(latEdit != nullptr);
+    QVERIFY(lonEdit != nullptr);
+    QCOMPARE(latEdit->text(), QStringLiteral("52.5200"));
+    QCOMPARE(lonEdit->text(), QStringLiteral("13.4050"));
+
+    QSignalSpy spy(&dialog, &SettingsDialog::configChanged);
+
+    // Programmatic write-back for every switch (do not mouseClick disabled placeholders).
+    auto toggleSwitchAndExpect = [&](const QString &title,
+                                     std::function<void(const SnowConfig &, bool)> verify) {
+        dialog.setConfig(defaults);
+        spy.clear();
+        QCheckBox *sw = findSwitchInRow(findSettingRowByTitle(dialog, title));
+        QVERIFY2(sw != nullptr, qPrintable(title));
+        const bool next = !sw->isChecked();
+        sw->setChecked(next);
+        QCOMPARE(spy.count(), 1);
+        const SnowConfig emitted = spy.takeFirst().at(0).value<SnowConfig>();
+        verify(emitted, next);
+    };
+    toggleSwitchAndExpect(QStringLiteral("Dynamic weather"),
+                          [](const SnowConfig &c, bool v) { QCOMPARE(c.weatherCycleEnabled, v); });
+    toggleSwitchAndExpect(QStringLiteral("Allow blizzard"),
+                          [](const SnowConfig &c, bool v) { QCOMPARE(c.weatherAllowBlizzard, v); });
+    toggleSwitchAndExpect(QStringLiteral("Shovel with cursor"),
+                          [](const SnowConfig &c, bool v) { QCOMPARE(c.cursorShoveEnabled, v); });
+    toggleSwitchAndExpect(QStringLiteral("Slide off when overfull"),
+                          [](const SnowConfig &c, bool v) { QCOMPARE(c.windowSlideEnabled, v); });
+    toggleSwitchAndExpect(QStringLiteral("Throw snowballs"),
+                          [](const SnowConfig &c, bool v) { QCOMPARE(c.snowballEnabled, v); });
+    toggleSwitchAndExpect(QStringLiteral("Adaptive quality"),
+                          [](const SnowConfig &c, bool v) { QCOMPARE(c.adaptiveQualityEnabled, v); });
+    toggleSwitchAndExpect(QStringLiteral("Sync with real weather"),
+                          [](const SnowConfig &c, bool v) { QCOMPARE(c.weatherSyncEnabled, v); });
+    toggleSwitchAndExpect(QStringLiteral("Auto-locate (IP lookup)"),
+                          [](const SnowConfig &c, bool v) { QCOMPARE(c.weatherAutoLocate, v); });
+
+    // Parent toggle linkage now drives live dependent rows (no placeholder lock).
+    {
+        dialog.setConfig(defaults);
+        QCheckBox *dynSwitch = findSwitchInRow(findSettingRowByTitle(dialog, QStringLiteral("Dynamic weather")));
+        QVERIFY(dynSwitch != nullptr);
+        dynSwitch->setChecked(true);
+        QFrame *periodRow = findSettingRowByTitle(dialog, QStringLiteral("Cycle period"));
+        QVERIFY(periodRow != nullptr);
+        QVERIFY(periodRow->isEnabled());
+        QSlider *periodSlider = findSliderInRow(periodRow);
+        QVERIFY(periodSlider != nullptr);
+        QVERIFY(periodSlider->isEnabled());
+    }
+    {
+        dialog.setConfig(defaults);
+        QCheckBox *syncSwitch = findSwitchInRow(findSettingRowByTitle(dialog, QStringLiteral("Sync with real weather")));
+        QVERIFY(syncSwitch != nullptr);
+        syncSwitch->setChecked(true);
+        QFrame *latRow = findSettingRowByTitle(dialog, QStringLiteral("Latitude"));
+        QVERIFY(latRow != nullptr);
+        QVERIFY(latRow->isEnabled());
+        QLineEdit *latField = findLineEditInRow(latRow);
+        QVERIFY(latField != nullptr);
+        QVERIFY(latField->isEnabled());
+    }
+    {
+        dialog.setConfig(defaults);
+        QCheckBox *windowSnowSwitch =
+            findSwitchInRow(findSettingRowByTitle(dialog, QStringLiteral("Window snow")));
+        QVERIFY(windowSnowSwitch != nullptr);
+        windowSnowSwitch->setChecked(false);
+        QFrame *boostRow = findSettingRowByTitle(dialog, QStringLiteral("Window pile amount"));
+        QVERIFY(boostRow != nullptr);
+        QVERIFY(!boostRow->isEnabled());
+    }
+    {
+        dialog.setConfig(defaults);
+        QFrame *scaleRow = findSettingRowByTitle(dialog, QStringLiteral("Snowball size"));
+        QVERIFY(scaleRow != nullptr);
+        QVERIFY(!scaleRow->isEnabled());
+        QCheckBox *snowballSwitch =
+            findSwitchInRow(findSettingRowByTitle(dialog, QStringLiteral("Throw snowballs")));
+        QVERIFY(snowballSwitch != nullptr);
+        QVERIFY(snowballSwitch->isEnabled());
+        snowballSwitch->setChecked(true);
+        QVERIFY(scaleRow->isEnabled());
+        QSlider *scaleSlider = findSliderInRow(scaleRow);
+        QVERIFY(scaleSlider != nullptr);
+        QVERIFY(scaleSlider->isEnabled());
+    }
+
+    // Programmatic write-back for every slider.
+    auto setSliderAndExpect = [&](const QString &title, int nextValue,
+                                  std::function<void(const SnowConfig &)> verify) {
+        dialog.setConfig(defaults);
+        spy.clear();
+        QSlider *slider = findSliderInRow(findSettingRowByTitle(dialog, title));
+        QVERIFY2(slider != nullptr, qPrintable(title));
+        slider->setValue(nextValue);
+        QTRY_COMPARE_WITH_TIMEOUT(spy.count(), 1, 500);
+        const SnowConfig emitted = spy.takeFirst().at(0).value<SnowConfig>();
+        verify(emitted);
+    };
+    setSliderAndExpect(QStringLiteral("Cycle period"), 47, [](const SnowConfig &c) {
+        QCOMPARE(c.weatherCyclePeriodMin, 47);
+    });
+    setSliderAndExpect(QStringLiteral("Weather intensity"), 135, [](const SnowConfig &c) {
+        QVERIFY(std::abs(c.weatherIntensityScale - 1.35f) < 1e-4f);
+    });
+    setSliderAndExpect(QStringLiteral("Shovel strength"), 165, [](const SnowConfig &c) {
+        QVERIFY(std::abs(c.cursorShoveForce - 1.65f) < 1e-4f);
+    });
+    setSliderAndExpect(QStringLiteral("Window pile amount"), 225, [](const SnowConfig &c) {
+        QVERIFY(std::abs(c.windowSnowBoost - 2.25f) < 1e-4f);
+    });
+    setSliderAndExpect(QStringLiteral("Window melt speed"), 55, [](const SnowConfig &c) {
+        QVERIFY(std::abs(c.windowMeltScale - 0.55f) < 1e-4f);
+    });
+    setSliderAndExpect(QStringLiteral("Window gust retention"), 42, [](const SnowConfig &c) {
+        QVERIFY(std::abs(c.windowGustRetention - 0.42f) < 1e-4f);
+    });
+    setSliderAndExpect(QStringLiteral("Clump size"), 145, [](const SnowConfig &c) {
+        QVERIFY(std::abs(c.windowSlideScale - 1.45f) < 1e-4f);
+    });
+    setSliderAndExpect(QStringLiteral("Snowball size"), 130, [](const SnowConfig &c) {
+        QVERIFY(std::abs(c.snowballScale - 1.3f) < 1e-4f);
+    });
+    setSliderAndExpect(QStringLiteral("Throw speed"), 170, [](const SnowConfig &c) {
+        QVERIFY(std::abs(c.snowballThrowSpeed - 1.7f) < 1e-4f);
+    });
+    setSliderAndExpect(QStringLiteral("Cooldown"), 850, [](const SnowConfig &c) {
+        QCOMPARE(c.snowballCooldownMs, 850);
+    });
+    setSliderAndExpect(QStringLiteral("Auto-disarm after"), 24, [](const SnowConfig &c) {
+        QCOMPARE(c.snowballArmTimeoutSec, 24);
+    });
+    setSliderAndExpect(QStringLiteral("Minimum detail"), 62, [](const SnowConfig &c) {
+        QVERIFY(std::abs(c.adaptiveQualityMinScale - 0.62f) < 1e-4f);
+    });
+    setSliderAndExpect(QStringLiteral("Reaction speed"), 140, [](const SnowConfig &c) {
+        QVERIFY(std::abs(c.adaptiveQualitySensitivity - 1.4f) < 1e-4f);
+    });
+    setSliderAndExpect(QStringLiteral("Sync interval"), 75, [](const SnowConfig &c) {
+        QCOMPARE(c.weatherSyncIntervalMin, 75);
+    });
+    setSliderAndExpect(QStringLiteral("Weather influence"), 155, [](const SnowConfig &c) {
+        QVERIFY(std::abs(c.weatherInfluence - 1.55f) < 1e-4f);
+    });
+
+    // Programmatic write-back for text coordinate rows.
+    {
+        dialog.setConfig(defaults);
+        spy.clear();
+        latEdit->setText(QStringLiteral("48.8566"));
+        Q_EMIT latEdit->editingFinished();
+        QCOMPARE(spy.count(), 1);
+        const SnowConfig emitted = spy.takeFirst().at(0).value<SnowConfig>();
+        QCOMPARE(emitted.weatherLatitude, QStringLiteral("48.8566"));
+    }
+    {
+        dialog.setConfig(defaults);
+        spy.clear();
+        lonEdit->setText(QStringLiteral("2.3522"));
+        Q_EMIT lonEdit->editingFinished();
+        QCOMPARE(spy.count(), 1);
+        const SnowConfig emitted = spy.takeFirst().at(0).value<SnowConfig>();
+        QCOMPARE(emitted.weatherLongitude, QStringLiteral("2.3522"));
+    }
+
+    // Every per-row resetFn restores only its own config field(s).
+    using FieldReset = std::function<void(SnowConfig &)>;
+    const std::vector<std::pair<QString, FieldReset>> resetSpecs = {
+        {QStringLiteral("Dynamic weather"), [](SnowConfig &c) { c.weatherCycleEnabled = false; }},
+        {QStringLiteral("Cycle period"), [](SnowConfig &c) { c.weatherCyclePeriodMin = 20; }},
+        {QStringLiteral("Weather intensity"), [](SnowConfig &c) { c.weatherIntensityScale = 1.0f; }},
+        {QStringLiteral("Allow blizzard"), [](SnowConfig &c) { c.weatherAllowBlizzard = true; }},
+        {QStringLiteral("Shovel with cursor"), [](SnowConfig &c) { c.cursorShoveEnabled = true; }},
+        {QStringLiteral("Shovel strength"), [](SnowConfig &c) { c.cursorShoveForce = 1.0f; }},
+        {QStringLiteral("Window pile amount"), [](SnowConfig &c) { c.windowSnowBoost = 1.0f; }},
+        {QStringLiteral("Window melt speed"), [](SnowConfig &c) { c.windowMeltScale = 0.75f; }},
+        {QStringLiteral("Window gust retention"), [](SnowConfig &c) { c.windowGustRetention = 0.75f; }},
+        {QStringLiteral("Slide off when overfull"), [](SnowConfig &c) { c.windowSlideEnabled = true; }},
+        {QStringLiteral("Clump size"), [](SnowConfig &c) { c.windowSlideScale = 1.0f; }},
+        {QStringLiteral("Throw snowballs"), [](SnowConfig &c) { c.snowballEnabled = false; }},
+        {QStringLiteral("Snowball size"), [](SnowConfig &c) { c.snowballScale = 1.0f; }},
+        {QStringLiteral("Throw speed"), [](SnowConfig &c) { c.snowballThrowSpeed = 1.0f; }},
+        {QStringLiteral("Cooldown"), [](SnowConfig &c) { c.snowballCooldownMs = 400; }},
+        {QStringLiteral("Auto-disarm after"), [](SnowConfig &c) { c.snowballArmTimeoutSec = 10; }},
+        {QStringLiteral("Adaptive quality"), [](SnowConfig &c) { c.adaptiveQualityEnabled = false; }},
+        {QStringLiteral("Minimum detail"), [](SnowConfig &c) { c.adaptiveQualityMinScale = 0.45f; }},
+        {QStringLiteral("Reaction speed"), [](SnowConfig &c) { c.adaptiveQualitySensitivity = 1.0f; }},
+        {QStringLiteral("Sync with real weather"), [](SnowConfig &c) { c.weatherSyncEnabled = false; }},
+        {QStringLiteral("Latitude"), [](SnowConfig &c) { c.weatherLatitude.clear(); }},
+        {QStringLiteral("Longitude"), [](SnowConfig &c) { c.weatherLongitude.clear(); }},
+        {QStringLiteral("Auto-locate (IP lookup)"), [](SnowConfig &c) { c.weatherAutoLocate = false; }},
+        {QStringLiteral("Sync interval"), [](SnowConfig &c) { c.weatherSyncIntervalMin = 30; }},
+        {QStringLiteral("Weather influence"), [](SnowConfig &c) { c.weatherInfluence = 1.0f; }}};
+    for (const auto &spec : resetSpecs) {
+        dialog.setConfig(modified);
+        QFrame *row = findSettingRowByTitle(dialog, spec.first);
+        QToolButton *resetBtn = findResetButtonInRow(row);
+        QVERIFY2(resetBtn != nullptr, qPrintable(spec.first));
+        QVERIFY2(!resetBtn->isHidden(), qPrintable(QStringLiteral("Reset hidden: ") + spec.first));
+        spy.clear();
+        Q_EMIT resetBtn->clicked(false);
+        QCOMPARE(spy.count(), 1);
+        const SnowConfig after = spy.takeFirst().at(0).value<SnowConfig>();
+        SnowConfig expected = modified;
+        spec.second(expected);
+        QVERIFY2(after == expected,
+                 qPrintable(QStringLiteral("Reset did not target only its own field: ") + spec.first));
+    }
+}
+
+void TestLinuxSnowGui::testParentGatedResetButtonState()
+{
+    SnowConfig defaults;
+    SettingsDialog dialog(defaults);
+
+    const QStringList gatedRowTitles = {
+        QStringLiteral("Snowball size"),
+        QStringLiteral("Shovel strength"),
+        QStringLiteral("Cycle period"),
+        QStringLiteral("Latitude")};
+
+    SnowConfig modified = defaults;
+    modified.snowballEnabled = false;
+    modified.snowballScale = 1.55f;
+    modified.cursorShoveEnabled = false;
+    modified.cursorShoveForce = 1.65f;
+    modified.weatherCycleEnabled = false;
+    modified.weatherCyclePeriodMin = 42;
+    modified.weatherSyncEnabled = false;
+    modified.weatherLatitude = QStringLiteral("45.5000");
+    dialog.setConfig(modified);
+
+    for (const QString &title : gatedRowTitles) {
+        QFrame *row = findSettingRowByTitle(dialog, title);
+        QVERIFY2(row != nullptr, qPrintable(title));
+        QToolButton *resetBtn = findResetButtonInRow(row);
+        QVERIFY2(resetBtn != nullptr, qPrintable(title));
+        QVERIFY2(!row->isEnabled(), qPrintable(QStringLiteral("Gated row should be disabled: ") + title));
+        QVERIFY2(!resetBtn->isHidden(),
+                 qPrintable(QStringLiteral("Modified reset should remain visible: ") + title));
+        QVERIFY2(!resetBtn->isEnabled(),
+                 qPrintable(QStringLiteral("Reset must be disabled while parent is off: ") + title));
+    }
+
+    SnowConfig parentsOn = modified;
+    parentsOn.snowballEnabled = true;
+    parentsOn.cursorShoveEnabled = true;
+    parentsOn.weatherCycleEnabled = true;
+    parentsOn.weatherSyncEnabled = true;
+    dialog.setConfig(parentsOn);
+
+    for (const QString &title : gatedRowTitles) {
+        QFrame *row = findSettingRowByTitle(dialog, title);
+        QVERIFY2(row != nullptr, qPrintable(title));
+        QToolButton *resetBtn = findResetButtonInRow(row);
+        QVERIFY2(resetBtn != nullptr, qPrintable(title));
+        QVERIFY2(row->isEnabled(), qPrintable(QStringLiteral("Gated row should be enabled: ") + title));
+        QVERIFY2(!resetBtn->isHidden(),
+                 qPrintable(QStringLiteral("Modified reset should remain visible: ") + title));
+        QVERIFY2(resetBtn->isEnabled(),
+                 qPrintable(QStringLiteral("Reset must be enabled while parent is on: ") + title));
+    }
+}
+
+void TestLinuxSnowGui::testSearchEscapeEventFilter()
+{
+    SnowConfig defaults;
+    TestableSettingsDialog dialog(defaults);
+    QLineEdit *searchEdit = findSearchEdit(dialog);
+    QVERIFY(searchEdit != nullptr);
+
+    searchEdit->setText(QStringLiteral("wind"));
+    QKeyEvent clearEvent(QEvent::KeyPress, Qt::Key_Escape, Qt::NoModifier);
+    QVERIFY(dialog.invokeEventFilter(searchEdit, &clearEvent));
+    QVERIFY(searchEdit->text().isEmpty());
+
+    QKeyEvent propagateEvent(QEvent::KeyPress, Qt::Key_Escape, Qt::NoModifier);
+    QVERIFY(!dialog.invokeEventFilter(searchEdit, &propagateEvent));
+    QVERIFY(searchEdit->text().isEmpty());
+}
+
+void TestLinuxSnowGui::testTextFlushValidationOnHide()
+{
+    SnowConfig cfg;
+    cfg.weatherSyncEnabled = true;
+    cfg.weatherLatitude = QStringLiteral("52.5200");
+    cfg.weatherLongitude = QStringLiteral("13.4050");
+    SettingsDialog dialog(cfg);
+
+    QFrame *latRow = findSettingRowByTitle(dialog, QStringLiteral("Latitude"));
+    QFrame *lonRow = findSettingRowByTitle(dialog, QStringLiteral("Longitude"));
+    QFrame *statusRow = findSettingRowByTitle(dialog, QStringLiteral("Weather status"));
+    QVERIFY(latRow != nullptr);
+    QVERIFY(lonRow != nullptr);
+    QVERIFY(statusRow != nullptr);
+    QLineEdit *latEdit = findLineEditInRow(latRow);
+    QLineEdit *lonEdit = findLineEditInRow(lonRow);
+    QVERIFY(latEdit != nullptr);
+    QVERIFY(lonEdit != nullptr);
+    QLabel *statusLabel = nullptr;
+    for (QLabel *label : statusRow->findChildren<QLabel *>()) {
+        if (label->objectName() == QStringLiteral("statusPill")) {
+            statusLabel = label;
+            break;
+        }
+    }
+    QVERIFY(statusLabel != nullptr);
+
+    QSignalSpy spy(&dialog, &SettingsDialog::configChanged);
+
+    dialog.show();
+    QCoreApplication::processEvents();
+    latEdit->setText(QStringLiteral("45."));
+    lonEdit->setText(QStringLiteral("999.0"));
+    dialog.hide();
+    QCoreApplication::processEvents();
+
+    QCOMPARE(spy.count(), 0);
+    QCOMPARE(latEdit->text(), QStringLiteral("52.5200"));
+    QCOMPARE(lonEdit->text(), QStringLiteral("13.4050"));
+    QVERIFY(statusLabel->text().contains(QStringLiteral("Invalid"), Qt::CaseInsensitive));
+    QVERIFY(statusLabel->text().contains(QStringLiteral("Latitude"), Qt::CaseInsensitive));
+    QVERIFY(statusLabel->text().contains(QStringLiteral("Longitude"), Qt::CaseInsensitive));
+
+    QCheckBox *perfCheck = findSettingSwitch(dialog, QStringLiteral("Performance diagnostics"));
+    QVERIFY(perfCheck != nullptr);
+    perfCheck->setChecked(true);
+    QCOMPARE(spy.count(), 1);
+    const SnowConfig afterInvalid = spy.takeFirst().at(0).value<SnowConfig>();
+    QCOMPARE(afterInvalid.weatherLatitude, QStringLiteral("52.5200"));
+    QCOMPARE(afterInvalid.weatherLongitude, QStringLiteral("13.4050"));
+    QVERIFY(afterInvalid.perfDebugEnabled);
+
+    dialog.setConfig(cfg);
+    spy.clear();
+    dialog.show();
+    QCoreApplication::processEvents();
+    latEdit->setText(QStringLiteral("48.8566"));
+    lonEdit->setText(QStringLiteral("2.3522"));
+    dialog.close();
+    QCoreApplication::processEvents();
+
+    QCOMPARE(spy.count(), 1);
+    const SnowConfig afterValid = spy.takeFirst().at(0).value<SnowConfig>();
+    QCOMPARE(afterValid.weatherLatitude, QStringLiteral("48.8566"));
+    QCOMPARE(afterValid.weatherLongitude, QStringLiteral("2.3522"));
+}
+
+void TestLinuxSnowGui::testSetConfigRefreshesPresetCombo()
+{
+    QTemporaryDir tempDir;
+    QVERIFY(tempDir.isValid());
+    const QByteArray oldXdg = qgetenv("XDG_CONFIG_HOME");
+    qputenv("XDG_CONFIG_HOME", tempDir.path().toUtf8());
+
+    SnowConfig defaults;
+    SettingsDialog dialog(defaults);
+
+    QComboBox *presetCombo = nullptr;
+    for (QComboBox *combo : dialog.findChildren<QComboBox *>()) {
+        if (combo->count() > 0 && combo->itemText(0) == QStringLiteral("Apply Preset...")) {
+            presetCombo = combo;
+            break;
+        }
+    }
+    QVERIFY(presetCombo != nullptr);
+    auto hasPresetData = [presetCombo](const QString &name) {
+        for (int i = 0; i < presetCombo->count(); ++i) {
+            if (presetCombo->itemData(i).toString() == name) {
+                return true;
+            }
+        }
+        return false;
+    };
+
+    const QString presetName = QStringLiteral("ExternalP1APreset");
+    QVERIFY(!hasPresetData(presetName));
+    QVERIFY(SnowConfig::saveCustomPreset(presetName, defaults));
+    dialog.setConfig(defaults);
+    QVERIFY(hasPresetData(presetName));
+
+    QVERIFY(SnowConfig::deleteCustomPreset(presetName));
+    dialog.setConfig(defaults);
+    QVERIFY(!hasPresetData(presetName));
+
+    if (oldXdg.isEmpty()) {
+        qunsetenv("XDG_CONFIG_HOME");
+    } else {
+        qputenv("XDG_CONFIG_HOME", oldXdg);
+    }
+}
+
+void TestLinuxSnowGui::testHeaderButtonsAndCalmDriftGustHint()
+{
+    SnowConfig defaults;
+    SettingsDialog dialog(defaults);
+
+    QPushButton *armBtn = nullptr;
+    QPushButton *installBtn = nullptr;
+    for (QPushButton *pb : dialog.findChildren<QPushButton *>()) {
+        if (pb->text() == QStringLiteral("Arm Now")) {
+            armBtn = pb;
+        } else if (pb->text() == QStringLiteral("Install / Reload KWin 6 Bridge")) {
+            installBtn = pb;
+        }
+    }
+    QVERIFY(armBtn != nullptr);
+    QVERIFY(installBtn != nullptr);
+    QVERIFY(!armBtn->autoDefault());
+    QVERIFY(!armBtn->isDefault());
+    QVERIFY(!installBtn->autoDefault());
+    QVERIFY(!installBtn->isDefault());
+
+    QFrame *gustRow = findSettingRowByTitle(dialog, QStringLiteral("Auto gusts"));
+    QVERIFY(gustRow != nullptr);
+    QPushButton *gustBtn = nullptr;
+    for (QPushButton *pb : gustRow->findChildren<QPushButton *>()) {
+        if (pb->text() == QStringLiteral("Blow Gust")) {
+            gustBtn = pb;
+            break;
+        }
+    }
+    QVERIFY(gustBtn != nullptr);
+    QVERIFY(gustRow->isEnabled());
+    QVERIFY(gustBtn->isEnabled());
+
+    SnowConfig calm = defaults;
+    calm.windMode = 3;
+    dialog.setConfig(calm);
+    QVERIFY(!gustRow->isEnabled());
+    QVERIFY(!gustBtn->isEnabled());
+    QVERIFY(gustBtn->toolTip().contains(QStringLiteral("Calm Drift")));
+    QVERIFY(gustRow->toolTip().contains(QStringLiteral("Calm Drift")));
+    QLabel *hint = gustRow->findChild<QLabel *>(QStringLiteral("rowHint"));
+    QVERIFY(hint != nullptr);
+    QVERIFY(hint->text().contains(QStringLiteral("Calm Drift")));
 }
 
 QTEST_MAIN(TestLinuxSnowGui)

@@ -16,9 +16,10 @@ jobs:
       - name: Install dependencies
         run: |
           pacman -Syu --noconfirm --needed \
-            base-devel cmake ninja pkgconf \
+            base-devel cmake ninja pkgconf git \
             qt6-base qt6-wayland layer-shell-qt \
-            mesa egl-wayland python desktop-file-utils appstream
+            mesa egl-wayland wayland-protocols \
+            python desktop-file-utils appstream
 
       - uses: actions/checkout@v4
 

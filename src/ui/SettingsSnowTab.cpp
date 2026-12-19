@@ -125,6 +125,54 @@ void SettingsDialog::buildSnowWindPage(QVBoxLayout *catSnowWind)
                  [](SnowConfig &c) { c.parallaxDepth = SnowConfig{}.parallaxDepth; },
                  true);
 
+    QVBoxLayout *dynamicWeatherCard = makeSection(catSnowWind, QStringLiteral("Dynamic Weather"));
+    addSwitchRow(
+        0, dynamicWeatherCard,
+        QStringLiteral("Dynamic weather"),
+        QStringLiteral("Slowly cycle between calm, steady, flurry, and blizzard conditions"),
+        QStringLiteral("Rotates dynamic weather states over time and scales snow density, fall speed, wind, and gust frequency."),
+        QStringLiteral("dynamic weather cycle storm blizzard flurry calm"),
+        &m_weatherCycleCheck,
+        [](const SnowConfig &c, const SnowConfig &d) { return c.weatherCycleEnabled != d.weatherCycleEnabled; },
+        [](SnowConfig &c) { c.weatherCycleEnabled = SnowConfig{}.weatherCycleEnabled; });
+
+
+    m_weatherCyclePeriodRow = addSliderRow(
+        0, dynamicWeatherCard,
+        QStringLiteral("Cycle period"),
+        QStringLiteral("Minutes for one full weather cycle (5\u201360 min)"),
+        QStringLiteral("Length in minutes of one complete dynamic weather cycle (5\u201360 minutes)."),
+        QStringLiteral("dynamic weather cycle period minutes duration time"),
+        5, 60, &m_weatherCyclePeriodSlider, &m_weatherCyclePeriodLabel,
+        [](const SnowConfig &c, const SnowConfig &d) { return c.weatherCyclePeriodMin != d.weatherCyclePeriodMin; },
+        [](SnowConfig &c) { c.weatherCyclePeriodMin = SnowConfig{}.weatherCyclePeriodMin; },
+        false, true);
+
+
+    m_weatherIntensityScaleRow = addSliderRow(
+        0, dynamicWeatherCard,
+        QStringLiteral("Weather intensity"),
+        QStringLiteral("Scales how strongly dynamic weather affects the snow"),
+        QStringLiteral("Multiplier for density, wind, fall speed, and gust changes produced by dynamic weather (0.50x\u20132.00x)."),
+        QStringLiteral("dynamic weather intensity strength scale multiplier"),
+        50, 200, &m_weatherIntensityScaleSlider, &m_weatherIntensityScaleLabel,
+        [](const SnowConfig &c, const SnowConfig &d) { return std::abs(c.weatherIntensityScale - d.weatherIntensityScale) > 0.005f; },
+        [](SnowConfig &c) { c.weatherIntensityScale = SnowConfig{}.weatherIntensityScale; },
+        false, true);
+
+
+    m_weatherAllowBlizzardRow = addSwitchRow(
+        0, dynamicWeatherCard,
+        QStringLiteral("Allow blizzard"),
+        QStringLiteral("Let dynamic weather escalate to full blizzard conditions"),
+        QStringLiteral("When disabled, the dynamic weather cycle is capped at Flurry and never reaches Blizzard."),
+        QStringLiteral("dynamic weather blizzard storm severe cap"),
+        &m_weatherAllowBlizzardCheck,
+        [](const SnowConfig &c, const SnowConfig &d) { return c.weatherAllowBlizzard != d.weatherAllowBlizzard; },
+        [](SnowConfig &c) { c.weatherAllowBlizzard = SnowConfig{}.weatherAllowBlizzard; },
+        true, true);
+
+
     QVBoxLayout *mouseCard = makeSection(catSnowWind, QStringLiteral("Mouse Interaction"));
     addSliderRow(0, mouseCard,
                  QStringLiteral("Swirl Radius"),
@@ -151,7 +199,29 @@ void SettingsDialog::buildSnowWindPage(QVBoxLayout *catSnowWind)
                  QStringLiteral("cursor accumulation idle"),
                  &m_cursorAccumCheck,
                  [](const SnowConfig &c, const SnowConfig &d) { return c.cursorAccumulationEnabled != d.cursorAccumulationEnabled; },
-                 [](SnowConfig &c) { c.cursorAccumulationEnabled = SnowConfig{}.cursorAccumulationEnabled; },
-                 true);
+                 [](SnowConfig &c) { c.cursorAccumulationEnabled = SnowConfig{}.cursorAccumulationEnabled; });
+
+    addSwitchRow(
+        0, mouseCard,
+        QStringLiteral("Shovel with cursor"),
+        QStringLiteral("Moving the cursor through snow piles shoves snow aside into drifts"),
+        QStringLiteral("Cursor motion across accumulated snow pushes height from behind to ahead of the cursor when enabled."),
+        QStringLiteral("cursor shovel push drift shove mouse pile"),
+        &m_cursorShoveCheck,
+        [](const SnowConfig &c, const SnowConfig &d) { return c.cursorShoveEnabled != d.cursorShoveEnabled; },
+        [](SnowConfig &c) { c.cursorShoveEnabled = SnowConfig{}.cursorShoveEnabled; });
+
+
+    m_cursorShoveForceRow = addSliderRow(
+        0, mouseCard,
+        QStringLiteral("Shovel strength"),
+        QString(),
+        QStringLiteral("Multiplier for how strongly cursor movement shoves accumulated snow piles (0.20x\u20132.00x)."),
+        QStringLiteral("cursor shovel push strength force"),
+        20, 200, &m_cursorShoveForceSlider, &m_cursorShoveForceLabel,
+        [](const SnowConfig &c, const SnowConfig &d) { return std::abs(c.cursorShoveForce - d.cursorShoveForce) > 0.005f; },
+        [](SnowConfig &c) { c.cursorShoveForce = SnowConfig{}.cursorShoveForce; },
+        true, true);
+
     catSnowWind->addStretch(1);
 }

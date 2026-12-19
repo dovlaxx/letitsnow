@@ -56,11 +56,16 @@ uniform float uBinWidth;
 uniform float uFallSpeed;
 uniform float uFlakeScale;
 uniform float uWindStrength;
+uniform float uAccumScale = 1.0;
 uniform float uTimeWindBase;
 uniform float uParallaxFactor;
 uniform float uRelaxFactor;
 uniform float uAccumLimit;
 uniform int uWindowSnowEnabled;
+// Layers allowed to land on window tops (bitmask; layers 2 and 3, layer 1 falls through).
+uniform uint uWindowDepositLayerMask = 12u;
+// Effective window deposit boost: kBaseWindowDepositBoost * config.windowSnowBoost.
+uniform float uWindowDepositBoost = 0.72;
 
 // Cursor interaction
 uniform int uCursorActive;
@@ -222,7 +227,10 @@ void main()
             }
             bool isBottom = (s == 0);
             bool isCursorCap = (surf.meta.z == 1);
-            if (!isBottom && !isCursorCap && (uWindowSnowEnabled == 0 || layer != 2)) {
+            bool layerAccepted =
+                (layer >= 0 && layer < 32) &&
+                (((uWindowDepositLayerMask >> uint(layer)) & 1u) != 0u);
+            if (!isBottom && !isCursorCap && (uWindowSnowEnabled == 0 || !layerAccepted)) {
                 continue;
             }
             float surfLimit = isCursorCap ? min(uAccumLimit, 12.0) : uAccumLimit;
@@ -245,8 +253,9 @@ void main()
             float prevSurfaceTopY = surf.rect.w - h;
             if (prevY <= prevSurfaceTopY + 3.0 && y >= surfaceTopY) {
                 if (h < surfLimit) {
-                    float roleBoost = isBottom ? 1.0 : 2.0;
-                    float gain = (0.75 + 0.55 * depth) * roleBoost * 1000.0;
+                    float roleBoost = isBottom ? 1.0 : (isCursorCap ? 2.0 : uWindowDepositBoost);
+                    float accumScale = (uAccumScale > 0.0) ? uAccumScale : 1.0;
+                    float gain = (0.75 + 0.55 * depth) * roleBoost * accumScale * 1000.0;
                     atomicAdd(deposits[idx], uint(gain * 0.36));
                     if (bin > 0 && surfaceVis[idx - 1] > 0.5) {
                         atomicAdd(deposits[idx - 1], uint(gain * 0.22));
