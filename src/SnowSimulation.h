@@ -226,6 +226,9 @@ public:
     // uploaded the pre-move surface snapshot. Marks surfaces dirty when an updated snapshot is
     // needed so the next dispatch sees prevLocalY == localY until the next window move.
     void advanceGpuPrevLocalY();
+    // Test seam: lets tests queue deposits for arbitrary surface rows, mirroring the existing
+    // test-seam accessors such as bufferedSlideMass().
+    void enqueueGpuDeposit(int bin, float gainPx, int surfaceRow = 0);
 
     void step(float dt, const GlobalSleighState &sleigh);
     void stepGpuAux(float dt, const GlobalSleighState &sleigh);
@@ -425,7 +428,6 @@ private:
     bool tryDepositFlake(const Particle &p, float prevY);
     void depositToSurface(AccumSurface &surf, int bin, float gain, float surfLimit);
     bool depositLossToBottom(float worldX, float amount);
-    void enqueueGpuDeposit(int bin, float gainPx, int surfaceRow = 0);
     void enqueueGpuDepositCarry(int bin, uint32_t fixed, int surfaceRow);
     void updateSparkles(float dt, const GlobalSleighState &sleigh, bool allowCpuSurfaceDeposit = true);
     void updateGiftDrops(float dt, const GlobalSleighState &sleigh);
