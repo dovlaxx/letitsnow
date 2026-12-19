@@ -4,7 +4,7 @@
 
 // Standalone adaptive-quality controller (plan phase 3.2).
 // Pure logic: no Qt, no dependency on SnowSimulation/Config so it can be unit-tested in
-// isolation and wired into AppController/OverlayWindow later (Wave 5).
+// isolation and wired into OverlayWindow for per-frame adaptive quality.
 
 struct AdaptiveQualityConfig {
     float minScale = 0.45f;   // adaptiveQualityMinScale   (0.3 - 1.0)

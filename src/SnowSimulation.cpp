@@ -100,6 +100,33 @@ void resampleHeights(const std::vector<float> &src, std::vector<float> &dst)
         const float frac = pos - static_cast<float>(idx0);
         dst[i] = src[idx0] * (1.0f - frac) + src[idx1] * frac;
     }
+    // Endpoint-preserving interpolation creates mass when widening (a uniform row grows by
+    // ~dstCount/srcCount): proportionally clamp the resampled row back to the source total so
+    // height mass is conserved across resizes. Shrinking keeps its loss for the caller to
+    // convert into clumps or taskbar snow.
+    double srcTotal = 0.0;
+    for (float v : src) {
+        srcTotal += static_cast<double>(v);
+    }
+    double dstTotal = 0.0;
+    int maxIdx = 0;
+    for (int i = 0; i < dstCount; ++i) {
+        dstTotal += static_cast<double>(dst[i]);
+        if (dst[i] > dst[static_cast<size_t>(maxIdx)]) {
+            maxIdx = i;
+        }
+    }
+    if (dstTotal > srcTotal && dstTotal > 1e-12) {
+        const float f = static_cast<float>(srcTotal / dstTotal);
+        double scaledTotal = 0.0;
+        for (int i = 0; i < dstCount; ++i) {
+            dst[i] *= f;
+            scaledTotal += static_cast<double>(dst[i]);
+        }
+        // Fold the float rounding residual into the tallest bin so the row total matches closely.
+        const float residual = static_cast<float>(srcTotal - scaledTotal);
+        dst[static_cast<size_t>(maxIdx)] = std::max(0.0f, dst[static_cast<size_t>(maxIdx)] + residual);
+    }
 }
 
 // Tight clickable area matching the rendered gift box (plus a few px of padding),
@@ -125,6 +152,7 @@ SnowSimulation::SnowSimulation()
     m_clumps.reserve(kMaxSnowClumps);
     m_snowballs.reserve(SnowballPhysics::kMaxSnowballs);
     m_pendingGpuDeposits.reserve(kMaxPendingGpuDeposits);
+    m_gpuDepositCarry.reserve(kMaxSurfaces);
     updateBottomSurface();
     rebuildParticlePool();
 }
@@ -246,9 +274,98 @@ void SnowSimulation::consumeGpuDragShed(std::array<float, kMaxSurfaces> &outSign
 
 std::vector<PendingGpuDeposit> SnowSimulation::consumePendingGpuDeposits()
 {
-    std::vector<PendingGpuDeposit> out(m_pendingGpuDeposits);
+    std::vector<PendingGpuDeposit> out = m_pendingGpuDeposits;
     m_pendingGpuDeposits.clear();
+    // Flush any carried overflow entries once the queue has drained, merging into a same-row
+    // slot when the uniform array is still full. Entries that cannot fit stay carried.
+    for (size_t ci = 0; ci < m_gpuDepositCarry.size();) {
+        PendingGpuDeposit carry = m_gpuDepositCarry[ci];
+        bool placed = false;
+        for (PendingGpuDeposit &entry : out) {
+            if (entry.row == carry.row && entry.bin == carry.bin) {
+                entry.fixedAmount += carry.fixedAmount;
+                placed = true;
+                break;
+            }
+        }
+        if (!placed && out.size() < kMaxPendingGpuDeposits) {
+            out.push_back(carry);
+            placed = true;
+        }
+        if (!placed) {
+            size_t bestIdx = out.size();
+            int bestDist = std::numeric_limits<int>::max();
+            for (size_t i = 0; i < out.size(); ++i) {
+                if (out[i].row != carry.row) {
+                    continue;
+                }
+                const int dist = std::abs(out[i].bin - carry.bin);
+                if (dist < bestDist) {
+                    bestDist = dist;
+                    bestIdx = i;
+                }
+            }
+            if (bestIdx < out.size()) {
+                out[bestIdx].fixedAmount += carry.fixedAmount;
+                placed = true;
+            }
+        }
+        if (placed) {
+            m_gpuDepositCarry.erase(m_gpuDepositCarry.begin() + static_cast<std::ptrdiff_t>(ci));
+        } else {
+            ++ci;
+        }
+    }
     return out;
+}
+
+void SnowSimulation::advanceGpuPrevLocalY()
+{
+    bool needsResync = false;
+    for (AccumSurface &surf : m_surfaces) {
+        if (surf.prevLocalY != surf.localY) {
+            surf.prevLocalY = surf.localY;
+            needsResync = true;
+        }
+    }
+    if (needsResync) {
+        // The backend uploaded the pre-move value this frame; refresh once more next frame so
+        // static windows do not keep a stale prevLocalY in the GPU surface buffer.
+        m_surfacesDirty = true;
+    }
+}
+
+void SnowSimulation::enqueueGpuDepositCarry(int bin, uint32_t fixed, int surfaceRow)
+{
+    // Coalesce every overflow for a row into at most one carry entry so the carry stays
+    // bounded by kMaxSurfaces rows and never mixes mass across surface rows.
+    for (PendingGpuDeposit &entry : m_gpuDepositCarry) {
+        if (entry.row == surfaceRow && entry.bin == bin) {
+            entry.fixedAmount += fixed;
+            return;
+        }
+    }
+    int bestIdx = -1;
+    int bestDist = std::numeric_limits<int>::max();
+    for (size_t i = 0; i < m_gpuDepositCarry.size(); ++i) {
+        if (m_gpuDepositCarry[i].row != surfaceRow) {
+            continue;
+        }
+        const int dist = std::abs(m_gpuDepositCarry[i].bin - bin);
+        if (dist < bestDist) {
+            bestDist = dist;
+            bestIdx = static_cast<int>(i);
+        }
+    }
+    if (bestIdx >= 0) {
+        m_gpuDepositCarry[static_cast<size_t>(bestIdx)].fixedAmount += fixed;
+        return;
+    }
+    if (m_gpuDepositCarry.size() < kMaxSurfaces) {
+        m_gpuDepositCarry.push_back(PendingGpuDeposit{surfaceRow, bin, fixed});
+    }
+    // Unreachable for valid surface rows (<= kMaxSurfaces rows, one entry per row). Never
+    // cross-coalesce into another row's carry entry.
 }
 
 void SnowSimulation::enqueueGpuDeposit(int bin, float gainPx, int surfaceRow)
@@ -267,8 +384,9 @@ void SnowSimulation::enqueueGpuDeposit(int bin, float gainPx, int surfaceRow)
         m_pendingGpuDeposits.push_back(PendingGpuDeposit{surfaceRow, bin, fixed});
         return;
     }
-    // Coalesce into nearest queued bin on the same surface if all slots are occupied in a single frame
-    size_t bestIdx = 0;
+    // Coalesce into the nearest queued bin on the same surface if all slots are occupied in a
+    // single frame. Never coalesce into a different surface row.
+    int bestIdx = -1;
     int bestDist = std::numeric_limits<int>::max();
     for (size_t i = 0; i < m_pendingGpuDeposits.size(); ++i) {
         if (m_pendingGpuDeposits[i].row != surfaceRow) {
@@ -277,13 +395,27 @@ void SnowSimulation::enqueueGpuDeposit(int bin, float gainPx, int surfaceRow)
         const int dist = std::abs(m_pendingGpuDeposits[i].bin - bin);
         if (dist < bestDist) {
             bestDist = dist;
-            bestIdx = i;
+            bestIdx = static_cast<int>(i);
         }
     }
-    if (bestDist == std::numeric_limits<int>::max()) {
-        bestIdx = 0;
+    if (bestIdx >= 0) {
+        m_pendingGpuDeposits[static_cast<size_t>(bestIdx)].fixedAmount += fixed;
+        return;
     }
-    m_pendingGpuDeposits[bestIdx].fixedAmount += fixed;
+    // No same-row slot available: park the mass rather than dropping it or crossing rows.
+    // Window rows join the Option E slide-overflow buckets (or carry if slide-off is disabled);
+    // the bottom row / other surfaces use a bounded next-frame carry that consumePendingGpuDeposits
+    // flushes once the 32-slot uniform queue has free capacity or a same-row slot.
+    if (surfaceRow > 0 && surfaceRow < static_cast<int>(m_surfaces.size())) {
+        AccumSurface &surf = m_surfaces[static_cast<size_t>(surfaceRow)];
+        if (surf.kind == SurfaceKind::Window && m_config.windowSlideEnabled) {
+            const int clampedBin = std::clamp(bin, 0, std::max(0, static_cast<int>(surf.heights.size()) - 1));
+            accumulateSurfaceSlideOverflow(surf, surfaceRow, clampedBin, gainPx,
+                                           m_config.accumulationHeightLimit);
+            return;
+        }
+    }
+    enqueueGpuDepositCarry(bin, fixed, surfaceRow);
 }
 
 float SnowSimulation::shaderTime() const
@@ -853,6 +985,15 @@ void SnowSimulation::applyWindowMoveShake(AccumSurface &surf, int surfaceIdx, fl
                                                surf.localY - rightTopH - 0.5f,
                                                rightLostMass, dragBias + 18.0f, 10.0f, surfaceIdx);
                             }
+                        } else {
+                            // Slide-off disabled: drag-shed loss still has to land on the taskbar.
+                            const float halfBin = 0.5f * static_cast<float>(kBinWidthPx);
+                            if (leftLostMass > 1e-5f) {
+                                depositLossToBottom(surf.localX + halfBin, leftLostMass);
+                            }
+                            if (rightLostMass > 1e-5f) {
+                                depositLossToBottom(surf.localX + surf.width - halfBin, rightLostMass);
+                            }
                         }
                         surf.hasSnow = std::any_of(surf.heights.begin(), surf.heights.end(),
                                                    [](float h) { return h > 0.01f; });
@@ -1081,9 +1222,9 @@ void SnowSimulation::setWindowsGlobal(const QVector<WindowSurfaceInfo> &windows)
                                      [&w](const PrevSurfState &p) { return p.id == w.id; });
         const bool isNewWindow = (it == m_prevSurfacesScratch.end());
         if (!isNewWindow && !it->heights.empty()) {
-            float srcMass = 0.0f;
+            double srcMass = 0.0;
             for (float h : it->heights) {
-                srcMass += h;
+                srcMass += static_cast<double>(h);
             }
             const bool widthUnchanged = std::abs(surf.unclippedWidth - it->unclippedWidth) < 1.0f;
             if (widthUnchanged) {
@@ -1122,15 +1263,36 @@ void SnowSimulation::setWindowsGlobal(const QVector<WindowSurfaceInfo> &windows)
             } else {
                 resampleHeights(it->heights, surf.heights);
             }
-            float dstMass = 0.0f;
+            double dstMass = 0.0;
             for (float h : surf.heights) {
-                dstMass += h;
+                dstMass += static_cast<double>(h);
             }
-            const float lostMass = srcMass - dstMass;
-            if (lostMass > 1e-4f && m_config.windowSlideEnabled) {
-                // A resize/move resample shrank or clipped snow off the top surface: turn the
-                // silently dropped height into visible falling clumps instead of losing it.
-                spawnResizeLossClumps(surf, static_cast<int>(m_surfaces.size()), lostMass);
+            const double lostMass = srcMass - dstMass;
+            if (lostMass > 1e-4) {
+                const int perSurfaceIdx = static_cast<int>(m_surfaces.size());
+                if (m_config.windowSlideEnabled) {
+                    // A resize/move resample shrank or clipped snow off the top surface: turn the
+                    // silently dropped height into visible falling clumps instead of losing it.
+                    spawnResizeLossClumps(surf, perSurfaceIdx, static_cast<float>(lostMass));
+                } else {
+                    // Slide-off disabled: route the resampled loss onto the taskbar so it does
+                    // not vanish. Spread it over the window span like the clump path does.
+                    const int pieces = std::clamp(static_cast<int>(std::ceil(lostMass / 6.0)), 1, 4);
+                    double remaining = lostMass;
+                    for (int pi = 0; pi < pieces && remaining > 1e-6; ++pi) {
+                        const double part = (pi + 1 == pieces)
+                                                ? remaining
+                                                : lostMass / static_cast<double>(pieces);
+                        remaining -= part;
+                        if (part <= 1e-6) {
+                            continue;
+                        }
+                        const float u = (static_cast<float>(pi) + 0.5f) /
+                                        static_cast<float>(pieces);
+                        const float x = surf.localX + surf.width * (0.2f + 0.6f * u);
+                        depositLossToBottom(x, static_cast<float>(part));
+                    }
+                }
             }
             surf.prevLocalY = it->prevLocalY;
             surf.hasSnow = std::any_of(surf.heights.begin(), surf.heights.end(),
@@ -1206,6 +1368,7 @@ void SnowSimulation::clearAccumulation()
         ++surf.textureRevision;
     }
     m_pendingGpuDeposits.clear();
+    m_gpuDepositCarry.clear();
     m_clumps.clear();
     m_totalClumpMassSpawned = 0.0f;
     m_snowballs.clear();
@@ -2497,6 +2660,63 @@ void SnowSimulation::applyGpuSlideEvents(const std::vector<GpuSlideEvent> &event
     }
 }
 
+bool SnowSimulation::depositLossToBottom(float worldX, float amount)
+{
+    if (m_surfaces.empty() || amount <= 1e-6f) {
+        return false;
+    }
+    AccumSurface &bottom = m_surfaces[0];
+    const int bBins = static_cast<int>(bottom.heights.size());
+    if (bBins <= 0 || worldX < bottom.localX || worldX >= bottom.localX + bottom.width) {
+        return false;
+    }
+    const float surfLimit = m_config.accumulationHeightLimit;
+    if (surfLimit <= 0.0f) {
+        return false;
+    }
+    int bBin = std::clamp(
+        static_cast<int>((worldX - bottom.localX) / static_cast<float>(kBinWidthPx)),
+        0, bBins - 1);
+    float remaining = amount;
+    float added = 0.0f;
+    auto addToBin = [&](int idx) {
+        const float room = std::max(0.0f, surfLimit - bottom.heights[static_cast<size_t>(idx)]);
+        const float add = std::min(remaining, room);
+        if (add <= 0.0f) {
+            return;
+        }
+        bottom.heights[static_cast<size_t>(idx)] += add;
+        remaining -= add;
+        added += add;
+    };
+    addToBin(bBin);
+    // If the target bin is saturated, spill outward to nearest bottom bins with capacity
+    // instead of silently dropping the transfer.
+    for (int d = 1; d < bBins && remaining > 1e-6f; ++d) {
+        if (bBin - d >= 0) {
+            addToBin(bBin - d);
+        }
+        if (bBin + d < bBins) {
+            addToBin(bBin + d);
+        }
+    }
+    if (remaining > 1e-6f) {
+        // Whole taskbar is saturated. Bottom rows are allowed above the limit after relaxation
+        // (see relaxSurfaces), so keep the residual on the taskbar rather than losing mass.
+        bottom.heights[static_cast<size_t>(bBin)] += remaining;
+        added += remaining;
+        remaining = 0.0f;
+    }
+    if (added <= 0.0f) {
+        return false;
+    }
+    bottom.hasSnow = true;
+    ++bottom.textureRevision;
+    m_hasAccumulatedSnow = true;
+    m_accumulationDirty = true;
+    return true;
+}
+
 void SnowSimulation::depositToSurface(AccumSurface &surf, int bin, float gain, float surfLimit)
 {
     const int bins = static_cast<int>(surf.heights.size());
@@ -2507,19 +2727,55 @@ void SnowSimulation::depositToSurface(AccumSurface &surf, int bin, float gain, f
     constexpr std::array<float, 5> kWeights = {0.10f, 0.22f, 0.36f, 0.22f, 0.10f};
     const bool slideWindow = (surf.kind == SurfaceKind::Window && m_config.windowSlideEnabled);
     const int surfIdx = slideWindow ? surfaceIndex(surf) : -1;
-    for (int k = 0; k < 5; ++k) {
-        const int nb = bin + kOffsets[k];
-        if (nb >= 0 && nb < bins && surf.visibility[nb] > 0.5f) {
-            const float add = gain * kWeights[k];
-            const float next = surf.heights[nb] + add;
-            if (next > surfLimit) {
-                const float overflow = next - surfLimit;
-                surf.heights[nb] = surfLimit;
-                if (slideWindow && overflow > 1e-5f) {
-                    accumulateSurfaceSlideOverflow(surf, surfIdx, nb, overflow, surfLimit);
-                }
+    auto addToBin = [&](int nb, float add) {
+        const float next = surf.heights[static_cast<size_t>(nb)] + add;
+        if (next > surfLimit) {
+            const float overflow = next - surfLimit;
+            surf.heights[static_cast<size_t>(nb)] = surfLimit;
+            if (slideWindow && overflow > 1e-5f) {
+                accumulateSurfaceSlideOverflow(surf, surfIdx, nb, overflow, surfLimit);
+            }
+        } else {
+            surf.heights[static_cast<size_t>(nb)] = next;
+        }
+    };
+    if (surf.kind == SurfaceKind::Window) {
+        // Window shares for out-of-bounds or occluded bins go into the Option E slide buckets
+        // so they eventually slide off, matching existing over-limit overflow handling.
+        for (int k = 0; k < 5; ++k) {
+            const int nb = bin + kOffsets[static_cast<size_t>(k)];
+            const float share = gain * kWeights[static_cast<size_t>(k)];
+            if (nb >= 0 && nb < bins && surf.visibility[static_cast<size_t>(nb)] > 0.5f) {
+                addToBin(nb, share);
+            } else if (slideWindow) {
+                accumulateSurfaceSlideOverflow(surf, surfIdx, std::clamp(nb, 0, bins - 1), share,
+                                               surfLimit);
             } else {
-                surf.heights[nb] = next;
+                // Slide-off disabled: the skipped share has no bucket, so land it on the taskbar
+                // instead of silently dropping it.
+                const int clampedNb = std::clamp(nb, 0, bins - 1);
+                const float worldX =
+                    surf.localX + (static_cast<float>(clampedNb) + 0.5f) * static_cast<float>(kBinWidthPx);
+                depositLossToBottom(worldX, share);
+            }
+        }
+    } else {
+        // Bottom and cursor-cap surfaces have no slide buckets: renormalize skipped shares onto
+        // visible in-bounds bins of the same 5-bin kernel so the full gain still lands.
+        float visibleWeightSum = 0.0f;
+        for (int k = 0; k < 5; ++k) {
+            const int nb = bin + kOffsets[static_cast<size_t>(k)];
+            if (nb >= 0 && nb < bins && surf.visibility[static_cast<size_t>(nb)] > 0.5f) {
+                visibleWeightSum += kWeights[static_cast<size_t>(k)];
+            }
+        }
+        if (visibleWeightSum > 1e-6f) {
+            const float invVisible = gain / visibleWeightSum;
+            for (int k = 0; k < 5; ++k) {
+                const int nb = bin + kOffsets[static_cast<size_t>(k)];
+                if (nb >= 0 && nb < bins && surf.visibility[static_cast<size_t>(nb)] > 0.5f) {
+                    addToBin(nb, kWeights[static_cast<size_t>(k)] * invVisible);
+                }
             }
         }
     }
@@ -2630,25 +2886,6 @@ void SnowSimulation::relaxSurfaces(float dt)
     bool anyChanged = false;
     bool bottomTransferred = false;
 
-    auto depositLossToBottom = [this, &bottomTransferred](float worldX, float amount) {
-        if (m_surfaces.empty() || amount <= 0.0f) {
-            return;
-        }
-        AccumSurface &bottom = m_surfaces[0];
-        const int bBins = static_cast<int>(bottom.heights.size());
-        if (bBins <= 0 || worldX < bottom.localX || worldX >= bottom.localX + bottom.width) {
-            return;
-        }
-        const int bBin = std::clamp(
-            static_cast<int>((worldX - bottom.localX) / static_cast<float>(kBinWidthPx)),
-            0, bBins - 1);
-        const float nextH = std::min(m_config.accumulationHeightLimit, bottom.heights[bBin] + amount);
-        if (nextH > bottom.heights[bBin]) {
-            bottom.heights[bBin] = nextH;
-            bottomTransferred = true;
-        }
-    };
-
     for (AccumSurface &surf : m_surfaces) {
         const int bins = static_cast<int>(surf.heights.size());
         if (bins < 2) {
@@ -2723,7 +2960,9 @@ void SnowSimulation::relaxSurfaces(float dt)
                         surf.heights[i] -= loss;
                         if (loss > 0.002f) {
                             const float worldX = surf.localX + (static_cast<float>(i) + 0.5f) * static_cast<float>(kBinWidthPx);
-                            depositLossToBottom(worldX, loss * 0.85f);
+                            if (depositLossToBottom(worldX, loss * 0.85f)) {
+                                bottomTransferred = true;
+                            }
                         }
                         surfChanged = true;
                     }
@@ -2874,15 +3113,16 @@ void SnowSimulation::relaxSurfaces(float dt)
                 if (leftSpill > 0.005f) {
                     if (m_config.windowSlideEnabled) {
                         accumulateEdgeSpill(surf, surfIdx, false, leftSpill, leftTopH);
-                    } else {
-                        depositLossToBottom(surf.localX + halfBin, leftSpill * 0.9f);
+                    } else if (depositLossToBottom(surf.localX + halfBin, leftSpill * 0.9f)) {
+                        bottomTransferred = true;
                     }
                 }
                 if (rightSpill > 0.005f) {
                     if (m_config.windowSlideEnabled) {
                         accumulateEdgeSpill(surf, surfIdx, true, rightSpill, rightTopH);
-                    } else {
-                        depositLossToBottom(surf.localX + surf.width - halfBin, rightSpill * 0.9f);
+                    } else if (depositLossToBottom(surf.localX + surf.width - halfBin,
+                                                   rightSpill * 0.9f)) {
+                        bottomTransferred = true;
                     }
                 }
             } else if (isWindow && bins >= 2) {
@@ -2894,8 +3134,8 @@ void SnowSimulation::relaxSurfaces(float dt)
                     if (spill > 0.005f) {
                         if (m_config.windowSlideEnabled) {
                             accumulateEdgeSpill(surf, surfIdx, false, spill, surf.heights[0]);
-                        } else {
-                            depositLossToBottom(surf.localX + halfBin, spill * 0.9f);
+                        } else if (depositLossToBottom(surf.localX + halfBin, spill * 0.9f)) {
+                            bottomTransferred = true;
                         }
                     }
                     surfChanged = true;
@@ -2906,8 +3146,9 @@ void SnowSimulation::relaxSurfaces(float dt)
                     if (spill > 0.005f) {
                         if (m_config.windowSlideEnabled) {
                             accumulateEdgeSpill(surf, surfIdx, true, spill, surf.heights[bins - 1]);
-                        } else {
-                            depositLossToBottom(surf.localX + surf.width - halfBin, spill * 0.9f);
+                        } else if (depositLossToBottom(surf.localX + surf.width - halfBin,
+                                                       spill * 0.9f)) {
+                            bottomTransferred = true;
                         }
                     }
                     surfChanged = true;
@@ -2978,9 +3219,6 @@ void SnowSimulation::relaxSurfaces(float dt)
     }
 
     if (bottomTransferred && !m_surfaces.empty()) {
-        AccumSurface &bottom = m_surfaces[0];
-        bottom.hasSnow = true;
-        ++bottom.textureRevision;
         anyNonZero = true;
         anyChanged = true;
     }
@@ -3463,7 +3701,6 @@ void SnowSimulation::stepGpuAux(float dt, const GlobalSleighState &sleigh)
     }
     dt = std::min(dt, 0.1f);
 
-    m_started = true;
     m_time += static_cast<double>(dt);
     updateWeatherGust(dt);
     const float cursorDecay = std::exp(-6.0f * dt);
@@ -3481,6 +3718,11 @@ void SnowSimulation::stepGpuAux(float dt, const GlobalSleighState &sleigh)
         if (surf.kind == SurfaceKind::Window) {
             surf.shakeCooldown = std::max(0.0f, surf.shakeCooldown - dt);
             surf.shakeEnergy = std::max(0.0f, surf.shakeEnergy - dt * 0.75f);
+            // Accepted compute-mode approximation: CPU relaxSurfaces grows window icicles when
+            // (surf.hasSnow || !windowSnowEnabled); compute mode instead uses
+            // accumulationHeightLimit > 0.5 because the CPU height row is not authoritative
+            // while the GPU owns surface heights. prevLocalY is advanced by the compute backend
+            // after it uploads the pre-move surface snapshot (see advanceGpuPrevLocalY).
             if (m_config.iciclesEnabled && m_config.windowIciclesEnabled &&
                 m_config.accumulationHeightLimit > 0.5f && m_gustFactor < 0.25f) {
                 surf.icicleGrowth = std::min(1.0f, surf.icicleGrowth + dt * 0.03f);
@@ -3488,7 +3730,6 @@ void SnowSimulation::stepGpuAux(float dt, const GlobalSleighState &sleigh)
                 surf.icicleGrowth = std::max(0.0f, surf.icicleGrowth - dt * 0.10f);
             }
         }
-        surf.prevLocalY = surf.localY;
     }
 
     m_sparkleInstances.resize(m_sparkles.size());
@@ -3575,7 +3816,6 @@ void SnowSimulation::step(float dt, const GlobalSleighState &sleigh)
     }
     dt = std::min(dt, 0.1f);
 
-    m_started = true;
     m_time += static_cast<double>(dt);
     updateWeatherGust(dt);
 

@@ -9,7 +9,7 @@
 
 // Standalone real-weather sync (plan phase 3.3).
 // Network + cache only: no dependency on SnowSimulation/Config so it can be unit-tested in
-// isolation and wired into AppController later (Wave 5).
+// isolation and wired into AppController.
 
 struct WeatherReading {
     bool valid = false;

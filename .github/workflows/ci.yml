@@ -53,6 +53,8 @@ jobs:
         run: |
           python3 -m json.tool kwin-bridge/metadata.json >/dev/null
           bash -n kwin-bridge/install.sh
+          bash -n packaging/PKGBUILD
+          diff -u <(cd packaging && makepkg --printsrcinfo) packaging/.SRCINFO
           desktop-file-validate resources/linux-snow.desktop
           appstreamcli validate --no-net resources/io.github.linuxsnow.Overlay.metainfo.xml
           DESTDIR=/tmp/stage cmake --install build --prefix /usr

@@ -122,8 +122,6 @@ private:
     bool m_pressed = false;
     float m_pressX = 0.0f;
     float m_pressY = 0.0f;
-    float m_lastX = 0.0f;
-    float m_lastY = 0.0f;
     float m_viewWidth = 1.0f;
     float m_viewHeight = 1.0f;
     float m_armedElapsed = 0.0f;

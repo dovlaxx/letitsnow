@@ -66,6 +66,10 @@ uniform int uWindowSnowEnabled;
 uniform uint uWindowDepositLayerMask = 12u;
 // Effective window deposit boost: kBaseWindowDepositBoost * config.windowSnowBoost.
 uniform float uWindowDepositBoost = 0.72;
+// Window slide-off tail appended to DepositBuffer by snow_accum.comp. Defaults keep the
+// standalone shader harness safe (offset < 0 disables writes into deposits[] beyond cells).
+uniform int uWindowSlideEnabled = 1;
+uniform int uSlideEventOffset = -1;
 
 // Cursor interaction
 uniform int uCursorActive;
@@ -85,6 +89,26 @@ float rand01(inout uint seed)
 {
     seed = pcgHash(seed);
     return float(seed & 0x00FFFFFFu) / float(0x01000000u);
+}
+
+const int kMaxSlideEvents = 64;
+const int kSlideEventStride = 3;
+
+void emitSlideEvent(int row, int bin, float massPx)
+{
+    if (uWindowSlideEnabled == 0 || uSlideEventOffset < 0 || massPx <= 0.0) {
+        return;
+    }
+    uint fixedMass = uint(max(1.0, round(massPx * 1000.0)));
+    uint slot = atomicAdd(deposits[uSlideEventOffset], 1u);
+    if (slot < uint(kMaxSlideEvents)) {
+        int base = uSlideEventOffset + 1 + int(slot) * kSlideEventStride;
+        deposits[base + 0] = uint(row);
+        deposits[base + 1] = uint(bin);
+        deposits[base + 2] = fixedMass;
+    } else {
+        atomicAdd(deposits[uSlideEventOffset + 1 + kMaxSlideEvents * kSlideEventStride], fixedMass);
+    }
 }
 
 void main()
@@ -256,18 +280,70 @@ void main()
                     float roleBoost = isBottom ? 1.0 : (isCursorCap ? 2.0 : uWindowDepositBoost);
                     float accumScale = (uAccumScale > 0.0) ? uAccumScale : 1.0;
                     float gain = (0.75 + 0.55 * depth) * roleBoost * accumScale * 1000.0;
-                    atomicAdd(deposits[idx], uint(gain * 0.36));
-                    if (bin > 0 && surfaceVis[idx - 1] > 0.5) {
-                        atomicAdd(deposits[idx - 1], uint(gain * 0.22));
-                    }
-                    if (bin + 1 < bins && surfaceVis[idx + 1] > 0.5) {
-                        atomicAdd(deposits[idx + 1], uint(gain * 0.22));
-                    }
-                    if (bin > 1 && surfaceVis[idx - 2] > 0.5) {
-                        atomicAdd(deposits[idx - 2], uint(gain * 0.10));
-                    }
-                    if (bin + 2 < bins && surfaceVis[idx + 2] > 0.5) {
-                        atomicAdd(deposits[idx + 2], uint(gain * 0.10));
+                    int base = s * uMaxBins;
+                    bool isWindowSurf = !isBottom && !isCursorCap;
+                    if (!isWindowSurf) {
+                        // Bottom and cursor-cap surfaces mirror SnowSimulation::depositToSurface:
+                        // renormalize out-of-bounds/occluded kernel shares onto visible in-bounds
+                        // bins of the same 5-bin kernel so the full gain still lands.
+                        float visibleWeightSum = 0.0;
+                        for (int k = 0; k < 5; ++k) {
+                            int nb = bin + (k - 2);
+                            float w = (k == 0 || k == 4) ? 0.10 : ((k == 1 || k == 3) ? 0.22 : 0.36);
+                            if (nb >= 0 && nb < bins && surfaceVis[base + nb] > 0.5) {
+                                visibleWeightSum += w;
+                            }
+                        }
+                        if (visibleWeightSum > 1e-4) {
+                            float invVisible = gain / visibleWeightSum;
+                            for (int k = 0; k < 5; ++k) {
+                                int nb = bin + (k - 2);
+                                float w = (k == 0 || k == 4) ? 0.10 : ((k == 1 || k == 3) ? 0.22 : 0.36);
+                                if (nb >= 0 && nb < bins && surfaceVis[base + nb] > 0.5) {
+                                    // uint(...) truncates sub-milli-px fractions per share; kept
+                                    // as an accepted approximation (matches prior kernel).
+                                    atomicAdd(deposits[base + nb], uint(invVisible * w));
+                                }
+                            }
+                        }
+                    } else {
+                        // Windows mirror SnowSimulation::depositToSurface: skipped shares are
+                        // emitted as slide events into the existing tail so they eventually
+                        // slide off instead of being silently dropped.
+                        float skippedFixed = 0.0;
+                        int skippedBin = bin;
+                        for (int k = 0; k < 5; ++k) {
+                            int nb = bin + (k - 2);
+                            float w = (k == 0 || k == 4) ? 0.10 : ((k == 1 || k == 3) ? 0.22 : 0.36);
+                            float share = gain * w;
+                            if (nb >= 0 && nb < bins && surfaceVis[base + nb] > 0.5) {
+                                // uint(...) truncation is an accepted GPU approximation.
+                                atomicAdd(deposits[base + nb], uint(share));
+                            } else if (uWindowSlideEnabled != 0) {
+                                skippedFixed += share;
+                                skippedBin = clamp(nb, 0, bins - 1);
+                            } else {
+                                // Slide-off disabled: land the skipped share on the taskbar row
+                                // (mirrors CPU depositToSurface) instead of dropping it.
+                                GpuSurface bottomSurf = surfaces[0];
+                                if (bottomSurf.meta.x > 0) {
+                                    int clampedNb = clamp(nb, 0, bins - 1);
+                                    float worldX =
+                                        surf.rect.x + (float(clampedNb) + 0.5) * uBinWidth;
+                                    if (worldX >= bottomSurf.rect.x &&
+                                        worldX < bottomSurf.rect.x + bottomSurf.rect.z) {
+                                        int bBin = clamp(
+                                            int((worldX - bottomSurf.rect.x) / uBinWidth), 0,
+                                            bottomSurf.meta.x - 1);
+                                        // uint(...) truncation accepted approximation.
+                                        atomicAdd(deposits[bBin], uint(share));
+                                    }
+                                }
+                            }
+                        }
+                        if (skippedFixed > 0.0) {
+                            emitSlideEvent(s, skippedBin, skippedFixed * 0.001);
+                        }
                     }
                 }
                 respawn = true;

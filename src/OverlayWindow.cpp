@@ -335,7 +335,7 @@ void OverlayWindow::applyConfig(const SnowConfig &config)
             m_rapidSwapStreak = 0;
         }
     }
-        if (perfChanged) {
+    if (perfChanged) {
         resetPerfStats();
         QScreen *scr = activeScreen();
         const QString scrName = scr ? scr->name() : QStringLiteral("screen");
@@ -2375,7 +2375,7 @@ void OverlayWindow::paintGL()
             adaptiveState = m_adaptiveQuality.update(workMs, targetFrameMs,
                                                      m_idleThrottleActive, dt);
         } else {
-            // Keep the controller's idle guard/reset path fed even when disabled.
+            // Keeps the idle-guard accumulator reset active while the overlay is idle.
             (void)m_adaptiveQuality.update(0.0f, targetFrameMs, m_idleThrottleActive, dt);
             adaptiveState = AdaptiveQualityState{};
         }
@@ -2717,10 +2717,8 @@ void OverlayWindow::paintGL()
                 m_computeHeightTex = 0;
             }
             m_computeHeightTexWidth = 0;
-            if (m_computeBackend) {
-                m_computeBackend->destroy();
-                m_computeBackend.reset();
-            }
+            m_computeBackend->destroy();
+            m_computeBackend.reset();
             if (!m_paused) {
                 const float simDt = (dt <= 0.0f) ? 0.008f : dt;
                 const int cpuSubsteps =

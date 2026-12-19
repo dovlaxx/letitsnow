@@ -166,8 +166,6 @@ bool SnowballArmController::pointerPress(float x, float y, float viewWidth, floa
     }
     m_pressX = x;
     m_pressY = y;
-    m_lastX = x;
-    m_lastY = y;
     m_viewWidth = std::max(1.0f, viewWidth);
     m_viewHeight = std::max(1.0f, viewHeight);
     m_pressed = true;
@@ -179,8 +177,6 @@ bool SnowballArmController::pointerMove(float x, float y)
     if (!acceptsInput() || !m_pressed) {
         return false;
     }
-    m_lastX = x;
-    m_lastY = y;
     return true;
 }
 
@@ -193,8 +189,6 @@ bool SnowballArmController::pointerRelease(float x, float y, SnowballLaunch *out
         return false;
     }
     m_pressed = false;
-    m_lastX = x;
-    m_lastY = y;
     if (m_cooldownRemaining > 0.0f) {
         return false;
     }

@@ -222,6 +222,10 @@ public:
     void consumeGpuDragShed(std::array<float, kMaxSurfaces> &outSignedShed);
     void applyGpuSlideEvents(const std::vector<GpuSlideEvent> &events, float overflowMass);
     std::vector<PendingGpuDeposit> consumePendingGpuDeposits();
+    // Advances each surface's prevLocalY to its current localY after the compute backend has
+    // uploaded the pre-move surface snapshot. Marks surfaces dirty when an updated snapshot is
+    // needed so the next dispatch sees prevLocalY == localY until the next window move.
+    void advanceGpuPrevLocalY();
 
     void step(float dt, const GlobalSleighState &sleigh);
     void stepGpuAux(float dt, const GlobalSleighState &sleigh);
@@ -420,7 +424,9 @@ private:
     void relaxSurfaces(float dt);
     bool tryDepositFlake(const Particle &p, float prevY);
     void depositToSurface(AccumSurface &surf, int bin, float gain, float surfLimit);
+    bool depositLossToBottom(float worldX, float amount);
     void enqueueGpuDeposit(int bin, float gainPx, int surfaceRow = 0);
+    void enqueueGpuDepositCarry(int bin, uint32_t fixed, int surfaceRow);
     void updateSparkles(float dt, const GlobalSleighState &sleigh, bool allowCpuSurfaceDeposit = true);
     void updateGiftDrops(float dt, const GlobalSleighState &sleigh);
     void updateCursorStillAndShed(float dt);
@@ -437,7 +443,6 @@ private:
     int m_maxBins = 960;
     int m_spriteCount = 1;
     double m_time = 0.0;
-    bool m_started = false;
     bool m_initialAccumSeeded = false;
     bool m_initialWindowsSeeded = false;
     float m_minSurfaceY = 1080.0f;
@@ -460,6 +465,9 @@ private:
     std::vector<Snowball> m_snowballs;
     float m_totalSnowballCraterMass = 0.0f;
     std::vector<PendingGpuDeposit> m_pendingGpuDeposits;
+    // Bounded carry for GPU deposits that overflow the 32-slot uniform queue. At most one
+    // coalesced entry per surface row is kept and flushed on a later frame.
+    std::vector<PendingGpuDeposit> m_gpuDepositCarry;
     bool m_giftPassInitialized = false;
     int m_giftsRemainingThisPass = 0;
     float m_nextGiftCooldown = 0.0f;

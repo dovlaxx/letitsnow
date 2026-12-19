@@ -852,6 +852,15 @@ bool GpuComputeBackend::stepAndDraw(float dt,
             m_simProgram->setUniformValue(
                 "uWindowDepositBoost",
                 SnowSimulation::kBaseWindowDepositBoost * config.windowSnowBoost);
+            const int simSlideEventOffset =
+                (heightTexWidth > 0)
+                    ? (heightTexWidth * static_cast<int>(SnowSimulation::kMaxSurfaces))
+                    : -1;
+            m_simProgram->setUniformValue("uWindowSlideEnabled",
+                                          config.windowSlideEnabled ? 1 : 0);
+            m_simProgram->setUniformValue(
+                "uSlideEventOffset",
+                (config.windowSlideEnabled && simSlideEventOffset >= 0) ? simSlideEventOffset : -1);
             m_simProgram->setUniformValue("uCursorActive", cursorActive ? 1 : 0);
             m_simProgram->setUniformValue("uCursorPos", QVector2D(cx, cy));
             m_simProgram->setUniformValue("uCursorVel", QVector2D(cvx, cvy));
@@ -888,11 +897,9 @@ bool GpuComputeBackend::stepAndDraw(float dt,
         }
 
         if (runAccum) {
-            bool didAccumBufferBarrier = false;
             if (avalancheBits != 0u && heightTexWidth > 0 && m_heightSbo != 0) {
                 if (m_firstDispatched) {
                     glMemoryBarrier(GL_BUFFER_UPDATE_BARRIER_BIT);
-                    didAccumBufferBarrier = true;
                 }
                 const auto &surfs = simulation.surfaces();
                 const int maxRows = std::min<int>(31, std::min<int>(m_surfaceCount, static_cast<int>(surfs.size())));
@@ -999,22 +1006,9 @@ bool GpuComputeBackend::stepAndDraw(float dt,
             }
             recordStageErr("accumUniforms");
 
-            const uint32_t zeroSlideWord = 0u;
-            if (config.windowSlideEnabled && m_depositSbo != 0 && heightTexWidth > 0) {
-                if (m_firstDispatched && !didAccumBufferBarrier) {
-                    glMemoryBarrier(GL_BUFFER_UPDATE_BARRIER_BIT);
-                }
-                glBindBuffer(GL_SHADER_STORAGE_BUFFER, m_depositSbo);
-                const GLintptr countOffset =
-                    static_cast<GLintptr>(static_cast<size_t>(slideEventOffset) * sizeof(uint32_t));
-                const GLintptr overflowOffset =
-                    static_cast<GLintptr>((static_cast<size_t>(slideEventOffset) + 1 +
-                                           SnowSimulation::kMaxSnowClumps * 3) *
-                                          sizeof(uint32_t));
-                glBufferSubData(GL_SHADER_STORAGE_BUFFER, countOffset, sizeof(uint32_t), &zeroSlideWord);
-                glBufferSubData(GL_SHADER_STORAGE_BUFFER, overflowOffset, sizeof(uint32_t), &zeroSlideWord);
-                glBindBuffer(GL_SHADER_STORAGE_BUFFER, 0);
-            }
+            // The slide-event tail is cleared right after the readback below (rather than
+            // before dispatch) so slide events emitted by snow_sim.comp on earlier or current
+            // frames accumulate until the next accum readback consumes them.
 
             const GLuint binGroups = static_cast<GLuint>((heightTexWidth + 127) / 128);
             if (m_hasPendingResample) {
@@ -1054,6 +1048,15 @@ bool GpuComputeBackend::stepAndDraw(float dt,
                                    tailOffset,
                                    static_cast<GLsizeiptr>(tail.size() * sizeof(uint32_t)),
                                    tail.data());
+                const uint32_t zeroSlideWord = 0u;
+                const GLintptr countOffset =
+                    static_cast<GLintptr>(static_cast<size_t>(slideEventOffset) * sizeof(uint32_t));
+                const GLintptr overflowOffset =
+                    static_cast<GLintptr>((static_cast<size_t>(slideEventOffset) + 1 +
+                                           SnowSimulation::kMaxSnowClumps * 3) *
+                                          sizeof(uint32_t));
+                glBufferSubData(GL_SHADER_STORAGE_BUFFER, countOffset, sizeof(uint32_t), &zeroSlideWord);
+                glBufferSubData(GL_SHADER_STORAGE_BUFFER, overflowOffset, sizeof(uint32_t), &zeroSlideWord);
                 glBindBuffer(GL_SHADER_STORAGE_BUFFER, 0);
                 const uint32_t rawCount =
                     std::min<uint32_t>(tail[0], static_cast<uint32_t>(SnowSimulation::kMaxSnowClumps));
@@ -1166,6 +1169,11 @@ bool GpuComputeBackend::stepAndDraw(float dt,
         if (hasFx) {
             drawSnowFn(m_fxUploadedCount, m_fxVaos[fxDrawSlot], -10.0f, 10.0f);
         }
+    }
+    if (!paused && clampedDt > 0.0f) {
+        // Advance CPU-side prevLocalY only after syncSurfaceBuffers uploaded the pre-move
+        // snapshot and the sim dispatch issued this frame (mirrors CPU step() ordering).
+        simulation.advanceGpuPrevLocalY();
     }
     return true;
 }

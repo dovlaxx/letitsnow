@@ -5,7 +5,7 @@
 
 // Standalone dynamic-weather cycle (plan phase 3.1).
 // Pure logic: no Qt, no dependency on SnowSimulation/Config so it can be unit-tested in
-// isolation and wired into AppController/OverlayWindow later (Wave 5).
+// isolation and wired into OverlayWindow for per-frame weather cycling.
 //
 // The cycle progresses Calm -> Steady -> Flurry -> Blizzard -> Calm (or
 // Calm -> Steady -> Flurry -> Calm when allowBlizzard is false). Each stage is held for a
