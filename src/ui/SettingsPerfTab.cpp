@@ -496,7 +496,7 @@ void SettingsDialog::buildPerfSystemPage(QVBoxLayout *catPerfSystem)
     m_weatherLatitudeRow = addSettingRow(
         4, realWeatherCard,
         QStringLiteral("Latitude"),
-        QStringLiteral("Decimal degrees (for example 52.52); leave blank to auto-locate"),
+        QStringLiteral("Decimal degrees (for example 52.52); leave blank and enable Auto-locate to auto-locate"),
         QStringLiteral("Latitude in decimal degrees (-90 to 90) used for real-weather sync."),
         QStringLiteral("weather latitude coordinate location degrees"),
         [this](QWidget *row, QHBoxLayout *layout) {
@@ -519,7 +519,7 @@ void SettingsDialog::buildPerfSystemPage(QVBoxLayout *catPerfSystem)
     m_weatherLongitudeRow = addSettingRow(
         4, realWeatherCard,
         QStringLiteral("Longitude"),
-        QStringLiteral("Decimal degrees (for example 13.41); leave blank to auto-locate"),
+        QStringLiteral("Decimal degrees (for example 13.41); leave blank and enable Auto-locate to auto-locate"),
         QStringLiteral("Longitude in decimal degrees (-180 to 180) used for real-weather sync."),
         QStringLiteral("weather longitude coordinate location degrees"),
         [this](QWidget *row, QHBoxLayout *layout) {
@@ -588,6 +588,42 @@ void SettingsDialog::buildPerfSystemPage(QVBoxLayout *catPerfSystem)
             m_weatherStatusLabel->setAccessibleName(QStringLiteral("Weather status"));
             layout->addWidget(m_weatherStatusLabel);
         },
+        nullptr, nullptr, false, true);
+
+    addSettingRow(
+        4, realWeatherCard,
+        QStringLiteral("Weather actions"),
+        QStringLiteral("Fetch weather immediately or clear the cached reading"),
+        QStringLiteral("Manually refresh live weather now, or delete the cached weather reading and return to neutral conditions. Refresh requires Sync with real weather to be enabled."),
+        QStringLiteral("weather refresh now clear cache manual update reset"),
+        [this](QWidget *row, QHBoxLayout *layout) {
+            auto *refreshBtn = new QPushButton(QStringLiteral("Refresh Now"), row);
+            refreshBtn->setObjectName(QStringLiteral("weatherRefreshNowBtn"));
+            refreshBtn->setAutoDefault(false);
+            refreshBtn->setDefault(false);
+            refreshBtn->setToolTip(QStringLiteral("Fetch current weather immediately (requires Sync with real weather)."));
+            connect(refreshBtn, &QPushButton::clicked, this,
+                    &SettingsDialog::refreshWeatherRequested);
+            layout->addWidget(refreshBtn);
+
+            auto *clearBtn = new QPushButton(QStringLiteral("Clear Cache"), row);
+            clearBtn->setObjectName(QStringLiteral("weatherClearCacheBtn"));
+            clearBtn->setAutoDefault(false);
+            clearBtn->setDefault(false);
+            clearBtn->setToolTip(QStringLiteral("Delete cached weather data and reset the reading to neutral."));
+            connect(clearBtn, &QPushButton::clicked, this,
+                    &SettingsDialog::clearWeatherCacheRequested);
+            layout->addWidget(clearBtn);
+        },
+        nullptr, nullptr, false, true);
+
+    addSettingRow(
+        4, realWeatherCard,
+        QStringLiteral("Weather privacy"),
+        QStringLiteral("Weather sync contacts api.open-meteo.com for conditions and, only when Auto-locate is enabled, get.geojs.io for IP-based coordinates. No requests are made unless Sync with real weather is enabled."),
+        QStringLiteral("Network endpoints used by real-weather sync: api.open-meteo.com (weather data) and get.geojs.io (IP geolocation only when Auto-locate is enabled)."),
+        QStringLiteral("weather privacy network endpoint open-meteo geojs location data"),
+        [](QWidget *, QHBoxLayout *) {},
         nullptr, nullptr, true, true);
 
 

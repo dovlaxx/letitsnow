@@ -43,6 +43,7 @@ private Q_SLOTS:
     void testSeasonalScheduleUi();
     void testDiagnosticsCopyUi();
     void testFeatureSettingsPlaceholdersAndWiring();
+    void testWeatherActionsPrivacyAndStatusState();
     void testParentGatedResetButtonState();
     void testSearchEscapeEventFilter();
     void testTextFlushValidationOnHide();
@@ -1179,6 +1180,123 @@ void TestLinuxSnowGui::testFeatureSettingsPlaceholdersAndWiring()
         QVERIFY2(after == expected,
                  qPrintable(QStringLiteral("Reset did not target only its own field: ") + spec.first));
     }
+}
+
+void TestLinuxSnowGui::testWeatherActionsPrivacyAndStatusState()
+{
+    SnowConfig defaults;
+    SettingsDialog dialog(defaults);
+
+    // Refresh Now / Clear Cache buttons emit the new SettingsDialog signals.
+    QPushButton *refreshBtn = dialog.findChild<QPushButton *>(QStringLiteral("weatherRefreshNowBtn"));
+    QPushButton *clearBtn = dialog.findChild<QPushButton *>(QStringLiteral("weatherClearCacheBtn"));
+    QVERIFY(refreshBtn != nullptr);
+    QVERIFY(clearBtn != nullptr);
+    QCOMPARE(refreshBtn->text(), QStringLiteral("Refresh Now"));
+    QCOMPARE(clearBtn->text(), QStringLiteral("Clear Cache"));
+    QSignalSpy refreshSpy(&dialog, &SettingsDialog::refreshWeatherRequested);
+    QSignalSpy clearSpy(&dialog, &SettingsDialog::clearWeatherCacheRequested);
+    refreshBtn->click();
+    clearBtn->click();
+    QCOMPARE(refreshSpy.count(), 1);
+    QCOMPARE(clearSpy.count(), 1);
+
+    // Privacy note mentions both endpoints and auto-locate condition.
+    QFrame *privacyRow = findSettingRowByTitle(dialog, QStringLiteral("Weather privacy"));
+    QVERIFY(privacyRow != nullptr);
+    QString privacyText;
+    for (QLabel *label : privacyRow->findChildren<QLabel *>()) {
+        privacyText += label->text() + QLatin1Char('\n');
+    }
+    QVERIFY(privacyText.contains(QStringLiteral("api.open-meteo.com")));
+    QVERIFY(privacyText.contains(QStringLiteral("get.geojs.io")));
+    QVERIFY(privacyText.contains(QStringLiteral("Auto-locate"), Qt::CaseInsensitive));
+
+    // Coordinate hints mention both blank and Auto-locate.
+    for (const QString &title : {QStringLiteral("Latitude"), QStringLiteral("Longitude")}) {
+        QFrame *row = findSettingRowByTitle(dialog, title);
+        QVERIFY2(row != nullptr, qPrintable(title));
+        QString hintText;
+        for (QLabel *label : row->findChildren<QLabel *>()) {
+            if (label->objectName() == QStringLiteral("rowHint")) {
+                hintText += label->text();
+            }
+        }
+        QVERIFY2(hintText.contains(QStringLiteral("leave blank and enable Auto-locate")),
+                 qPrintable(title + QStringLiteral(": ") + hintText));
+    }
+
+    // Weather status state: validation sets warn, later weather updates clear it.
+    QFrame *statusRow = findSettingRowByTitle(dialog, QStringLiteral("Weather status"));
+    QVERIFY(statusRow != nullptr);
+    QLabel *statusLabel = nullptr;
+    for (QLabel *label : statusRow->findChildren<QLabel *>()) {
+        if (label->objectName() == QStringLiteral("statusPill")) {
+            statusLabel = label;
+            break;
+        }
+    }
+    QVERIFY(statusLabel != nullptr);
+
+    dialog.setWeatherStatusText(QStringLiteral("Live: Light snow, -2 C"));
+    QCOMPARE(statusLabel->text(), QStringLiteral("Live: Light snow, -2 C"));
+    QCOMPARE(statusLabel->property("statusState").toString(), QStringLiteral("ok"));
+    dialog.setWeatherStatusText(QString());
+    QVERIFY(statusLabel->text().contains(QStringLiteral("Not fetched"), Qt::CaseInsensitive));
+    QVERIFY(statusLabel->property("statusState").toString().isEmpty());
+
+    SnowConfig cfg = defaults;
+    cfg.weatherSyncEnabled = true;
+    cfg.weatherLatitude = QStringLiteral("52.5200");
+    cfg.weatherLongitude = QStringLiteral("13.4050");
+    dialog.setConfig(cfg);
+
+    // Simulate AppController::configureWeatherService() updating the weather status label
+    // synchronously from configChanged.
+    QObject::connect(&dialog, &SettingsDialog::configChanged, &dialog,
+                     [&dialog](const SnowConfig &) {
+                         dialog.setWeatherStatusText(
+                             QStringLiteral("Live: simulated controller status"));
+                     });
+
+    QFrame *latRow = findSettingRowByTitle(dialog, QStringLiteral("Latitude"));
+    QFrame *lonRow = findSettingRowByTitle(dialog, QStringLiteral("Longitude"));
+    QVERIFY(latRow != nullptr);
+    QVERIFY(lonRow != nullptr);
+    QLineEdit *latEdit = findLineEditInRow(latRow);
+    QLineEdit *lonEdit = findLineEditInRow(lonRow);
+    QVERIFY(latEdit != nullptr);
+    QVERIFY(lonEdit != nullptr);
+
+    // Malformed coordinate: validation feedback survives the synchronous configChanged
+    // status update and uses warn styling.
+    latEdit->setText(QStringLiteral("45."));
+    Q_EMIT latEdit->editingFinished();
+    QVERIFY2(statusLabel->text().contains(QStringLiteral("Invalid Latitude"), Qt::CaseInsensitive),
+             qPrintable(statusLabel->text()));
+    QCOMPARE(statusLabel->property("statusState").toString(), QStringLiteral("warn"));
+    QCOMPARE(latEdit->text(), QStringLiteral("52.5200"));
+
+    // Out-of-range coordinate uses the canonical parser too.
+    lonEdit->setText(QStringLiteral("999.0"));
+    Q_EMIT lonEdit->editingFinished();
+    QVERIFY2(statusLabel->text().contains(QStringLiteral("Invalid Longitude"), Qt::CaseInsensitive),
+             qPrintable(statusLabel->text()));
+    QVERIFY(statusLabel->text().contains(QStringLiteral("must be between")));
+    QCOMPARE(statusLabel->property("statusState").toString(), QStringLiteral("warn"));
+    QCOMPARE(lonEdit->text(), QStringLiteral("13.4050"));
+
+    // Scientific notation / trailing dot are rejected consistently with parseCoordinate.
+    latEdit->setText(QStringLiteral("1e2"));
+    Q_EMIT latEdit->editingFinished();
+    QVERIFY2(statusLabel->text().contains(QStringLiteral("Invalid Latitude"), Qt::CaseInsensitive),
+             qPrintable(statusLabel->text()));
+    QCOMPARE(latEdit->text(), QStringLiteral("52.5200"));
+
+    // A later normal weather status update clears the warn styling.
+    dialog.setWeatherStatusText(QStringLiteral("Live: Light snow, -2 C"));
+    QCOMPARE(statusLabel->text(), QStringLiteral("Live: Light snow, -2 C"));
+    QCOMPARE(statusLabel->property("statusState").toString(), QStringLiteral("ok"));
 }
 
 void TestLinuxSnowGui::testParentGatedResetButtonState()

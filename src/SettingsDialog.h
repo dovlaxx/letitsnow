@@ -47,6 +47,8 @@ public:
     void configChanged(const SnowConfig &config);
     void clearSnowRequested();
     void reloadAssetsRequested();
+    void refreshWeatherRequested();
+    void clearWeatherCacheRequested();
     void triggerReindeerRequested();
     void triggerGustRequested();
     void armSnowballRequested();

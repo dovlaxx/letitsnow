@@ -1,5 +1,6 @@
 #include "SettingsDialog.h"
 #include "TrayController.h"
+#include "WeatherService.h"
 #include "ui/SettingsTheme.h"
 #include "ui/SettingsWidgets.h"
 
@@ -26,6 +27,7 @@
 #include <QStyle>
 #include <QTimer>
 #include <QVBoxLayout>
+#include <QVariant>
 #include <cmath>
 
 using namespace LinuxSnowUi;
@@ -49,34 +51,28 @@ CoordinateValidation validateCoordinateText(const QString &rawText,
     }
     const QString rangeText = QStringLiteral("%1 to %2")
                                   .arg(QString::number(minValue), QString::number(maxValue));
-    static const QRegularExpression decimalPattern(
-        QStringLiteral("^[+-]?\\d+(?:\\.\\d+)?$"));
-    if (!decimalPattern.match(trimmed).hasMatch()) {
+    // Use the canonical WeatherService parser (C locale, strict decimal grammar, finite,
+    // range-checked) so the dialog and the service accept exactly the same inputs.
+    double value = 0.0;
+    if (parseCoordinate(trimmed, &value, minValue, maxValue)) {
+        return CoordinateValidation{true, trimmed, QString()};
+    }
+    double syntaxProbe = 0.0;
+    const bool wellFormed = parseCoordinate(trimmed, &syntaxProbe, -1e308, 1e308);
+    if (!wellFormed) {
         return CoordinateValidation{
             false,
             QString(),
             QStringLiteral("Invalid %1 value: enter a complete decimal number from %2, "
-                           "or leave blank to auto-locate.")
+                           "or leave blank and enable Auto-locate.")
                 .arg(label, rangeText)};
     }
-    bool ok = false;
-    const double value = QLocale::c().toDouble(trimmed, &ok);
-    if (!ok || !std::isfinite(value)) {
-        return CoordinateValidation{
-            false,
-            QString(),
-            QStringLiteral("Invalid %1 value: enter a complete decimal number from %2, "
-                           "or leave blank to auto-locate.")
-                .arg(label, rangeText)};
-    }
-    if (value < minValue || value > maxValue) {
-        return CoordinateValidation{
-            false,
-            QString(),
-            QStringLiteral("Invalid %1 value: must be between %2 degrees.")
-                .arg(label, rangeText)};
-    }
-    return CoordinateValidation{true, trimmed, QString()};
+    return CoordinateValidation{
+        false,
+        QString(),
+        QStringLiteral("Invalid %1 value: must be between %2 degrees "
+                       "(or leave blank and enable Auto-locate).")
+            .arg(label, rangeText)};
 }
 
 } // namespace
@@ -1066,6 +1062,23 @@ void SettingsDialog::showWeatherValidationStatus(const QString &message)
     m_weatherStatusLabel->style()->polish(m_weatherStatusLabel);
 }
 
+void SettingsDialog::setWeatherStatusText(const QString &statusText)
+{
+    if (!m_weatherStatusLabel) {
+        return;
+    }
+    const bool empty = statusText.isEmpty();
+    m_weatherStatusLabel->setText(empty
+                                      ? QStringLiteral("Not fetched yet \u2014 cache empty")
+                                      : statusText);
+    // Reset validation warn styling on every weather status update; empty status drops the
+    // dynamic property entirely, non-empty status uses the normal "ok" pill state.
+    m_weatherStatusLabel->setProperty(
+        "statusState", empty ? QVariant() : QVariant(QStringLiteral("ok")));
+    m_weatherStatusLabel->style()->unpolish(m_weatherStatusLabel);
+    m_weatherStatusLabel->style()->polish(m_weatherStatusLabel);
+}
+
 void SettingsDialog::flushPendingTextInputs()
 {
     if (m_updatingUi) {
@@ -1143,6 +1156,11 @@ void SettingsDialog::flushPendingTextInputs()
     }
 
     if (!validationErrors.isEmpty()) {
+        // Emit any pending config change first so listeners' weather status updates cannot
+        // overwrite the validation feedback.
+        if (m_configDirty) {
+            flushDirtyConfig();
+        }
         showWeatherValidationStatus(validationErrors.join(QLatin1Char(' ')));
     }
 }
@@ -1195,16 +1213,6 @@ void SettingsDialog::setPowerStatusText(const QString &powerText)
         const QString prefix = QStringLiteral("Power: ");
         m_powerStatusLabel->setText(powerText.startsWith(prefix) ? powerText.mid(prefix.size()) : powerText);
     }
-}
-
-void SettingsDialog::setWeatherStatusText(const QString &statusText)
-{
-    if (!m_weatherStatusLabel) {
-        return;
-    }
-    m_weatherStatusLabel->setText(statusText.isEmpty()
-                                      ? QStringLiteral("Not fetched yet \u2014 cache empty")
-                                      : statusText);
 }
 
 void SettingsDialog::setPerfStatsText(const QString &perfText)
@@ -1926,9 +1934,6 @@ void SettingsDialog::emitUpdatedConfig(bool immediate)
 
     m_config.clamp();
     syncWidgetsFromConfig();
-    if (!coordinateErrors.isEmpty()) {
-        showWeatherValidationStatus(coordinateErrors.join(QLatin1Char(' ')));
-    }
     if (immediate) {
         m_configDirty = false;
         if (m_updateTimer) {
@@ -1940,6 +1945,11 @@ void SettingsDialog::emitUpdatedConfig(bool immediate)
         if (m_updateTimer && !m_updateTimer->isActive()) {
             m_updateTimer->start(60);
         }
+    }
+    // Coordinate validation feedback is applied after configChanged has been delivered so
+    // synchronous AppController weather-status updates cannot immediately overwrite it.
+    if (!coordinateErrors.isEmpty()) {
+        showWeatherValidationStatus(coordinateErrors.join(QLatin1Char(' ')));
     }
 }
 
