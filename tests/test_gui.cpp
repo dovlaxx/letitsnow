@@ -1,4 +1,5 @@
 #include "Config.h"
+#include "DesktopFileUtils.h"
 #include "SettingsDialog.h"
 #include "TrayController.h"
 
@@ -6,6 +7,8 @@
 #include <QComboBox>
 #include <QCoreApplication>
 #include <QFrame>
+#include <QJsonDocument>
+#include <QJsonObject>
 #include <QKeyEvent>
 #include <QLabel>
 #include <QLineEdit>
@@ -49,6 +52,7 @@ private Q_SLOTS:
     void testTextFlushValidationOnHide();
     void testSetConfigRefreshesPresetCombo();
     void testHeaderButtonsAndCalmDriftGustHint();
+    void testGroupGSettingsConfigHardening();
 };
 
 namespace {
@@ -1525,6 +1529,144 @@ void TestLinuxSnowGui::testHeaderButtonsAndCalmDriftGustHint()
     QLabel *hint = gustRow->findChild<QLabel *>(QStringLiteral("rowHint"));
     QVERIFY(hint != nullptr);
     QVERIFY(hint->text().contains(QStringLiteral("Calm Drift")));
+}
+
+void TestLinuxSnowGui::testGroupGSettingsConfigHardening()
+{
+    QTemporaryDir tempDir;
+    QVERIFY(tempDir.isValid());
+    const QByteArray oldXdg = qgetenv("XDG_CONFIG_HOME");
+    qputenv("XDG_CONFIG_HOME", tempDir.path().toUtf8());
+
+    // 1. Custom presets cannot shadow built-in names/aliases (resolvePreset matches
+    //    built-ins first, so such a preset would be unreachable).
+    QString canonical;
+    QVERIFY(SnowConfig::isBuiltInPresetName(QStringLiteral("default"), &canonical));
+    QCOMPARE(canonical, QStringLiteral("Classic Snowfall"));
+    QVERIFY(SnowConfig::isBuiltInPresetName(QStringLiteral("BLIZZARD")));
+    QVERIFY(!SnowConfig::isBuiltInPresetName(QStringLiteral("My Winter")));
+    QVERIFY(!SnowConfig::saveCustomPreset(QStringLiteral("blizzard"), SnowConfig{}));
+    QVERIFY(SnowConfig::saveCustomPreset(QStringLiteral("My Winter"), SnowConfig{}));
+    QVERIFY(SnowConfig::deleteCustomPreset(QStringLiteral("My Winter")));
+
+    // 2. The configured battery preset survives a preset-list refresh (the old code
+    //    left the combo on Auto, which the next unrelated edit persisted as "").
+    SnowConfig defaults;
+    defaults.batteryPreset = QStringLiteral("Blizzard");
+    SettingsDialog dialog(defaults);
+    QComboBox *batteryCombo = nullptr;
+    for (QComboBox *combo : dialog.findChildren<QComboBox *>()) {
+        if (combo->count() > 0 &&
+            combo->itemText(0) == QStringLiteral("Auto (Reduced Density & 60 FPS)")) {
+            batteryCombo = combo;
+            break;
+        }
+    }
+    QVERIFY(batteryCombo != nullptr);
+    QCOMPARE(batteryCombo->currentData().toString(), QStringLiteral("Blizzard"));
+    QVERIFY(SnowConfig::saveCustomPreset(QStringLiteral("Zz Winter"), SnowConfig{}));
+    dialog.refreshPresetLists();
+    QCOMPARE(batteryCombo->currentData().toString(), QStringLiteral("Blizzard"));
+    QVERIFY(SnowConfig::deleteCustomPreset(QStringLiteral("Zz Winter")));
+
+    // 3. Arbitrary maxFps caps keep a dynamic Custom entry through sync.
+    SnowConfig cfg75 = defaults;
+    cfg75.maxFps = 75;
+    dialog.setConfig(cfg75);
+    QComboBox *fpsCombo = nullptr;
+    for (QComboBox *combo : dialog.findChildren<QComboBox *>()) {
+        if (combo->findData(75) >= 0 && combo->itemData(combo->findData(75)).toInt() == 75) {
+            fpsCombo = combo;
+            break;
+        }
+    }
+    QVERIFY(fpsCombo != nullptr);
+    QCOMPARE(fpsCombo->currentData().toInt(), 75);
+    SnowConfig cfg120 = defaults;
+    cfg120.maxFps = 120;
+    dialog.setConfig(cfg120);
+    QCOMPARE(fpsCombo->currentData().toInt(), 120);
+    QCOMPARE(fpsCombo->findData(75), -1);
+
+    // 4. Version-less imports parse with the CURRENT schema instead of v1 (which
+    //    silently dropped every v2+ key).
+    QJsonObject versionless;
+    versionless["accumulationHeightLimit"] = 57.0;
+    versionless["meltRate"] = 0.02;
+    versionless["maxFps"] = 75;
+    const SnowConfig currentParsed = SnowConfig::fromJsonObjectCurrentSchema(versionless);
+    QCOMPARE(currentParsed.accumulationHeightLimit, 57.0f);
+    QCOMPARE(currentParsed.meltRate, 0.02f);
+    QCOMPARE(currentParsed.maxFps, 75);
+    const SnowConfig legacyParsed = SnowConfig::fromJsonObject(versionless);
+    QCOMPARE(legacyParsed.accumulationHeightLimit, SnowConfig{}.accumulationHeightLimit);
+    QCOMPARE(legacyParsed.meltRate, SnowConfig{}.meltRate);
+    QCOMPARE(legacyParsed.maxFps, SnowConfig{}.maxFps);
+
+    // 5. A corrupt config file is backed up and load() reports failure while
+    //    returning defaults.
+    QDir().mkpath(tempDir.path() + QStringLiteral("/linux-snow"));
+    {
+        QFile bad(tempDir.path() + QStringLiteral("/linux-snow/config.json"));
+        QVERIFY(bad.open(QIODevice::WriteOnly));
+        bad.write("this is not json");
+    }
+    bool loadOk = true;
+    const SnowConfig loaded = SnowConfig::load(&loadOk);
+    QVERIFY(!loadOk);
+    QCOMPARE(loaded, SnowConfig{});
+    const QStringList backups =
+        QDir(tempDir.path() + QStringLiteral("/linux-snow"))
+            .entryList({QStringLiteral("config.json.bak-*")}, QDir::Files);
+    QCOMPARE(backups.size(), 1);
+
+    // 6. Desktop-entry Exec quoting.
+    QCOMPARE(quoteDesktopExecArg(QStringLiteral("/usr/bin/linux-snow")),
+             QStringLiteral("/usr/bin/linux-snow"));
+    QCOMPARE(quoteDesktopExecArg(QStringLiteral("/opt/My Apps/linux snow")),
+             QStringLiteral("\"/opt/My Apps/linux snow\""));
+    QCOMPARE(quoteDesktopExecArg(QStringLiteral("/opt/a\"b/linux-snow")),
+             QStringLiteral("\"/opt/a\\\"b/linux-snow\""));
+
+    // 7. CLI overrides disable the affected Settings controls with an explanation.
+    dialog.setCliOverrides(0, true);
+    dialog.setConfig(cfg75);
+    QCheckBox *computeCheck = nullptr;
+    QCheckBox *perfDebugCheck = nullptr;
+    for (QCheckBox *cb : dialog.findChildren<QCheckBox *>()) {
+        if (cb->toolTip().contains(QStringLiteral("--no-compute"))) {
+            computeCheck = cb;
+        } else if (cb->toolTip().contains(QStringLiteral("--perf-debug"))) {
+            perfDebugCheck = cb;
+        }
+    }
+    QVERIFY(computeCheck != nullptr);
+    QVERIFY(perfDebugCheck != nullptr);
+    QVERIFY(!computeCheck->isEnabled());
+    QVERIFY(!perfDebugCheck->isEnabled());
+    QVERIFY(!computeCheck->toolTip().isEmpty());
+    QVERIFY(!perfDebugCheck->toolTip().isEmpty());
+    // Clearing the overrides re-enables the controls.
+    dialog.setCliOverrides(-1, false);
+    dialog.setConfig(cfg75);
+    QVERIFY(computeCheck->isEnabled());
+    QVERIFY(perfDebugCheck->isEnabled());
+    QVERIFY(computeCheck->toolTip().isEmpty());
+
+    // 8. Accessibility: interactive row controls carry accessible names.
+    const QList<QSlider *> sliders = dialog.findChildren<QSlider *>();
+    QVERIFY(!sliders.isEmpty());
+    for (const QSlider *slider : sliders) {
+        QVERIFY2(!slider->accessibleName().isEmpty(),
+                 qPrintable(QStringLiteral("slider without accessibleName: %1")
+                                .arg(slider->objectName())));
+    }
+
+    if (oldXdg.isEmpty()) {
+        qunsetenv("XDG_CONFIG_HOME");
+    } else {
+        qputenv("XDG_CONFIG_HOME", oldXdg);
+    }
 }
 
 QTEST_MAIN(TestLinuxSnowGui)

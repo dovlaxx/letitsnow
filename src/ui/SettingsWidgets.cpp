@@ -109,6 +109,14 @@ void BreezeSwitch::paintEvent(QPaintEvent *)
     p.setPen(Qt::NoPen);
     p.setBrush(thumbFill);
     p.drawEllipse(knobRect);
+
+    if (hasFocus()) {
+        // Keyboard focus indicator (accessibility): ring around the track in the
+        // highlight color so tab-focused switches are visibly announced.
+        p.setPen(QPen(hiCol, 2.0));
+        p.setBrush(Qt::NoBrush);
+        p.drawRoundedRect(trackRect.adjusted(-2.0, -2.0, 2.0, 2.0), radius + 2.0, radius + 2.0);
+    }
 }
 
 InfoBadge::InfoBadge(QWidget *parent)
@@ -117,6 +125,9 @@ InfoBadge::InfoBadge(QWidget *parent)
     setObjectName(QStringLiteral("infoBadge"));
     setAlignment(Qt::AlignCenter);
     setAttribute(Qt::WA_Hover, true);
+    // Keyboard-accessible help badge: focusable so Tab reaches it, with the help
+    // text as the accessible description (screen readers announce it).
+    setFocusPolicy(Qt::StrongFocus);
     m_hoverTimer.setSingleShot(true);
     m_hoverTimer.setInterval(1000);
     connect(&m_hoverTimer, &QTimer::timeout, this, [this]() {
@@ -130,6 +141,7 @@ InfoBadge::InfoBadge(QWidget *parent)
 void InfoBadge::setHelpText(const QString &text)
 {
     m_helpText = text;
+    setAccessibleDescription(text);
 }
 
 bool InfoBadge::event(QEvent *e)

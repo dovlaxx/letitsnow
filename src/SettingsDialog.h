@@ -49,6 +49,9 @@ public:
     // QMessageBox dialogs; tests install deterministic handlers instead.
     void setPresetConfirmHandler(std::function<bool(const QString &title, const QString &text)> handler);
     void setPresetWarningHandler(std::function<void(const QString &title, const QString &text)> handler);
+    // Test/refresh hook: rebuilds both preset choice lists (main + battery) exactly
+    // as the save/delete handlers do, without their interactive dialogs.
+    void refreshPresetLists();
     QString buildDiagnosticsText() const;
 
     Q_SIGNALS:

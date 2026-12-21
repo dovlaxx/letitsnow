@@ -5,8 +5,12 @@
 #include "ui/SettingsTheme.h"
 #include "ui/SettingsWidgets.h"
 
+#include <QAbstractButton>
+#include <QSlider>
+#include <QSpinBox>
 #include <QButtonGroup>
 #include <QCloseEvent>
+#include <QComboBox>
 #include <QCoreApplication>
 #include <QDir>
 #include <QFileInfo>
@@ -305,6 +309,27 @@ QFrame *SettingsDialog::addSettingRow(int catIndex,
         catIndex,
         row,
         (title + QLatin1Char(' ') + hint + QLatin1Char(' ') + extraKeywords).toLower()});
+
+    // Accessibility: every interactive control in the row gets an accessible name
+    // derived from the row title (plus the tooltip as description) so screen
+    // readers announce rows meaningfully instead of unnamed widgets.
+    const QString accessibleTitle = title + (hint.isEmpty() ? QString() : QStringLiteral(" — ") + hint);
+    for (QWidget *control : row->findChildren<QWidget *>()) {
+        if (qobject_cast<QAbstractButton *>(control) || qobject_cast<QComboBox *>(control) ||
+            qobject_cast<QSlider *>(control) || qobject_cast<QLineEdit *>(control) ||
+            qobject_cast<QSpinBox *>(control)) {
+            if (control->accessibleName().isEmpty()) {
+                control->setAccessibleName(accessibleTitle);
+            }
+            if (!tooltip.isEmpty() && control->accessibleDescription().isEmpty()) {
+                control->setAccessibleDescription(tooltip);
+            }
+        }
+    }
+    if (!tooltip.isEmpty()) {
+        row->setToolTip(tooltip);
+        row->setAccessibleDescription(tooltip);
+    }
     return row;
 }
 
@@ -1046,6 +1071,12 @@ void SettingsDialog::refreshBatteryPresetChoices()
     m_updatingUi = prevUpdating;
 }
 
+void SettingsDialog::refreshPresetLists()
+{
+    refreshPresetChoices();
+    refreshBatteryPresetChoices();
+}
+
 void SettingsDialog::setCliOverrides(int computeOverride, bool perfDebugOverride)
 {
     m_cliComputeOverride = computeOverride;
@@ -1682,6 +1713,13 @@ void SettingsDialog::syncWidgetsFromConfig()
         m_scheduleEndRow->setEnabled(m_config.seasonalScheduleEnabled);
     }
     if (m_maxFpsCombo) {
+        // Prune stale dynamic "Custom" entries first so the combo never accumulates.
+        for (int i = m_maxFpsCombo->count() - 1; i >= 0; --i) {
+            const int v = m_maxFpsCombo->itemData(i).toInt();
+            if (v != 0 && v != 60 && v != 90 && v != 120 && v != 144 && v != 240) {
+                m_maxFpsCombo->removeItem(i);
+            }
+        }
         const int idx = m_maxFpsCombo->findData(m_config.maxFps);
         if (idx >= 0) {
             m_maxFpsCombo->setCurrentIndex(idx);
@@ -1689,12 +1727,6 @@ void SettingsDialog::syncWidgetsFromConfig()
             // Arbitrary caps (clamp allows 30-240) keep a dynamic "Custom" entry so
             // sync no longer collapses them to "Screen Refresh Rate" (0), which the
             // next edit would then persist.
-            for (int i = m_maxFpsCombo->count() - 1; i >= 0; --i) {
-                const int v = m_maxFpsCombo->itemData(i).toInt();
-                if (v != 0 && v != 60 && v != 90 && v != 120 && v != 144 && v != 240) {
-                    m_maxFpsCombo->removeItem(i);
-                }
-            }
             m_maxFpsCombo->addItem(QStringLiteral("Custom (%1 FPS)").arg(m_config.maxFps),
                                    m_config.maxFps);
             m_maxFpsCombo->setCurrentIndex(m_maxFpsCombo->count() - 1);
