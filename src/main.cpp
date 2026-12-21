@@ -1,4 +1,5 @@
 #include "AppController.h"
+#include "CliValidation.h"
 #include "GpuEnv.h"
 #include "PlatformSupport.h"
 #include "SnowSimulation.h"
@@ -23,6 +24,12 @@
 #include <unistd.h>
 #include <vector>
 
+// Exit codes:
+//   0  success (help/version, headless reports, normal run, or a forwarded command)
+//   1  startup failure (for example an unsupported Wayland platform)
+//   2  usage / precondition error (conflicting flags, startup-only flags with a
+//      running instance, empty/oversized/unknown preset name)
+//   3  D-Bus forwarding to an already-running instance failed
 namespace {
 
 int g_signalFds[2] = {-1, -1};
@@ -59,7 +66,10 @@ void installSignalHandlers(QObject *parent)
     sigaction(SIGTERM, &sa, nullptr);
 }
 
-bool forwardToExistingInstance(const QString &method, const QVariantList &args = {})
+bool forwardToExistingInstance(const QString &method,
+                               const QVariantList &args = {},
+                               QString *outError = nullptr,
+                               QVariantList *outReplyArgs = nullptr)
 {
     QDBusMessage msg = QDBusMessage::createMethodCall(
         QStringLiteral("org.linuxsnow.Overlay"),
@@ -70,7 +80,16 @@ bool forwardToExistingInstance(const QString &method, const QVariantList &args =
         msg.setArguments(args);
     }
     const QDBusMessage reply = QDBusConnection::sessionBus().call(msg, QDBus::Block, 1500);
-    return reply.type() != QDBusMessage::ErrorMessage;
+    if (reply.type() == QDBusMessage::ErrorMessage) {
+        if (outError) {
+            *outError = reply.errorMessage();
+        }
+        return false;
+    }
+    if (outReplyArgs) {
+        *outReplyArgs = reply.arguments();
+    }
+    return true;
 }
 
 int runSimulationBenchmark()
@@ -285,27 +304,25 @@ CliOptions addCliOptions(QCommandLineParser &parser)
     return opts;
 }
 
-enum class HeadlessMode { None, Benchmark, PileParity };
-
-HeadlessMode detectHeadlessMode(int argc, char *argv[])
-{
-    for (int i = 1; i < argc; ++i) {
-        if (qstrcmp(argv[i], "--benchmark") == 0) {
-            return HeadlessMode::Benchmark;
-        }
-        if (qstrcmp(argv[i], "--pile-parity") == 0) {
-            return HeadlessMode::PileParity;
-        }
-    }
-    return HeadlessMode::None;
-}
-
 } // namespace
 
 int main(int argc, char *argv[])
 {
-    const HeadlessMode headlessMode = detectHeadlessMode(argc, argv);
-    if (headlessMode != HeadlessMode::None) {
+    const QStringList rawArgs = CliValidation::rawArguments(argc, argv);
+
+    // --help must win over the raw headless pre-scan (e.g. `linux-snow --benchmark --help`)
+    // and must work without a display, so handle it before constructing QApplication.
+    if (CliValidation::isHelpRequested(rawArgs)) {
+        QCoreApplication helpApp(argc, argv);
+        QCommandLineParser parser;
+        addCliOptions(parser);
+        parser.process(helpApp);
+        return static_cast<int>(CliValidation::ExitCode::Success);
+    }
+
+    const CliValidation::RawHeadlessMode headlessMode =
+        CliValidation::detectHeadlessMode(rawArgs);
+    if (headlessMode != CliValidation::RawHeadlessMode::None) {
         // Keep the early raw-argv pre-check so headless modes never construct a QApplication
         // (or need a display). The QCommandLineParser options are then consulted for the
         // actual dispatch, and the raw scan remains the fallback for malformed/unknown args
@@ -314,6 +331,13 @@ int main(int argc, char *argv[])
         QCommandLineParser parser;
         const CliOptions opts = addCliOptions(parser);
         const bool parsed = parser.parse(headlessApp.arguments());
+        if (parsed &&
+            CliValidation::hasComputeConflict(parser.isSet(opts.compute), parser.isSet(opts.noCompute))) {
+            QTextStream err(stderr);
+            err << CliValidation::computeConflictMessage() << "\n";
+            err.flush();
+            return static_cast<int>(CliValidation::ExitCode::UsageError);
+        }
         if (parsed) {
             const bool benchmarkSet = parser.isSet(opts.benchmark);
             const bool pileParitySet = parser.isSet(opts.pileParity);
@@ -325,8 +349,9 @@ int main(int argc, char *argv[])
             }
             // Both set: fall through to the argv-order choice from detectHeadlessMode().
         }
-        return headlessMode == HeadlessMode::Benchmark ? runSimulationBenchmark()
-                                                       : runPileParityReport();
+        return headlessMode == CliValidation::RawHeadlessMode::Benchmark
+                   ? runSimulationBenchmark()
+                   : runPileParityReport();
     }
 
     // Pin Mesa via GLVND on hybrid iGPU+NVIDIA systems unless the user supplied GPU overrides
@@ -357,6 +382,13 @@ int main(int argc, char *argv[])
     const CliOptions opts = addCliOptions(parser);
     parser.process(app);
 
+    if (CliValidation::hasComputeConflict(parser.isSet(opts.compute), parser.isSet(opts.noCompute))) {
+        QTextStream err(stderr);
+        err << CliValidation::computeConflictMessage() << "\n";
+        err.flush();
+        return static_cast<int>(CliValidation::ExitCode::UsageError);
+    }
+
     // Single-instance check via session D-Bus
     QDBusConnection bus = QDBusConnection::sessionBus();
     if (bus.isConnected() && bus.interface() &&
@@ -364,62 +396,147 @@ int main(int argc, char *argv[])
         // Startup-only flags cannot be applied to an already-running instance. Refuse the whole
         // invocation (even when combined with forwardable flags) instead of silently doing
         // something else such as opening Settings.
-        QStringList startupOnlyFlags;
-        if (parser.isSet(opts.compute)) {
-            startupOnlyFlags << QStringLiteral("--compute");
-        }
-        if (parser.isSet(opts.noCompute)) {
-            startupOnlyFlags << QStringLiteral("--no-compute");
-        }
-        if (parser.isSet(opts.perfDebug)) {
-            startupOnlyFlags << QStringLiteral("--perf-debug");
-        }
-        if (!startupOnlyFlags.isEmpty()) {
+        const QStringList startupOnly = CliValidation::startupOnlyFlags(
+            parser.isSet(opts.compute), parser.isSet(opts.noCompute), parser.isSet(opts.perfDebug));
+        if (!startupOnly.isEmpty()) {
             QTextStream err(stderr);
-            err << QStringLiteral("linux-snow: %1 %2 startup-only and ignored because an instance is already running.\n"
-                                  "Quit the running instance (linux-snow --quit) and start it again with the flag.\n")
-                       .arg(startupOnlyFlags.join(QStringLiteral(", ")),
-                            startupOnlyFlags.size() == 1 ? QStringLiteral("is") : QStringLiteral("are"));
+            err << CliValidation::startupOnlyFlagsMessage(startupOnly) << "\n";
             err.flush();
-            return 2;
+            return static_cast<int>(CliValidation::ExitCode::UsageError);
         }
 
+        auto forwardOrFail = [](const QString &method, const QVariantList &args,
+                                const QString &label, QVariantList *replyArgs) -> int {
+            QString error;
+            if (!forwardToExistingInstance(method, args, &error, replyArgs)) {
+                QTextStream err(stderr);
+                err << QStringLiteral(
+                           "linux-snow: failed to forward %1 to the running instance: %2\n")
+                           .arg(label, error.isEmpty() ? QStringLiteral("D-Bus call failed") : error);
+                err.flush();
+                return static_cast<int>(CliValidation::ExitCode::ForwardingFailure);
+            }
+            return static_cast<int>(CliValidation::ExitCode::Success);
+        };
+
         if (parser.isSet(opts.quit)) {
-            forwardToExistingInstance(QStringLiteral("quit"));
-            return 0;
+            const int code = forwardOrFail(QStringLiteral("quit"), {}, QStringLiteral("--quit"), nullptr);
+            if (code != 0) {
+                return code;
+            }
+            return static_cast<int>(CliValidation::ExitCode::Success);
         }
         bool forwardedAny = false;
         if (parser.isSet(opts.paused)) {
-            forwardToExistingInstance(QStringLiteral("setPaused"), {true});
+            const int code = forwardOrFail(QStringLiteral("setPaused"), {true},
+                                           QStringLiteral("--paused"), nullptr);
+            if (code != 0) {
+                return code;
+            }
             forwardedAny = true;
         } else if (parser.isSet(opts.toggle)) {
-            forwardToExistingInstance(QStringLiteral("togglePause"));
+            const int code = forwardOrFail(QStringLiteral("togglePause"), {},
+                                           QStringLiteral("--toggle"), nullptr);
+            if (code != 0) {
+                return code;
+            }
             forwardedAny = true;
         }
         if (parser.isSet(opts.clear)) {
-            forwardToExistingInstance(QStringLiteral("clearSnow"));
+            const int code = forwardOrFail(QStringLiteral("clearSnow"), {},
+                                           QStringLiteral("--clear"), nullptr);
+            if (code != 0) {
+                return code;
+            }
             forwardedAny = true;
         }
         if (parser.isSet(opts.reindeer)) {
-            forwardToExistingInstance(QStringLiteral("triggerReindeer"));
+            const int code = forwardOrFail(QStringLiteral("triggerReindeer"), {},
+                                           QStringLiteral("--reindeer"), nullptr);
+            if (code != 0) {
+                return code;
+            }
             forwardedAny = true;
         }
         if (parser.isSet(opts.gust)) {
-            forwardToExistingInstance(QStringLiteral("triggerGust"));
+            const int code = forwardOrFail(QStringLiteral("triggerGust"), {},
+                                           QStringLiteral("--gust"), nullptr);
+            if (code != 0) {
+                return code;
+            }
             forwardedAny = true;
         }
         if (parser.isSet(opts.preset)) {
-            forwardToExistingInstance(QStringLiteral("applyPreset"), {parser.value(opts.preset)});
+            const QString presetName = parser.value(opts.preset);
+            const QString basicError = CliValidation::presetNameValidationError(presetName);
+            if (!basicError.isEmpty()) {
+                QTextStream err(stderr);
+                err << QStringLiteral("linux-snow: %1\n").arg(basicError);
+                err.flush();
+                return static_cast<int>(CliValidation::ExitCode::UsageError);
+            }
+            QVariantList replyArgs;
+            const int code = forwardOrFail(QStringLiteral("applyPreset"), {presetName},
+                                           QStringLiteral("--preset"), &replyArgs);
+            if (code != 0) {
+                return code;
+            }
+            const QString presetError =
+                replyArgs.isEmpty() ? QString() : replyArgs.constFirst().toString();
+            if (!presetError.isEmpty()) {
+                QTextStream err(stderr);
+                err << QStringLiteral("linux-snow: %1\n").arg(presetError);
+                err.flush();
+                return static_cast<int>(CliValidation::ExitCode::UsageError);
+            }
             forwardedAny = true;
         }
         if (parser.isSet(opts.settings) || !forwardedAny) {
-            forwardToExistingInstance(QStringLiteral("openSettings"));
+            const int code = forwardOrFail(
+                QStringLiteral("openSettings"), {},
+                parser.isSet(opts.settings) ? QStringLiteral("--settings")
+                                            : QStringLiteral("openSettings"),
+                nullptr);
+            if (code != 0) {
+                return code;
+            }
         }
-        return 0;
+        return static_cast<int>(CliValidation::ExitCode::Success);
     }
 
     if (parser.isSet(opts.quit)) {
-        return 0;
+        return static_cast<int>(CliValidation::ExitCode::Success);
+    }
+
+    if (parser.isSet(opts.preset)) {
+        const QString presetName = parser.value(opts.preset);
+        const QString basicError = CliValidation::presetNameValidationError(presetName);
+        if (!basicError.isEmpty()) {
+            QTextStream err(stderr);
+            err << QStringLiteral("linux-snow: %1\n").arg(basicError);
+            err.flush();
+            return static_cast<int>(CliValidation::ExitCode::UsageError);
+        }
+        SnowConfig resolvedPreset;
+        if (!SnowConfig::resolvePreset(presetName, resolvedPreset)) {
+            QTextStream err(stderr);
+            err << QStringLiteral("linux-snow: unknown preset '%1'\n").arg(presetName);
+            err.flush();
+            return static_cast<int>(CliValidation::ExitCode::UsageError);
+        }
+    }
+
+    // Semantics for --toggle/--clear/--reindeer/--gust with no running instance:
+    // these are forward-only control commands. We start a fresh overlay and print
+    // an informational notice that the flags were ignored for the new instance
+    // (preserving historical start-then-ignore behaviour, but no longer silently).
+    const QStringList ignoredForwardFlags = CliValidation::forwardOnlyFlagsSpecified(
+        parser.isSet(opts.toggle), parser.isSet(opts.clear),
+        parser.isSet(opts.reindeer), parser.isSet(opts.gust));
+    if (!ignoredForwardFlags.isEmpty()) {
+        QTextStream err(stderr);
+        err << CliValidation::ignoredForwardOnlyFlagsMessage(ignoredForwardFlags) << "\n";
+        err.flush();
     }
 
     // Linux Snow is a Wayland layer-shell overlay; refuse to start on unsupported
@@ -435,7 +552,7 @@ int main(int argc, char *argv[])
         if (!headlessPlatform && !qEnvironmentVariableIsSet("LINUX_SNOW_NO_DIALOG")) {
             QMessageBox::critical(nullptr, QStringLiteral("Linux Snow — Unsupported Platform"), message);
         }
-        return 1;
+        return static_cast<int>(CliValidation::ExitCode::StartupFailure);
     }
 
     installSignalHandlers(&app);
