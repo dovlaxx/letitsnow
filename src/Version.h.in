@@ -1,0 +1,4 @@
+#pragma once
+
+// Single-sourced from project(... VERSION ...) in CMakeLists.txt.
+#define LINUX_SNOW_VERSION_STRING "@PROJECT_VERSION@"

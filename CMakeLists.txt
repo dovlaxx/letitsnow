@@ -1,6 +1,12 @@
 cmake_minimum_required(VERSION 3.22)
 project(linux-snow VERSION 1.0.0 LANGUAGES CXX C)
 
+configure_file(
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/Version.h.in"
+    "${CMAKE_CURRENT_BINARY_DIR}/Version.h"
+    @ONLY
+)
+
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
@@ -10,7 +16,7 @@ set(CMAKE_AUTORCC ON)
 
 option(BUILD_TESTING "Build unit tests" ON)
 
-find_package(Qt6 REQUIRED COMPONENTS
+find_package(Qt6 6.5 REQUIRED COMPONENTS
     Core
     Gui
     Widgets
@@ -19,7 +25,17 @@ find_package(Qt6 REQUIRED COMPONENTS
     Network
 )
 
-find_package(LayerShellQt REQUIRED)
+# Layer-shell support on Qt/KDE < 6.5 is unreliable; require 6.5+ with a clear message.
+find_package(LayerShellQt QUIET)
+if(NOT LayerShellQt_FOUND)
+    message(FATAL_ERROR
+        "LayerShellQt 6.5 or newer is required (Wayland layer-shell overlay support), but it was not found.")
+endif()
+if(DEFINED LayerShellQt_VERSION AND NOT LayerShellQt_VERSION STREQUAL ""
+   AND LayerShellQt_VERSION VERSION_LESS 6.5)
+    message(FATAL_ERROR
+        "LayerShellQt ${LayerShellQt_VERSION} is too old; LayerShellQt 6.5 or newer is required.")
+endif()
 find_package(PkgConfig QUIET)
 
 set(LINUX_SNOW_HAS_WAYLAND_IDLE 0)
@@ -101,6 +117,7 @@ set(LINUX_SNOW_SETTINGS_SOURCES
 
 qt_add_executable(linux-snow
     src/main.cpp
+    "${CMAKE_CURRENT_BINARY_DIR}/Version.h"
     src/ConfigLimits.h
     src/CliValidation.h
     src/CachedShaderProgram.h
@@ -151,8 +168,8 @@ target_link_libraries(linux-snow PRIVATE
 target_compile_definitions(linux-snow PRIVATE
     LINUX_SNOW_HAS_WAYLAND_IDLE=${LINUX_SNOW_HAS_WAYLAND_IDLE}
 )
+target_include_directories(linux-snow PRIVATE "${CMAKE_CURRENT_BINARY_DIR}")
 if(LINUX_SNOW_HAS_WAYLAND_IDLE)
-    target_include_directories(linux-snow PRIVATE "${CMAKE_CURRENT_BINARY_DIR}")
     target_link_libraries(linux-snow PRIVATE PkgConfig::WAYLAND_CLIENT)
 endif()
 if(LINUX_SNOW_HAS_PIPEWIRE)
@@ -179,7 +196,7 @@ configure_file(
 
 install(TARGETS linux-snow RUNTIME DESTINATION bin)
 install(DIRECTORY assets kwin-bridge DESTINATION share/linux-snow)
-install(FILES resources/linux-snow.desktop DESTINATION share/applications)
+install(FILES resources/io.github.linuxsnow.Overlay.desktop DESTINATION share/applications)
 install(FILES resources/linux-snow.svg DESTINATION share/icons/hicolor/scalable/apps)
 install(FILES resources/io.github.linuxsnow.Overlay.metainfo.xml DESTINATION share/metainfo)
 install(FILES "${CMAKE_CURRENT_BINARY_DIR}/linux-snow.service" DESTINATION lib/systemd/user)

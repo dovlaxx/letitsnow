@@ -4,6 +4,7 @@
 #include "PlatformSupport.h"
 #include "SnowSimulation.h"
 #include "TrayController.h"
+#include "Version.h"
 
 #include <QApplication>
 #include <QCommandLineOption>
@@ -372,9 +373,9 @@ int main(int argc, char *argv[])
     QApplication app(argc, argv);
     app.setApplicationName(QStringLiteral("linux-snow"));
     app.setApplicationDisplayName(QStringLiteral("Linux Snow"));
-    app.setDesktopFileName(QStringLiteral("linux-snow"));
+    app.setDesktopFileName(QStringLiteral("io.github.linuxsnow.Overlay"));
     app.setOrganizationName(QStringLiteral("linux-snow"));
-    app.setApplicationVersion(QStringLiteral("1.0.0"));
+    app.setApplicationVersion(QStringLiteral(LINUX_SNOW_VERSION_STRING));
     app.setWindowIcon(TrayController::appWindowIcon());
     app.setQuitOnLastWindowClosed(false);
 

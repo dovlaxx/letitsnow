@@ -19,7 +19,7 @@
       click-through.
     </p>
   </description>
-  <launchable type="desktop-id">linux-snow.desktop</launchable>
+  <launchable type="desktop-id">io.github.linuxsnow.Overlay.desktop</launchable>
   <provides>
     <binary>linux-snow</binary>
   </provides>
