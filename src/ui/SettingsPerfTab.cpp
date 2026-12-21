@@ -285,8 +285,7 @@ void SettingsDialog::buildPerfSystemPage(QVBoxLayout *catPerfSystem)
                     QStringLiteral("Choose Accent Color"));
                 if (chosen.isValid()) {
                     m_config.customAccentColor = chosen.name(QColor::HexRgb);
-                    syncWidgetsFromConfig();
-                    Q_EMIT configChanged(m_config);
+                    commitConfigImmediately();
                 }
             });
         },
@@ -740,8 +739,7 @@ void SettingsDialog::buildPerfSystemPage(QVBoxLayout *catPerfSystem)
                           // cap range, instead of snapping to the nearest preset value
                           // (a 165 Hz display should set 165, not 240).
                           m_config.maxFps = std::clamp(m_recommendedHz, 30, 240);
-                          syncWidgetsFromConfig();
-                          Q_EMIT configChanged(m_config);
+                          commitConfigImmediately();
                       });
 
                       m_enableVsyncBtn = new QPushButton(QStringLiteral("Enable VSync"), m_perfHealthBox);
@@ -749,8 +747,7 @@ void SettingsDialog::buildPerfSystemPage(QVBoxLayout *catPerfSystem)
                       m_enableVsyncBtn->setDefault(false);
                       connect(m_enableVsyncBtn, &QPushButton::clicked, this, [this]() {
                           m_config.vsyncEnabled = true;
-                          syncWidgetsFromConfig();
-                          Q_EMIT configChanged(m_config);
+                          commitConfigImmediately();
                       });
 
                       healthLayout->addWidget(m_perfHealthLabel, 1);
@@ -902,8 +899,7 @@ void SettingsDialog::buildPerfSystemPage(QVBoxLayout *catPerfSystem)
                           // Version-less imports parse with the current schema instead of
                           // legacy v1 semantics, which silently dropped every v2+ key.
                           m_config = SnowConfig::fromJsonObjectCurrentSchema(doc.object());
-                          syncWidgetsFromConfig();
-                          Q_EMIT configChanged(m_config);
+                          commitConfigImmediately();
                       });
                   },
                   nullptr, nullptr, true);

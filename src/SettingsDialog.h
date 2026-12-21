@@ -69,6 +69,7 @@ protected:
 
 private:
     std::function<QString()> m_diagnosticsProvider;
+    void commitConfigImmediately();
     std::function<bool(const QString &, const QString &)> m_presetConfirmHandler;
     std::function<void(const QString &, const QString &)> m_presetWarningHandler;
     bool confirmPreset(const QString &title, const QString &text);

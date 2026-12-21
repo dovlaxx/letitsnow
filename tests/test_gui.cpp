@@ -242,7 +242,7 @@ void TestLinuxSnowGui::testMeltRateSliderPrecisionAndRange()
     QVERIFY(shakeCheck != nullptr);
 
     // Toggling an unrelated setting rebuilds the full config from widgets; the default
-    // meltRate (0.045) must not be quantized to the slider step.
+    // meltRate (0.012, the default) must not be quantized to the slider step.
     shakeCheck->setChecked(!shakeCheck->isChecked());
     QCOMPARE(spy.count(), 1);
     SnowConfig emitted = spy.takeFirst().at(0).value<SnowConfig>();

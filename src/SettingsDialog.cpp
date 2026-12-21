@@ -227,8 +227,7 @@ void SettingsDialog::addResetButton(QHBoxLayout *rowLayout,
     connect(btn, &QToolButton::clicked, this, [this, resetFn]() {
         resetFn(m_config);
         m_config.clamp();
-        syncWidgetsFromConfig();
-        Q_EMIT configChanged(m_config);
+        commitConfigImmediately();
     });
 
     m_resetBindings.push_back(ResetBinding{btn, std::move(isModified), std::move(resetFn)});
@@ -698,8 +697,7 @@ void SettingsDialog::buildUi()
 
     connect(m_resetDefaultsBtn, &QPushButton::clicked, this, [this]() {
         m_config = SnowConfig{};
-        syncWidgetsFromConfig();
-        Q_EMIT configChanged(m_config);
+        commitConfigImmediately();
     });
 
     connect(closeBtn, &QPushButton::clicked, this, &QDialog::hide);
@@ -986,8 +984,7 @@ void SettingsDialog::refreshMonitorChoices()
                     }
                     m_config.monitorOverrides.insert(screenName, ov);
                     m_config.clamp();
-                    syncWidgetsFromConfig();
-                    Q_EMIT configChanged(m_config);
+                    commitConfigImmediately();
                 };
                 connect(enSwitch, &QCheckBox::toggled, this, applyMonitorRow);
                 connect(layerCombo, &QComboBox::currentIndexChanged, this, applyMonitorRow);
@@ -1047,6 +1044,20 @@ void SettingsDialog::refreshBatteryPresetChoices()
     const int configuredIdx = m_batteryPresetCombo->findData(m_config.batteryPreset);
     m_batteryPresetCombo->setCurrentIndex(configuredIdx >= 0 ? configuredIdx : 0);
     m_updatingUi = prevUpdating;
+}
+
+void SettingsDialog::commitConfigImmediately()
+{
+    // Direct commit paths (reset buttons, Reset Defaults, custom accent, Match
+    // Display, Enable VSync, Import, monitor apply) must cancel any pending slider
+    // debounce so a stale 60 ms emit cannot follow this commit with a duplicate
+    // reconfiguration.
+    m_configDirty = false;
+    if (m_updateTimer) {
+        m_updateTimer->stop();
+    }
+    syncWidgetsFromConfig();
+    Q_EMIT configChanged(m_config);
 }
 
 void SettingsDialog::setConfig(const SnowConfig &config)

@@ -459,7 +459,7 @@ void TestLinuxSnow::testConfigClampAndRoundtrip()
     QCOMPARE(loaded.linkMeltToFallRate, true);
     QCOMPARE(loaded.giftClickEnabled, false);
 
-    // Legacy v1 config migration should auto-save configVersion: 2
+    // Legacy v1 config migration should auto-save the current configVersion
     {
         QFile f(SnowConfig::configFilePath());
         QVERIFY(f.open(QIODevice::WriteOnly | QIODevice::Truncate));
@@ -698,7 +698,7 @@ void TestLinuxSnow::testAccumulationGrowsAndCursorString()
     SnowSimulation sim;
     sim.setSeed(42u);
     sim.resize(QRectF(0.0, 0.0, 1920.0, 1080.0));
-    SnowConfig cfg; // default meltRate = 0.045f, windStrength = 1.0f
+    SnowConfig cfg; // default meltRate = 0.012f, windStrength = 1.0f
     sim.applyConfig(cfg);
     sim.setCursorGlobal(QPointF(960.0, 540.0));
 
