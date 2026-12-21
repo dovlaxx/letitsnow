@@ -350,6 +350,11 @@ private Q_SLOTS:
     void testComputeResamplePass2Conservation();
     void testVanishedWindowFlushesParkedBuffers();
     void testGpuDepositRowFidelityAcrossQueueOverflow();
+    void testComputeToCpuHandoffPreservesHeightsDepositsTail();
+    void testComputeClippedEdgeLossEmission();
+    void testPausedAccumDoesNotAdvanceMeltOrDrift();
+    void testCarveCraterClearsHasSnowWhenEmpty();
+    void testComputeModeIcicleGateTreatsWindowAsSnowy();
 };
 
 void TestLinuxSnow::testConfigClampAndRoundtrip()
@@ -9376,6 +9381,443 @@ void TestLinuxSnow::testGpuDepositRowFidelityAcrossQueueOverflow()
                              .arg(sim.bufferedSlideMass(), 0, 'f', 4)
                              .arg(totalAccounted, 0, 'f', 4)
                              .arg(expectedTotal, 0, 'f', 4);
+}
+
+void TestLinuxSnow::testComputeToCpuHandoffPreservesHeightsDepositsTail()
+{
+    SnowSimulation sim;
+    sim.setSeed(7771u);
+    sim.resize(QRectF(0.0, 0.0, 1920.0, 1080.0));
+    SnowConfig cfg;
+    cfg.flakeDensity = 100;
+    cfg.fallSpeed = 0.2f;
+    cfg.windStrength = 0.0f;
+    cfg.autoGustsEnabled = false;
+    cfg.meltRate = 0.0f;
+    cfg.mouseRepulsionForce = 0.0f;
+    cfg.cursorAccumulationEnabled = false;
+    cfg.cursorShoveEnabled = false;
+    cfg.iciclesEnabled = false;
+    cfg.reindeerEnabled = false;
+    cfg.windowSnowEnabled = true;
+    cfg.windowShakeAvalanche = false;
+    cfg.windowSlideEnabled = true;
+    cfg.windowSlideScale = 1.0f;
+    cfg.accumulationHeightLimit = 24.0f;
+    sim.applyConfig(cfg);
+    sim.setComputeMode(true);
+
+    WindowSurfaceInfo w1;
+    w1.id = QStringLiteral("handoff-win-1");
+    w1.rect = QRectF(50.0, 200.0, 300.0, 200.0);
+    w1.stackingOrder = 1;
+    WindowSurfaceInfo w2;
+    w2.id = QStringLiteral("handoff-win-2");
+    w2.rect = QRectF(500.0, 200.0, 300.0, 200.0);
+    w2.stackingOrder = 2;
+    sim.setWindowsGlobal({w1, w2});
+    sim.clearAccumulation();
+    QVERIFY(sim.surfaces().size() >= 3);
+    QCOMPARE(sim.surfaces()[0].kind, SurfaceKind::Bottom);
+    QCOMPARE(sim.surfaces()[1].kind, SurfaceKind::Window);
+    QCOMPARE(sim.surfaces()[2].kind, SurfaceKind::Window);
+
+    const int bottomBins = static_cast<int>(sim.surfaces()[0].heights.size());
+    const int win1Bins = static_cast<int>(sim.surfaces()[1].heights.size());
+    const int win2Bins = static_cast<int>(sim.surfaces()[2].heights.size());
+    QVERIFY(bottomBins >= 32);
+    QVERIFY(win1Bins >= 80);
+    QVERIFY(win2Bins >= 80);
+
+    // Seed authoritative GPU rows and read them back through syncGpuHeights (the handoff
+    // height path), including the hasSnow recomputation when a row goes empty.
+    std::vector<float> bottomSeed(static_cast<size_t>(bottomBins), 1.0f);
+    std::vector<float> win1Seed(static_cast<size_t>(win1Bins), 2.0f);
+    std::vector<float> win2Seed(static_cast<size_t>(win2Bins), 3.0f);
+    std::vector<float> zeroSeed(static_cast<size_t>(win2Bins), 0.0f);
+    sim.syncGpuHeights(0, bottomSeed.data(), bottomBins);
+    sim.syncGpuHeights(1, win1Seed.data(), win1Bins);
+    sim.syncGpuHeights(2, zeroSeed.data(), win2Bins);
+    QVERIFY(!sim.surfaces()[2].hasSnow);
+    sim.syncGpuHeights(2, win2Seed.data(), win2Bins);
+    QVERIFY(sim.surfaces()[2].hasSnow);
+    for (int b = 0; b < win1Bins; ++b) {
+        QVERIFY(std::abs(sim.surfaces()[1].heights[static_cast<size_t>(b)] - 2.0f) < 1e-5f);
+    }
+
+    auto heightTotal = [&]() {
+        double sum = 0.0;
+        for (const AccumSurface &s : sim.surfaces()) {
+            for (float h : s.heights) {
+                sum += static_cast<double>(h);
+            }
+        }
+        return sum;
+    };
+    const double beforeFlush = heightTotal();
+
+    // Fill all 32 pending-deposit slots across window rows 1..2, then enqueue a row-0 deposit
+    // that must ride the bounded overflow carry; both must survive the handoff flush.
+    constexpr size_t kQueueSlots = SnowSimulation::kMaxPendingGpuDeposits;
+    QCOMPARE(kQueueSlots, size_t(32));
+    for (int row = 1; row <= 2; ++row) {
+        for (int j = 0; j < 16; ++j) {
+            sim.enqueueGpuDeposit(10 + j * 4, 0.5f, row);
+        }
+    }
+    sim.enqueueGpuDeposit(7, 0.75f, 0);
+    const double expectedDepositMass = 32.0 * 0.5 + 0.75;
+
+    // Slide-event tail drain parks a sub-threshold event on window row 1's slide buckets.
+    sim.applyGpuSlideEvents(std::vector<GpuSlideEvent>{GpuSlideEvent{1, 20, 0.25f}}, 0.0f);
+    QVERIFY2(std::abs(sim.bufferedSlideMass() - 0.25f) <= 1e-5f,
+             qPrintable(QStringLiteral("Slide tail event did not park: buffered=%1")
+                            .arg(sim.bufferedSlideMass(), 0, 'f', 5)));
+
+    sim.flushPendingGpuDepositsToCpu();
+    const double afterFlush = heightTotal();
+    QVERIFY2(std::abs((afterFlush - beforeFlush) - expectedDepositMass) <= 0.05,
+             qPrintable(QStringLiteral("Handoff deposit flush mass mismatch: delta=%1 expected=%2")
+                            .arg(afterFlush - beforeFlush, 0, 'f', 4)
+                            .arg(expectedDepositMass, 0, 'f', 4)));
+    QVERIFY2(sim.consumePendingGpuDeposits().empty(),
+             "Pending deposit queue/carry should be drained by the CPU handoff flush");
+    QVERIFY2(std::abs(sim.bufferedSlideMass() - 0.25f) <= 1e-5f,
+             "Pending deposit flush must not disturb parked slide-tail mass");
+    QVERIFY(sim.clumps().empty());
+    QVERIFY(!sim.surfaces()[0].heights.empty());
+
+    // Full texture invalidation bumps every surface revision and marks accumulation dirty.
+    std::vector<uint32_t> revisionsBefore;
+    revisionsBefore.reserve(sim.surfaces().size());
+    for (const AccumSurface &s : sim.surfaces()) {
+        revisionsBefore.push_back(s.textureRevision);
+    }
+    (void)sim.consumeAccumulationDirty();
+    sim.markAllSurfaceTexturesDirty();
+    for (size_t i = 0; i < sim.surfaces().size(); ++i) {
+        QCOMPARE(sim.surfaces()[i].textureRevision, revisionsBefore[i] + 1u);
+    }
+    QVERIFY(sim.accumulationDirty());
+
+    // Particle readback restores GPU particle state into the CPU pool and resyncs instances.
+    const int activeCount = sim.activeParticleCount();
+    QVERIFY(activeCount > 0);
+    std::vector<GpuParticleData> pool = sim.exportGpuParticlePool();
+    QVERIFY(static_cast<int>(pool.size()) >= activeCount);
+    pool[0].x = 123.5f;
+    pool[0].y = 234.5f;
+    pool[0].vx = -45.0f;
+    pool[0].vy = 67.0f;
+    pool[0].phase = 4.0f;
+    sim.importGpuParticlePool(pool, activeCount);
+    const std::vector<GpuParticleData> imported = sim.exportGpuParticlePool();
+    QVERIFY(std::abs(imported[0].x - 123.5f) < 1e-4f);
+    QVERIFY(std::abs(imported[0].y - 234.5f) < 1e-4f);
+    QVERIFY(std::abs(imported[0].vx + 45.0f) < 1e-4f);
+    QVERIFY(std::abs(imported[0].vy - 67.0f) < 1e-4f);
+    QVERIFY(std::abs(imported[0].phase - 4.0f) < 1e-4f);
+    QCOMPARE(sim.activeParticleCount(), activeCount);
+    QVERIFY(!sim.instances().empty());
+    QVERIFY(std::abs(sim.instances()[0].x - 123.5f) < 1e-4f);
+
+    sim.setComputeMode(false);
+    QVERIFY(!sim.isComputeMode());
+    QVERIFY(sim.accumulationDirty());
+    qInfo().noquote() << QStringLiteral("compute->CPU handoff: heightDelta=%1 deposits=%2 "
+                                        "tailBuffered=%3 particles=%4")
+                             .arg(afterFlush - beforeFlush, 0, 'f', 3)
+                             .arg(expectedDepositMass, 0, 'f', 3)
+                             .arg(sim.bufferedSlideMass(), 0, 'f', 3)
+                             .arg(activeCount);
+}
+
+void TestLinuxSnow::testComputeClippedEdgeLossEmission()
+{
+    auto makeConfig = [](bool slideEnabled) {
+        SnowConfig cfg;
+        cfg.flakeDensity = 100;
+        cfg.fallSpeed = 0.2f;
+        cfg.windStrength = 0.0f;
+        cfg.autoGustsEnabled = false;
+        cfg.meltRate = 0.0f;
+        cfg.mouseRepulsionForce = 0.0f;
+        cfg.cursorAccumulationEnabled = false;
+        cfg.cursorShoveEnabled = false;
+        cfg.iciclesEnabled = false;
+        cfg.reindeerEnabled = false;
+        cfg.windowSnowEnabled = true;
+        cfg.windowShakeAvalanche = false;
+        cfg.windowSlideEnabled = slideEnabled;
+        cfg.windowSlideScale = 1.0f;
+        cfg.accumulationHeightLimit = 24.0f;
+        return cfg;
+    };
+    auto makeWindow = []() {
+        WindowSurfaceInfo w;
+        w.id = QStringLiteral("clip-win");
+        w.rect = QRectF(100.0, 200.0, 400.0, 200.0);
+        w.stackingOrder = 1;
+        return w;
+    };
+    auto seedWindowRow = [](SnowSimulation &sim) {
+        const int bins = static_cast<int>(sim.surfaces()[1].heights.size());
+        std::vector<float> seed(static_cast<size_t>(bins), 2.0f);
+        sim.syncGpuHeights(1, seed.data(), bins);
+        return bins;
+    };
+
+    // Slide on: clipped-off left columns become falling clumps (mass = 50 clipped bins * 2 px).
+    {
+        SnowSimulation sim;
+        sim.setSeed(8881u);
+        sim.resize(QRectF(0.0, 0.0, 1920.0, 1080.0));
+        sim.applyConfig(makeConfig(true));
+        sim.setComputeMode(true);
+        WindowSurfaceInfo win = makeWindow();
+        sim.setWindowsGlobal({win});
+        sim.clearAccumulation();
+        QCOMPARE(seedWindowRow(sim), 200);
+
+        // Shift the window off the left edge: clipBinOffset goes 0 -> 50, clipping 50 source bins.
+        win.rect = QRectF(-100.0, 200.0, 400.0, 200.0);
+        sim.setWindowsGlobal({win});
+        QCOMPARE(static_cast<int>(sim.surfaces()[1].heights.size()), 150);
+        const int newBins = static_cast<int>(sim.surfaces()[1].heights.size());
+        QVERIFY2(sim.clumps().empty() && std::abs(sim.totalClumpMassSpawned()) <= 1e-6f,
+                 "Compute mode setWindowsGlobal must not spawn CPU resample-loss clumps");
+        QVERIFY(std::abs(sim.bufferedSlideMass()) <= 1e-6f);
+
+        const float leftLossPx = 50.0f * 2.0f;
+        sim.routeGpuClippedEdgeLoss(1, newBins, leftLossPx, 0.0f);
+        double clumpMass = 0.0;
+        for (const SnowClump &c : sim.clumps()) {
+            clumpMass += static_cast<double>(c.mass);
+        }
+        QVERIFY2(!sim.clumps().empty(), "Clipped edge loss did not emit slide clumps");
+        const double accounted = clumpMass + static_cast<double>(sim.bufferedSlideMass());
+        QVERIFY2(std::abs(accounted - static_cast<double>(leftLossPx)) <= 1e-2,
+                 qPrintable(QStringLiteral("Clipped edge loss not conserved: clumps=%1 buffered=%2 "
+                                           "expected=%3")
+                                .arg(clumpMass, 0, 'f', 3)
+                                .arg(sim.bufferedSlideMass(), 0, 'f', 3)
+                                .arg(leftLossPx, 0, 'f', 3)));
+        qInfo().noquote() << QStringLiteral("clipped edge slide-on: clumps=%1 clumpMass=%2 buffered=%3")
+                                 .arg(sim.clumps().size())
+                                 .arg(clumpMass, 0, 'f', 3)
+                                 .arg(sim.bufferedSlideMass(), 0, 'f', 3);
+    }
+
+    // Slide off: clipped-off columns queue bottom-row GPU deposits without spawning clumps.
+    {
+        SnowSimulation sim;
+        sim.setSeed(8882u);
+        sim.resize(QRectF(0.0, 0.0, 1920.0, 1080.0));
+        sim.applyConfig(makeConfig(false));
+        sim.setComputeMode(true);
+        WindowSurfaceInfo win = makeWindow();
+        sim.setWindowsGlobal({win});
+        sim.clearAccumulation();
+        QCOMPARE(seedWindowRow(sim), 200);
+        const double bottomBefore = [&]() {
+            double sum = 0.0;
+            for (float h : sim.surfaces()[0].heights) {
+                sum += static_cast<double>(h);
+            }
+            return sum;
+        }();
+
+        win.rect = QRectF(-100.0, 200.0, 400.0, 200.0);
+        sim.setWindowsGlobal({win});
+        const int newBins = static_cast<int>(sim.surfaces()[1].heights.size());
+        QCOMPARE(newBins, 150);
+        QVERIFY2(sim.clumps().empty() && std::abs(sim.totalClumpMassSpawned()) <= 1e-6f,
+                 "Compute mode setWindowsGlobal must not spawn CPU slide-off loss deposits");
+        const double bottomAfterMove = [&]() {
+            double sum = 0.0;
+            for (float h : sim.surfaces()[0].heights) {
+                sum += static_cast<double>(h);
+            }
+            return sum;
+        }();
+        QVERIFY(std::abs(bottomAfterMove - bottomBefore) <= 1e-4);
+
+        sim.routeGpuClippedEdgeLoss(1, newBins, 100.0f, 40.0f);
+        QVERIFY2(sim.clumps().empty(), "Slide-off clipped edge loss must not spawn clumps");
+        const std::vector<PendingGpuDeposit> queued = sim.consumePendingGpuDeposits();
+        QVERIFY(!queued.empty());
+        double queuedMass = 0.0;
+        for (const PendingGpuDeposit &dep : queued) {
+            QCOMPARE(dep.row, 0);
+            queuedMass += static_cast<double>(dep.fixedAmount) * 0.001;
+        }
+        QVERIFY2(std::abs(queuedMass - 140.0) <= 1e-3,
+                 qPrintable(QStringLiteral("Slide-off clipped edge deposits mismatch: mass=%1 expected=140")
+                                .arg(queuedMass, 0, 'f', 4)));
+        QVERIFY(std::abs(sim.bufferedSlideMass()) <= 1e-6f);
+        qInfo().noquote() << QStringLiteral("clipped edge slide-off: queuedEntries=%1 queuedMass=%2")
+                                 .arg(queued.size())
+                                 .arg(queuedMass, 0, 'f', 3);
+    }
+}
+
+void TestLinuxSnow::testPausedAccumDoesNotAdvanceMeltOrDrift()
+{
+    // Shared compute-mode accumulation clock rule: a paused frame contributes zero
+    // accumulation dt even if an interval accumulated before pausing, so the accum shader
+    // gets uDt == 0 (no drift/melt while paused).
+    QCOMPARE(SnowSimulation::resolveComputeAccumDt(true, 0.10f, 0.016f), 0.0f);
+    QCOMPARE(SnowSimulation::resolveComputeAccumDt(true, 0.0f, 0.016f), 0.0f);
+    QCOMPARE(SnowSimulation::resolveComputeAccumDt(true, 0.10f, 0.0f), 0.0f);
+    QVERIFY(std::abs(SnowSimulation::resolveComputeAccumDt(false, 0.05f, 0.016f) - 0.05f) < 1e-6f);
+    QVERIFY(std::abs(SnowSimulation::resolveComputeAccumDt(false, 0.0f, 0.016f) - 0.016f) < 1e-6f);
+    QCOMPARE(SnowSimulation::resolveComputeAccumDt(false, 0.0f, 0.0f), 0.0f);
+
+    // CPU-side pause sanity: a zero-dt step must not advance time or melt/drift heights.
+    SnowSimulation sim;
+    sim.setSeed(9091u);
+    sim.resize(QRectF(0.0, 0.0, 1920.0, 1080.0));
+    SnowConfig cfg;
+    cfg.flakeDensity = 100;
+    cfg.fallSpeed = 0.2f;
+    cfg.windStrength = 80.0f;
+    cfg.autoGustsEnabled = false;
+    cfg.meltRate = 20.0f;
+    cfg.mouseRepulsionForce = 0.0f;
+    cfg.cursorAccumulationEnabled = false;
+    cfg.cursorShoveEnabled = false;
+    cfg.iciclesEnabled = false;
+    cfg.reindeerEnabled = false;
+    cfg.windowSnowEnabled = true;
+    cfg.accumulationHeightLimit = 24.0f;
+    sim.applyConfig(cfg);
+    sim.setComputeMode(true);
+    sim.clearAccumulation();
+    const int bottomBins = static_cast<int>(sim.surfaces()[0].heights.size());
+    std::vector<float> seed(static_cast<size_t>(bottomBins), 4.0f);
+    sim.syncGpuHeights(0, seed.data(), bottomBins);
+    const float timeBefore = sim.elapsedTime();
+    const std::vector<float> heightsBefore = sim.surfaces()[0].heights;
+    const GlobalSleighState sleigh{};
+    sim.step(0.0f, sleigh);
+    sim.stepGpuAux(0.0f, sleigh);
+    QCOMPARE(sim.elapsedTime(), timeBefore);
+    QCOMPARE(sim.surfaces()[0].heights, heightsBefore);
+}
+
+void TestLinuxSnow::testCarveCraterClearsHasSnowWhenEmpty()
+{
+    SnowSimulation sim;
+    sim.setSeed(9191u);
+    sim.resize(QRectF(0.0, 0.0, 1920.0, 1080.0));
+    SnowConfig cfg;
+    cfg.flakeDensity = 100;
+    cfg.fallSpeed = 0.2f;
+    cfg.windStrength = 0.0f;
+    cfg.autoGustsEnabled = false;
+    cfg.meltRate = 0.0f;
+    cfg.mouseRepulsionForce = 0.0f;
+    cfg.cursorAccumulationEnabled = false;
+    cfg.cursorShoveEnabled = false;
+    cfg.iciclesEnabled = false;
+    cfg.reindeerEnabled = false;
+    cfg.windowSnowEnabled = true;
+    cfg.windowShakeAvalanche = false;
+    cfg.windowSlideEnabled = false;
+    cfg.accumulationHeightLimit = 24.0f;
+    cfg.snowballEnabled = true;
+    cfg.snowballScale = 1.0f;
+    cfg.snowballThrowSpeed = 1.0f;
+    cfg.snowballCooldownMs = 400;
+    cfg.snowballArmTimeoutSec = 10;
+    sim.applyConfig(cfg);
+
+    WindowSurfaceInfo win;
+    win.id = QStringLiteral("crater-hassnow-win");
+    win.rect = QRectF(400.0, 300.0, 24.0, 100.0);
+    win.stackingOrder = 1;
+    sim.setWindowsGlobal({win});
+    QVERIFY(sim.surfaces().size() >= 2);
+    const int windowBins = static_cast<int>(sim.surfaces()[1].heights.size());
+    QVERIFY(windowBins >= 2);
+    QCOMPARE(sim.surfaces()[1].localY, 300.0f);
+    const float localTop = sim.surfaces()[1].localY;
+    std::vector<float> seed(static_cast<size_t>(windowBins), 0.015f);
+    sim.syncGpuHeights(1, seed.data(), windowBins);
+    QVERIFY(sim.surfaces()[1].hasSnow);
+
+    SnowballLaunch launch;
+    launch.valid = true;
+    launch.x = 412.0f;
+    launch.y = localTop - 100.0f;
+    launch.vx = 0.0f;
+    launch.vy = 0.0f;
+    launch.radius = 48.0f;
+    QVERIFY(sim.throwSnowball(launch));
+
+    const GlobalSleighState sleigh{};
+    constexpr float kDt = 1.0f / 120.0f;
+    for (int i = 0; i < 600 && !sim.snowballs().empty(); ++i) {
+        sim.stepGpuAux(kDt, sleigh);
+    }
+    QVERIFY2(sim.snowballs().empty(), "Snowball did not impact the window within budget");
+    QVERIFY(sim.totalSnowballCraterMass() > 0.0f);
+    bool anySnow = false;
+    for (float h : sim.surfaces()[1].heights) {
+        if (h > 0.01f) {
+            anySnow = true;
+            break;
+        }
+    }
+    QVERIFY2(!anySnow, "Crater carve should leave every carved bin below the hasSnow threshold");
+    QVERIFY2(!sim.surfaces()[1].hasSnow,
+             "carveCrater must clear hasSnow when all snow was removed from the row");
+}
+
+void TestLinuxSnow::testComputeModeIcicleGateTreatsWindowAsSnowy()
+{
+    SnowConfig cfg;
+    cfg.flakeDensity = 100;
+    cfg.fallSpeed = 0.2f;
+    cfg.windStrength = 0.0f;
+    cfg.autoGustsEnabled = false;
+    cfg.meltRate = 0.0f;
+    cfg.mouseRepulsionForce = 0.0f;
+    cfg.cursorAccumulationEnabled = false;
+    cfg.cursorShoveEnabled = false;
+    cfg.iciclesEnabled = true;
+    cfg.windowIciclesEnabled = true;
+    cfg.reindeerEnabled = false;
+    cfg.windowSnowEnabled = true;
+    cfg.windowShakeAvalanche = false;
+    cfg.accumulationHeightLimit = 24.0f;
+
+    auto makeSim = [&](bool computeMode) {
+        auto sim = std::make_unique<SnowSimulation>();
+        sim->setSeed(9292u);
+        sim->resize(QRectF(0.0, 0.0, 1920.0, 1080.0));
+        sim->applyConfig(cfg);
+        sim->setComputeMode(computeMode);
+        WindowSurfaceInfo win;
+        win.id = QStringLiteral("icicle-gate-win");
+        win.rect = QRectF(300.0, 240.0, 400.0, 200.0);
+        win.stackingOrder = 1;
+        sim->setWindowsGlobal({win});
+        sim->clearAccumulation();
+        return sim;
+    };
+    const GlobalSleighState sleigh{};
+    auto gpuSim = makeSim(true);
+    QVERIFY(!gpuSim->surfaces()[1].hasSnow);
+    gpuSim->stepGpuAux(0.05f, sleigh);
+    QVERIFY2(gpuSim->surfaces()[1].icicleGrowth > 0.0f,
+             "Compute-mode icicle growth must treat windows as snowy even when CPU hasSnow is stale");
+
+    auto cpuSim = makeSim(false);
+    QVERIFY(!cpuSim->surfaces()[1].hasSnow);
+    cpuSim->stepGpuAux(0.05f, sleigh);
+    QVERIFY2(cpuSim->surfaces()[1].icicleGrowth <= 1e-6f,
+             "CPU-mode icicle gate must remain dependent on hasSnow");
 }
 
 int main(int argc, char **argv)
