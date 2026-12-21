@@ -736,15 +736,10 @@ void SettingsDialog::buildPerfSystemPage(QVBoxLayout *catPerfSystem)
                       m_matchHzBtn->setAutoDefault(false);
                       m_matchHzBtn->setDefault(false);
                       connect(m_matchHzBtn, &QPushButton::clicked, this, [this]() {
-                          int snapped = 0;
-                          if (m_recommendedHz > 0) {
-                              if (m_recommendedHz <= 65) snapped = 60;
-                              else if (m_recommendedHz <= 95) snapped = 90;
-                              else if (m_recommendedHz <= 125) snapped = 120;
-                              else if (m_recommendedHz <= 155) snapped = 144;
-                              else snapped = 240;
-                          }
-                          m_config.maxFps = snapped;
+                          // Set the display's exact refresh rate, clamped to the valid
+                          // cap range, instead of snapping to the nearest preset value
+                          // (a 165 Hz display should set 165, not 240).
+                          m_config.maxFps = std::clamp(m_recommendedHz, 30, 240);
                           syncWidgetsFromConfig();
                           Q_EMIT configChanged(m_config);
                       });

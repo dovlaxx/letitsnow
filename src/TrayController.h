@@ -57,5 +57,7 @@ private:
     QAction *m_vsyncAction = nullptr;
     QAction *m_perfDebugAction = nullptr;
     QActionGroup *m_fpsGroup = nullptr;
+    QMenu *m_fpsMenu = nullptr;
+    QAction *m_fpsCustomAction = nullptr;
     QMenu *m_customPresetsMenu = nullptr;
 };

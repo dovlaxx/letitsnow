@@ -121,6 +121,7 @@ TrayController::TrayController(QObject *parent)
     connect(m_perfDebugAction, &QAction::toggled, this, &TrayController::perfDebugToggled);
 
     QMenu *fpsMenu = quickMenu->addMenu(QStringLiteral("FPS Cap"));
+    m_fpsMenu = fpsMenu;
     m_fpsGroup = new QActionGroup(fpsMenu);
     m_fpsGroup->setExclusive(true);
     const std::array<std::pair<const char *, int>, 6> fpsChoices = {{
@@ -276,6 +277,36 @@ void TrayController::syncConfig(const SnowConfig &config)
     }
     if (m_fpsGroup) {
         const QSignalBlocker b(m_fpsGroup);
+        // A config cap outside the preset list (clamp allows 30-240) gets a dynamic
+        // "Custom (N FPS)" action so the tray reflects and can re-emit the exact value
+        // instead of showing no checked entry.
+        static constexpr std::array<int, 6> kPresetCaps = {0, 60, 90, 120, 144, 240};
+        const bool isPresetCap = std::find(kPresetCaps.begin(), kPresetCaps.end(), config.maxFps)
+                                 != kPresetCaps.end();
+        if (!isPresetCap && config.maxFps > 0) {
+            if (!m_fpsCustomAction && m_fpsMenu) {
+                m_fpsCustomAction = m_fpsMenu->addAction(QString());
+                m_fpsCustomAction->setCheckable(true);
+                m_fpsGroup->addAction(m_fpsCustomAction);
+                connect(m_fpsCustomAction, &QAction::triggered, this, [this]() {
+                    if (m_fpsCustomAction) {
+                        Q_EMIT maxFpsSelected(m_fpsCustomAction->data().toInt());
+                    }
+                });
+            }
+            if (m_fpsCustomAction) {
+                m_fpsCustomAction->setText(
+                    QStringLiteral("Custom (%1 FPS)").arg(config.maxFps));
+                m_fpsCustomAction->setData(config.maxFps);
+            }
+        } else if (m_fpsCustomAction) {
+            if (m_fpsMenu) {
+                m_fpsMenu->removeAction(m_fpsCustomAction);
+            }
+            m_fpsGroup->removeAction(m_fpsCustomAction);
+            m_fpsCustomAction->deleteLater();
+            m_fpsCustomAction = nullptr;
+        }
         for (QAction *act : m_fpsGroup->actions()) {
             act->setChecked(act->data().toInt() == config.maxFps);
         }

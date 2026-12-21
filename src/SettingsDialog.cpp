@@ -1656,7 +1656,24 @@ void SettingsDialog::syncWidgetsFromConfig()
     }
     if (m_maxFpsCombo) {
         const int idx = m_maxFpsCombo->findData(m_config.maxFps);
-        m_maxFpsCombo->setCurrentIndex(idx >= 0 ? idx : 0);
+        if (idx >= 0) {
+            m_maxFpsCombo->setCurrentIndex(idx);
+        } else if (m_config.maxFps > 0) {
+            // Arbitrary caps (clamp allows 30-240) keep a dynamic "Custom" entry so
+            // sync no longer collapses them to "Screen Refresh Rate" (0), which the
+            // next edit would then persist.
+            for (int i = m_maxFpsCombo->count() - 1; i >= 0; --i) {
+                const int v = m_maxFpsCombo->itemData(i).toInt();
+                if (v != 0 && v != 60 && v != 90 && v != 120 && v != 144 && v != 240) {
+                    m_maxFpsCombo->removeItem(i);
+                }
+            }
+            m_maxFpsCombo->addItem(QStringLiteral("Custom (%1 FPS)").arg(m_config.maxFps),
+                                   m_config.maxFps);
+            m_maxFpsCombo->setCurrentIndex(m_maxFpsCombo->count() - 1);
+        } else {
+            m_maxFpsCombo->setCurrentIndex(0);
+        }
     }
     if (m_vsyncCheck) {
         m_vsyncCheck->setChecked(m_config.vsyncEnabled);
