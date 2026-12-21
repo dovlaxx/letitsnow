@@ -1,5 +1,10 @@
 build*/
 .cache/
+compile_commands.json
+.idea/
+.vscode/
+*.log
+*.swp
 *.user
 packaging/pkg/
 packaging/src/
