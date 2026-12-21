@@ -2710,26 +2710,10 @@ void OverlayWindow::paintGL()
             simNs += std::max<qint64>(0, compTotalNs - accumNs - iciclesNs - sleighNs - snowNs);
         }
         if (!ok) {
-            m_useComputePath = false;
-            m_simulation.setComputeMode(false);
-            if (m_computeHeightTex) {
-                glDeleteTextures(1, &m_computeHeightTex);
-                m_computeHeightTex = 0;
-            }
-            m_computeHeightTexWidth = 0;
-            m_computeBackend->destroy();
-            m_computeBackend.reset();
-            if (!m_paused) {
-                const float simDt = (dt <= 0.0f) ? 0.008f : dt;
-                const int cpuSubsteps =
-                    std::clamp(static_cast<int>(std::ceil(simDt / 0.017f)), 1, 6);
-                const float cpuSubstepDt = simDt / static_cast<float>(cpuSubsteps);
-                t0 = perfDbg ? m_frameTimer.nsecsElapsed() : 0;
-                for (int sub = 0; sub < cpuSubsteps; ++sub) {
-                    m_simulation.step(cpuSubstepDt, m_sleigh);
-                }
-                if (perfDbg) simNs += m_frameTimer.nsecsElapsed() - t0;
-            }
+            abandonComputeBackend(true);
+            // Verification failed after stepAndDraw() already advanced time/gusts/gifts/
+            // clumps/snowballs through stepGpuAux(); skip the CPU step for this frame so the
+            // fallback does not double-advance the simulation.
             renderCpuSnowAndMid();
         } else if (!sleighVisible) {
             t0 = perfDbg ? m_frameTimer.nsecsElapsed() : 0;
@@ -3107,8 +3091,13 @@ void OverlayWindow::destroyGLResources()
     }
     m_computeHeightTexWidth = 0;
     m_heightTexWidth = 0;
+    m_lastSurfaceLayoutRevision = 0;
+    m_lastVisibilityRevision = 0;
+    m_uploadedRowRevisions.fill(0);
+    m_lastAccumSurfCount = 0;
 
     if (m_computeBackend) {
+        m_computeBackend->readbackToSimulation(m_simulation);
         m_computeBackend->destroy();
         m_computeBackend.reset();
     }
@@ -3153,6 +3142,31 @@ void OverlayWindow::destroyGLResources()
     m_glInitialized = false;
 }
 
+void OverlayWindow::abandonComputeBackend(bool readbackSimulation)
+{
+    if (m_computeBackend) {
+        if (readbackSimulation) {
+            m_computeBackend->readbackToSimulation(m_simulation);
+        }
+        m_computeBackend->destroy();
+        m_computeBackend.reset();
+    }
+    if (m_computeHeightTex) {
+        glDeleteTextures(1, &m_computeHeightTex);
+        m_computeHeightTex = 0;
+    }
+    m_computeHeightTexWidth = 0;
+    m_useComputePath = false;
+    m_simulation.setComputeMode(false);
+    // Force the CPU accumulation texture to do a full row re-upload: heights/deposits were
+    // just reconciled from the GPU, so incremental revision gating would otherwise leave
+    // stale rows on screen.
+    m_lastSurfaceLayoutRevision = 0;
+    m_lastVisibilityRevision = 0;
+    m_uploadedRowRevisions.fill(0);
+    m_simulation.markAllSurfaceTexturesDirty();
+}
+
 void OverlayWindow::syncComputeMode(bool emitAlways)
 {
     if (!context() || !context()->isValid()) {
@@ -3173,17 +3187,7 @@ void OverlayWindow::syncComputeMode(bool emitAlways)
             m_computeBackend.reset();
         }
     } else if (!wantCompute && m_useComputePath) {
-        if (m_computeHeightTex) {
-            glDeleteTextures(1, &m_computeHeightTex);
-            m_computeHeightTex = 0;
-        }
-        m_computeHeightTexWidth = 0;
-        if (m_computeBackend) {
-            m_computeBackend->destroy();
-            m_computeBackend.reset();
-        }
-        m_useComputePath = false;
-        m_simulation.setComputeMode(false);
+        abandonComputeBackend(true);
     }
 
     if (emitAlways || prevCompute != m_useComputePath) {

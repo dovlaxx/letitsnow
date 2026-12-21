@@ -84,6 +84,7 @@ bool GpuComputeBackend::initialize(GLuint quadVbo)
 
     m_active = true;
     m_firstDispatched = false;
+    m_hasShaderWrites = false;
     m_verified = false;
     m_forceImageStore = true;
     m_fxRingIdx = 0;
@@ -92,6 +93,7 @@ bool GpuComputeBackend::initialize(GLuint quadVbo)
     m_particleCount = 0;
     m_activeParticleCount = 0;
     m_surfaceCount = 0;
+    m_heightTexWidth = 0;
     m_frameCounter = 0;
     m_simStepRevision = 0;
     m_lastAccumLimit = -1.0f;
@@ -105,6 +107,10 @@ bool GpuComputeBackend::initialize(GLuint quadVbo)
     m_visSlotLayoutRevision.fill(0);
     m_trackedRows.clear();
     m_prevTrackedRows.clear();
+    m_trackedRowsLayoutRev = 0;
+    m_prevRowByIdCache.clear();
+    m_prevRowCacheLayoutRev = 0;
+    m_prevRowCacheValid = false;
     return true;
 }
 
@@ -131,6 +137,7 @@ void GpuComputeBackend::destroy()
     m_accumProgram.reset();
     m_active = false;
     m_firstDispatched = false;
+    m_hasShaderWrites = false;
     m_verified = false;
     m_forceImageStore = true;
     m_fxRingIdx = 0;
@@ -139,6 +146,7 @@ void GpuComputeBackend::destroy()
     m_particleCount = 0;
     m_activeParticleCount = 0;
     m_surfaceCount = 0;
+    m_heightTexWidth = 0;
     m_frameCounter = 0;
     m_simStepRevision = 0;
     m_lastAccumLimit = -1.0f;
@@ -152,6 +160,10 @@ void GpuComputeBackend::destroy()
     m_visSlotLayoutRevision.fill(0);
     m_trackedRows.clear();
     m_prevTrackedRows.clear();
+    m_trackedRowsLayoutRev = 0;
+    m_prevRowByIdCache.clear();
+    m_prevRowCacheLayoutRev = 0;
+    m_prevRowCacheValid = false;
 }
 
 bool GpuComputeBackend::isVboSlotSynced(GLuint vbo) const
@@ -197,22 +209,26 @@ void GpuComputeBackend::invalidateVboSlot(GLuint vbo)
 }
 
 void GpuComputeBackend::syncSurfaceBuffers(bool forceClearAccum,
-                                           const SnowSimulation &simulation,
+                                           SnowSimulation &simulation,
                                            GLuint &heightTex,
                                            int &heightTexWidth)
 {
     const int texW = simulation.maxBins();
     const int texH = SnowSimulation::kMaxSurfaces;
     const bool sizeChanged = (texW != heightTexWidth || heightTex == 0);
+    m_heightTexWidth = texW;
     bool emittedBufferBarrier = false;
     auto ensureComputeToBufferUpdateBarrier = [&]() {
-        if (m_firstDispatched && !emittedBufferBarrier) {
+        if (m_hasShaderWrites && !emittedBufferBarrier) {
             glMemoryBarrier(GL_BUFFER_UPDATE_BARRIER_BIT);
             emittedBufferBarrier = true;
         }
     };
 
     if (sizeChanged) {
+        // All storage buffers were recreated; prior shader writes are gone.
+        m_hasShaderWrites = false;
+        m_prevRowCacheValid = false;
         m_accumDtAccum = 0.0f;
         heightTexWidth = texW;
 
@@ -317,22 +333,28 @@ void GpuComputeBackend::syncSurfaceBuffers(bool forceClearAccum,
     m_trackedRows.assign(static_cast<size_t>(texH), TrackedSurfaceRow{});
 
     bool anyRowNeedsBackup = false;
-    QHash<QString, int> prevRowById;
     if (canPreserveRows) {
-        prevRowById.reserve(texH);
-        for (int pr = 1; pr < texH; ++pr) {
-            const QString &pid = m_prevTrackedRows[static_cast<size_t>(pr)].id;
-            if (!pid.isEmpty() && !prevRowById.contains(pid)) {
-                prevRowById.insert(pid, pr);
+        // Cache the previous-row id map across geometry-only surface updates (fast-path
+        // drags reuse the same layout revision); it is rebuilt only when the layout changes.
+        if (!m_prevRowCacheValid || m_prevRowCacheLayoutRev != m_trackedRowsLayoutRev) {
+            m_prevRowByIdCache.clear();
+            m_prevRowByIdCache.reserve(texH);
+            for (int pr = 1; pr < texH; ++pr) {
+                const QString &pid = m_prevTrackedRows[static_cast<size_t>(pr)].id;
+                if (!pid.isEmpty() && !m_prevRowByIdCache.contains(pid)) {
+                    m_prevRowByIdCache.insert(pid, pr);
+                }
             }
+            m_prevRowCacheLayoutRev = m_trackedRowsLayoutRev;
+            m_prevRowCacheValid = true;
         }
         for (int row = 1; row < m_surfaceCount; ++row) {
             const AccumSurface &s = surfaces[static_cast<size_t>(row)];
             if (s.id.isEmpty()) {
                 continue;
             }
-            const auto it = prevRowById.constFind(s.id);
-            if (it == prevRowById.constEnd()) {
+            const auto it = m_prevRowByIdCache.constFind(s.id);
+            if (it == m_prevRowByIdCache.constEnd()) {
                 continue;
             }
             const int prevRow = it.value();
@@ -344,7 +366,9 @@ void GpuComputeBackend::syncSurfaceBuffers(bool forceClearAccum,
             const bool resized =
                 (std::abs(s.unclippedWidth - prev.unclippedWidth) >= 1.0f) &&
                 prev.bins > 1 && s.heights.size() > 1;
-            if (remapped || shifted || resized) {
+            const bool binTailClipped =
+                std::min<int>(texW, static_cast<int>(s.heights.size())) < prev.bins;
+            if (remapped || shifted || resized || binTailClipped) {
                 anyRowNeedsBackup = true;
                 break;
             }
@@ -411,8 +435,8 @@ void GpuComputeBackend::syncSurfaceBuffers(bool forceClearAccum,
             if (canPreserveRows) {
                 int prevRow = -1;
                 if (!newRow.id.isEmpty()) {
-                    const auto it = prevRowById.constFind(newRow.id);
-                    if (it != prevRowById.constEnd()) {
+                    const auto it = m_prevRowByIdCache.constFind(newRow.id);
+                    if (it != m_prevRowByIdCache.constEnd()) {
                         prevRow = it.value();
                     }
                 }
@@ -447,7 +471,7 @@ void GpuComputeBackend::syncSurfaceBuffers(bool forceClearAccum,
                         const int dstLimit = std::min(texW, newRow.bins);
                         const int dstStart = std::max(0, -binShift);
                         const int srcStart = std::max(0, binShift);
-                        const int copyCount = std::min(dstLimit - dstStart, srcLimit - srcStart);
+                        const int copyCount = std::max(0, std::min(dstLimit - dstStart, srcLimit - srcStart));
 
                         if (copyCount > 0) {
                             const GLintptr srcDep = static_cast<GLintptr>(
@@ -475,6 +499,11 @@ void GpuComputeBackend::syncSurfaceBuffers(bool forceClearAccum,
                             glBindBuffer(GL_COPY_READ_BUFFER, 0);
                             glBindBuffer(GL_COPY_WRITE_BUFFER, 0);
                         }
+                        // Source bins clipped off by the layout shift are not copied into the
+                        // destination row; route their height + deposit mass to slide/clumps
+                        // (slide on) or the bottom-row deposits (slide off).
+                        routeClipLossFromBackup(row, newRow.bins, prevRow, prev.bins, srcStart,
+                                                copyCount, texW, simulation);
                         m_forceImageStore = true;
                     } else if (newRow.bins < prev.bins) {
                         // Window shrank in place: clear stale tail bins beyond newRow.bins
@@ -499,6 +528,10 @@ void GpuComputeBackend::syncSurfaceBuffers(bool forceClearAccum,
                                                  GL_RG, GL_FLOAT, nullptr);
                             m_forceImageStore = true;
                         }
+                        const int srcLimit = std::min(texW, prev.bins);
+                        const int copyCount = std::min(srcLimit, newRow.bins);
+                        routeClipLossFromBackup(row, newRow.bins, prevRow, prev.bins, 0,
+                                                copyCount, texW, simulation);
                     }
                 } else if (m_prevTrackedRows[static_cast<size_t>(row)].id != newRow.id) {
                     ensureComputeToBufferUpdateBarrier();
@@ -550,7 +583,218 @@ void GpuComputeBackend::syncSurfaceBuffers(bool forceClearAccum,
         m_visSlotRevision[activeSurfSlot] = m_visUploadRevision;
         m_visSlotLayoutRevision[activeSurfSlot] = m_visUploadLayoutRevision;
     }
+    m_trackedRowsLayoutRev = curLayoutRev;
+    if (!m_prevRowCacheValid || m_prevRowCacheLayoutRev != curLayoutRev) {
+        m_prevRowByIdCache.clear();
+        m_prevRowByIdCache.reserve(texH);
+        for (int pr = 1; pr < texH; ++pr) {
+            const QString &pid = m_trackedRows[static_cast<size_t>(pr)].id;
+            if (!pid.isEmpty() && !m_prevRowByIdCache.contains(pid)) {
+                m_prevRowByIdCache.insert(pid, pr);
+            }
+        }
+        m_prevRowCacheLayoutRev = curLayoutRev;
+        m_prevRowCacheValid = true;
+    }
     glBindBuffer(GL_SHADER_STORAGE_BUFFER, 0);
+}
+
+int GpuComputeBackend::gpuRowForSurface(const SnowSimulation &simulation, int cpuRow) const
+{
+    const auto &surfs = simulation.surfaces();
+    if (cpuRow < 0 || cpuRow >= static_cast<int>(surfs.size())) {
+        return -1;
+    }
+    if (cpuRow == 0) {
+        return (m_surfaceCount > 0) ? 0 : -1;
+    }
+    const AccumSurface &s = surfs[static_cast<size_t>(cpuRow)];
+    if (s.id.isEmpty()) {
+        return (cpuRow < m_surfaceCount) ? cpuRow : -1;
+    }
+    for (int r = 1; r < m_surfaceCount && r < static_cast<int>(m_trackedRows.size()); ++r) {
+        if (m_trackedRows[static_cast<size_t>(r)].id == s.id) {
+            return r;
+        }
+    }
+    return -1;
+}
+
+void GpuComputeBackend::drainSlideEventTail(SnowSimulation &simulation, int heightTexWidth)
+{
+    if (m_depositSbo == 0 || heightTexWidth <= 0) {
+        return;
+    }
+    const int slideEventOffset = heightTexWidth * static_cast<int>(SnowSimulation::kMaxSurfaces);
+    // Bounded readback of the slide event tail (<= ~800 bytes). Always drained and zeroed
+    // regardless of windowSlideEnabled so a mid-run toggle never leaves stale events to
+    // replay later; the simulation routes drained mass to taskbar snow when slide-off is
+    // disabled.
+    glMemoryBarrier(GL_BUFFER_UPDATE_BARRIER_BIT);
+    std::array<uint32_t, SnowSimulation::kSlideEventTailWords> tail{};
+    const GLintptr tailOffset =
+        static_cast<GLintptr>(static_cast<size_t>(slideEventOffset) * sizeof(uint32_t));
+    glBindBuffer(GL_SHADER_STORAGE_BUFFER, m_depositSbo);
+    glGetBufferSubData(GL_SHADER_STORAGE_BUFFER,
+                       tailOffset,
+                       static_cast<GLsizeiptr>(tail.size() * sizeof(uint32_t)),
+                       tail.data());
+    const uint32_t zeroSlideWord = 0u;
+    const GLintptr countOffset =
+        static_cast<GLintptr>(static_cast<size_t>(slideEventOffset) * sizeof(uint32_t));
+    const GLintptr overflowOffset =
+        static_cast<GLintptr>((static_cast<size_t>(slideEventOffset) + 1 +
+                               SnowSimulation::kMaxSnowClumps * 3) *
+                              sizeof(uint32_t));
+    glBufferSubData(GL_SHADER_STORAGE_BUFFER, countOffset, sizeof(uint32_t), &zeroSlideWord);
+    glBufferSubData(GL_SHADER_STORAGE_BUFFER, overflowOffset, sizeof(uint32_t), &zeroSlideWord);
+    glBindBuffer(GL_SHADER_STORAGE_BUFFER, 0);
+    const uint32_t rawCount =
+        std::min<uint32_t>(tail[0], static_cast<uint32_t>(SnowSimulation::kMaxSnowClumps));
+    std::vector<GpuSlideEvent> events;
+    events.reserve(rawCount);
+    for (uint32_t i = 0; i < rawCount; ++i) {
+        const size_t base = 1 + static_cast<size_t>(i) * 3;
+        const uint32_t row = tail[base + 0];
+        const uint32_t bin = tail[base + 1];
+        const float massPx = static_cast<float>(tail[base + 2]) * 0.001f;
+        if (massPx > 0.0f) {
+            events.push_back(GpuSlideEvent{static_cast<int>(row), static_cast<int>(bin), massPx});
+        }
+    }
+    const float overflowMass =
+        static_cast<float>(tail[1 + SnowSimulation::kMaxSnowClumps * 3]) * 0.001f;
+    if (!events.empty() || overflowMass > 0.0f) {
+        simulation.applyGpuSlideEvents(events, overflowMass);
+    }
+}
+
+void GpuComputeBackend::routeClipLossFromBackup(int row,
+                                                int newBins,
+                                                int prevRow,
+                                                int prevBins,
+                                                int srcStart,
+                                                int copyCount,
+                                                int texW,
+                                                SnowSimulation &simulation)
+{
+    if (row <= 0 || prevRow <= 0 || texW <= 0 || newBins <= 0 ||
+        m_heightBackupSbo == 0 || m_depositBackupSbo == 0) {
+        return;
+    }
+    const int srcLimit = std::min(texW, prevBins);
+    if (srcLimit <= 0) {
+        return;
+    }
+    const int leftEnd = std::clamp(srcStart, 0, srcLimit);
+    const int copied = std::max(0, copyCount);
+    const int rightStart = std::clamp(srcStart + copied, 0, srcLimit);
+    if (leftEnd <= 0 && rightStart >= srcLimit) {
+        return;
+    }
+    if (m_hasShaderWrites) {
+        glMemoryBarrier(GL_BUFFER_UPDATE_BARRIER_BIT);
+    }
+    m_clipHeightScratch.resize(static_cast<size_t>(texW) * 2);
+    m_clipDepositScratch.resize(static_cast<size_t>(texW));
+    const size_t rowBaseDep = static_cast<size_t>(prevRow) * static_cast<size_t>(texW);
+    glBindBuffer(GL_SHADER_STORAGE_BUFFER, m_heightBackupSbo);
+    glGetBufferSubData(GL_SHADER_STORAGE_BUFFER,
+                       static_cast<GLintptr>(rowBaseDep * 2 * sizeof(float)),
+                       static_cast<GLsizeiptr>(static_cast<size_t>(texW) * 2 * sizeof(float)),
+                       m_clipHeightScratch.data());
+    glBindBuffer(GL_SHADER_STORAGE_BUFFER, m_depositBackupSbo);
+    glGetBufferSubData(GL_SHADER_STORAGE_BUFFER,
+                       static_cast<GLintptr>(rowBaseDep * sizeof(uint32_t)),
+                       static_cast<GLsizeiptr>(static_cast<size_t>(texW) * sizeof(uint32_t)),
+                       m_clipDepositScratch.data());
+    glBindBuffer(GL_SHADER_STORAGE_BUFFER, 0);
+
+    double leftMass = 0.0;
+    double rightMass = 0.0;
+    auto addBin = [&](int b, double &acc) {
+        if (b < 0 || b >= srcLimit) {
+            return;
+        }
+        const size_t idx = static_cast<size_t>(b);
+        const float h = std::max(0.0f, m_clipHeightScratch[idx * 2]);
+        acc += static_cast<double>(h) +
+               static_cast<double>(m_clipDepositScratch[idx]) * 0.001;
+    };
+    for (int b = 0; b < leftEnd; ++b) {
+        addBin(b, leftMass);
+    }
+    for (int b = rightStart; b < srcLimit; ++b) {
+        addBin(b, rightMass);
+    }
+    if (leftMass > 1e-5 || rightMass > 1e-5) {
+        simulation.routeGpuClippedEdgeLoss(row, newBins, static_cast<float>(leftMass),
+                                           static_cast<float>(rightMass));
+    }
+}
+
+void GpuComputeBackend::readbackToSimulation(SnowSimulation &simulation)
+{
+    glMemoryBarrier(GL_BUFFER_UPDATE_BARRIER_BIT);
+    const int texW = (m_heightTexWidth > 0) ? m_heightTexWidth : simulation.maxBins();
+    const uint32_t cpuNewerRows = simulation.consumeGpuHeightWriteMask();
+
+    if (m_heightSbo != 0 && texW > 0 && m_surfaceCount > 0) {
+        const size_t readCells = static_cast<size_t>(m_surfaceCount) * static_cast<size_t>(texW);
+        m_avalancheReadbackScratch.assign(readCells * 2, 0.0f);
+        glBindBuffer(GL_SHADER_STORAGE_BUFFER, m_heightSbo);
+        glGetBufferSubData(GL_SHADER_STORAGE_BUFFER,
+                           0,
+                           static_cast<GLsizeiptr>(readCells * 2 * sizeof(float)),
+                           m_avalancheReadbackScratch.data());
+        glBindBuffer(GL_SHADER_STORAGE_BUFFER, 0);
+        const int surfaceCount = std::min<int>(m_surfaceCount,
+                                               static_cast<int>(simulation.surfaces().size()));
+        for (int i = 0; i < surfaceCount; ++i) {
+            if (i < 32 && ((cpuNewerRows >> static_cast<uint32_t>(i)) & 1u) != 0u) {
+                continue;
+            }
+            const int gpuRow = gpuRowForSurface(simulation, i);
+            if (gpuRow < 0 || gpuRow >= m_surfaceCount) {
+                continue;
+            }
+            const AccumSurface &surf = simulation.surfaces()[static_cast<size_t>(i)];
+            const int bins = std::min<int>(texW, static_cast<int>(surf.heights.size()));
+            if (bins <= 0) {
+                continue;
+            }
+            m_avalancheHeightsScratch.resize(static_cast<size_t>(bins));
+            const size_t rowBase = static_cast<size_t>(gpuRow) * static_cast<size_t>(texW) * 2;
+            for (int b = 0; b < bins; ++b) {
+                m_avalancheHeightsScratch[static_cast<size_t>(b)] =
+                    m_avalancheReadbackScratch[rowBase + static_cast<size_t>(b) * 2];
+            }
+            simulation.syncGpuHeights(i, m_avalancheHeightsScratch.data(), bins);
+        }
+    }
+
+    drainSlideEventTail(simulation, texW);
+    simulation.flushPendingGpuDepositsToCpu();
+
+    if (m_particleSbo != 0 && m_particleCount > 0) {
+        std::vector<GpuParticleData> particles(static_cast<size_t>(m_particleCount));
+        glBindBuffer(GL_SHADER_STORAGE_BUFFER, m_particleSbo);
+        glGetBufferSubData(GL_SHADER_STORAGE_BUFFER,
+                           0,
+                           static_cast<GLsizeiptr>(particles.size() * sizeof(GpuParticleData)),
+                           particles.data());
+        glBindBuffer(GL_SHADER_STORAGE_BUFFER, 0);
+        const int activeCount =
+            (m_activeParticleCount >= 0) ? m_activeParticleCount : simulation.activeParticleCount();
+        simulation.importGpuParticlePool(particles, activeCount);
+    }
+
+    // Clear any remaining compute-only per-surface intents so re-enabling compute later does
+    // not replay stale avalanches/drag-shed requests.
+    std::array<float, SnowSimulation::kMaxSurfaces> discardedShed{};
+    simulation.consumeGpuAvalancheMask();
+    simulation.consumeGpuDragShed(discardedShed);
+    simulation.markAllSurfaceTexturesDirty();
 }
 
 bool GpuComputeBackend::stepAndDraw(float dt,
@@ -575,57 +819,131 @@ bool GpuComputeBackend::stepAndDraw(float dt,
     }
 
     const float clampedDt = (dt > 0.0f) ? std::min(dt, 0.1f) : 0.0f;
+    if (paused) {
+        // Entering/maintaining pause discards any pending accumulation interval so a paused
+        // overlay never dispatches drift/melt with stale cursor timing.
+        m_accumDtAccum = 0.0f;
+    }
     const float stepDt = (!paused && clampedDt > 0.0f) ? clampedDt : 0.0f;
     const int simSubsteps = (stepDt > 0.0f) ? std::clamp(substeps, 1, 6) : 1;
     const float simSubstepDt = (stepDt > 0.0f) ? (stepDt / static_cast<float>(simSubsteps)) : 0.0f;
     const float startShaderTime = simulation.shaderTime();
-    if (!paused && clampedDt > 0.0f) {
-        auto gpuRowForSurface = [this](int cpuRow, const AccumSurface &s) -> int {
-            if (cpuRow == 0) {
-                return (m_surfaceCount > 0) ? 0 : -1;
-            }
-            if (!m_firstDispatched || s.id.isEmpty()) {
-                return (cpuRow < m_surfaceCount) ? cpuRow : -1;
-            }
-            for (int r = 1; r < m_surfaceCount && r < static_cast<int>(m_trackedRows.size()); ++r) {
-                if (m_trackedRows[static_cast<size_t>(r)].id == s.id) {
-                    return r;
-                }
-            }
-            return -1;
-        };
 
+    // Sync surface layout/move changes before any height readback or aux advance: CPU heights
+    // are resampled by setWindowsGlobal(), so m_trackedRows/m_surfaceCount must match the new
+    // layout before compute-mode readback maps rows by id.
+    const bool clearRequested = simulation.consumeClearAccumRequested();
+    if (clearRequested) {
+        m_accumDtAccum = 0.0f;
+    }
+    if (simulation.consumeSurfacesDirty() || clearRequested ||
+        heightTexWidth != simulation.maxBins() || heightTex == 0) {
+        syncSurfaceBuffers(clearRequested, simulation, heightTex, heightTexWidth);
+    }
+
+    if (m_lastWindowSnowEnabled && !config.windowSnowEnabled && heightTexWidth > 0 &&
+        m_depositSbo != 0 && m_heightSbo != 0) {
+        if (m_hasShaderWrites) {
+            glMemoryBarrier(GL_BUFFER_UPDATE_BARRIER_BIT);
+        }
+        const auto &surfs = simulation.surfaces();
+        const int clearRows = std::min<int>(m_surfaceCount, static_cast<int>(surfs.size()));
+        for (int row = 1; row < clearRows; ++row) {
+            if (surfs[static_cast<size_t>(row)].kind != SurfaceKind::Window) {
+                continue;
+            }
+            const GLintptr rowOffDep =
+                static_cast<GLintptr>(static_cast<size_t>(row) * static_cast<size_t>(heightTexWidth) * sizeof(uint32_t));
+            const GLintptr rowOffH =
+                static_cast<GLintptr>(static_cast<size_t>(row) * static_cast<size_t>(heightTexWidth) * 2 * sizeof(float));
+            glBindBuffer(GL_SHADER_STORAGE_BUFFER, m_depositSbo);
+            glClearBufferSubData(GL_SHADER_STORAGE_BUFFER, GL_R32UI, rowOffDep,
+                                 static_cast<GLsizeiptr>(static_cast<size_t>(heightTexWidth) * sizeof(uint32_t)),
+                                 GL_RED_INTEGER, GL_UNSIGNED_INT, nullptr);
+            glBindBuffer(GL_SHADER_STORAGE_BUFFER, m_heightSbo);
+            glClearBufferSubData(GL_SHADER_STORAGE_BUFFER, GL_RG32F, rowOffH,
+                                 static_cast<GLsizeiptr>(static_cast<size_t>(heightTexWidth) * 2 * sizeof(float)),
+                                 GL_RG, GL_FLOAT, nullptr);
+            m_forceImageStore = true;
+        }
+        glBindBuffer(GL_SHADER_STORAGE_BUFFER, 0);
+    }
+    m_lastWindowSnowEnabled = config.windowSnowEnabled;
+
+    if (!paused && clampedDt > 0.0f) {
         const bool needHeightSync =
             !simulation.snowballs().empty() || !simulation.clumps().empty();
-        if (needHeightSync && m_firstDispatched && heightTexWidth > 0 && m_heightSbo != 0 && m_surfaceCount > 0) {
-            const size_t readCells =
-                static_cast<size_t>(m_surfaceCount) * static_cast<size_t>(heightTexWidth);
-            m_avalancheReadbackScratch.resize(readCells * 2);
-            glMemoryBarrier(GL_BUFFER_UPDATE_BARRIER_BIT);
-            glBindBuffer(GL_SHADER_STORAGE_BUFFER, m_heightSbo);
-            glGetBufferSubData(GL_SHADER_STORAGE_BUFFER,
-                               0,
-                               static_cast<GLsizeiptr>(readCells * 2 * sizeof(float)),
-                               m_avalancheReadbackScratch.data());
-            glBindBuffer(GL_SHADER_STORAGE_BUFFER, 0);
-
+        if (needHeightSync && m_hasShaderWrites && heightTexWidth > 0 && m_heightSbo != 0 &&
+            m_surfaceCount > 0) {
+            // Only rows horizontally overlapped by an active clump/snowball can be touched by
+            // CPU-side clump landing or snowball cratering this frame; read just those rows.
             const auto &surfs = simulation.surfaces();
-            for (size_t i = 0; i < surfs.size(); ++i) {
-                const int gpuRow = gpuRowForSurface(static_cast<int>(i), surfs[i]);
-                if (gpuRow < 0 || gpuRow >= m_surfaceCount) {
-                    continue;
+            std::array<bool, SnowSimulation::kMaxSurfaces> rowNeeded{};
+            auto markSpan = [&](float x, float margin, int excludeSurface) {
+                for (int i = 0; i < static_cast<int>(surfs.size()) &&
+                                i < SnowSimulation::kMaxSurfaces;
+                     ++i) {
+                    if (i == excludeSurface) {
+                        continue;
+                    }
+                    const AccumSurface &s = surfs[static_cast<size_t>(i)];
+                    if (x + margin < s.localX || x - margin > s.localX + s.width) {
+                        continue;
+                    }
+                    const int gpuRow = gpuRowForSurface(simulation, i);
+                    if (gpuRow >= 0 && gpuRow < m_surfaceCount &&
+                        gpuRow < SnowSimulation::kMaxSurfaces) {
+                        rowNeeded[static_cast<size_t>(gpuRow)] = true;
+                    }
                 }
-                const int bins = std::min<int>(heightTexWidth, static_cast<int>(surfs[i].heights.size()));
-                if (bins <= 0) {
-                    continue;
+            };
+            for (const SnowClump &c : simulation.clumps()) {
+                const float margin =
+                    (std::abs(c.vx) + 300.0f) * stepDt + 96.0f;
+                markSpan(c.x, margin, c.sourceSurface);
+            }
+            for (const Snowball &b : simulation.snowballs()) {
+                const float margin =
+                    (std::abs(b.vx) + 300.0f) * stepDt + b.radius * 2.0f + 96.0f;
+                markSpan(b.x, margin, -1);
+            }
+            bool anyNeeded = false;
+            for (int r = 0; r < m_surfaceCount && r < SnowSimulation::kMaxSurfaces; ++r) {
+                anyNeeded = anyNeeded || rowNeeded[static_cast<size_t>(r)];
+            }
+            if (anyNeeded) {
+                glMemoryBarrier(GL_BUFFER_UPDATE_BARRIER_BIT);
+                glBindBuffer(GL_SHADER_STORAGE_BUFFER, m_heightSbo);
+                for (size_t i = 0; i < surfs.size(); ++i) {
+                    const int gpuRow = gpuRowForSurface(simulation, static_cast<int>(i));
+                    if (gpuRow < 0 || gpuRow >= m_surfaceCount ||
+                        gpuRow >= SnowSimulation::kMaxSurfaces ||
+                        !rowNeeded[static_cast<size_t>(gpuRow)]) {
+                        continue;
+                    }
+                    const int bins = std::min<int>(heightTexWidth,
+                                                   static_cast<int>(surfs[i].heights.size()));
+                    if (bins <= 0) {
+                        continue;
+                    }
+                    m_avalancheReadbackScratch.resize(static_cast<size_t>(bins) * 2);
+                    const GLintptr rowOffH = static_cast<GLintptr>(
+                        static_cast<size_t>(gpuRow) * static_cast<size_t>(heightTexWidth) * 2 *
+                        sizeof(float));
+                    glGetBufferSubData(GL_SHADER_STORAGE_BUFFER,
+                                       rowOffH,
+                                       static_cast<GLsizeiptr>(static_cast<size_t>(bins) * 2 *
+                                                               sizeof(float)),
+                                       m_avalancheReadbackScratch.data());
+                    m_avalancheHeightsScratch.resize(static_cast<size_t>(bins));
+                    for (int b = 0; b < bins; ++b) {
+                        m_avalancheHeightsScratch[static_cast<size_t>(b)] =
+                            m_avalancheReadbackScratch[static_cast<size_t>(b) * 2];
+                    }
+                    simulation.syncGpuHeights(static_cast<int>(i),
+                                              m_avalancheHeightsScratch.data(), bins);
                 }
-                m_avalancheHeightsScratch.resize(static_cast<size_t>(bins));
-                const size_t rowBase = static_cast<size_t>(gpuRow) * static_cast<size_t>(heightTexWidth) * 2;
-                for (int b = 0; b < bins; ++b) {
-                    m_avalancheHeightsScratch[static_cast<size_t>(b)] =
-                        m_avalancheReadbackScratch[rowBase + static_cast<size_t>(b) * 2];
-                }
-                simulation.syncGpuHeights(static_cast<int>(i), m_avalancheHeightsScratch.data(), bins);
+                glBindBuffer(GL_SHADER_STORAGE_BUFFER, 0);
             }
         }
 
@@ -643,7 +961,7 @@ bool GpuComputeBackend::stepAndDraw(float dt,
                 if (((craterRows >> static_cast<uint32_t>(i)) & 1u) == 0u) {
                     continue;
                 }
-                const int gpuRow = gpuRowForSurface(static_cast<int>(i), surfs[i]);
+                const int gpuRow = gpuRowForSurface(simulation, static_cast<int>(i));
                 if (gpuRow < 0 || gpuRow >= m_surfaceCount) {
                     continue;
                 }
@@ -663,6 +981,12 @@ bool GpuComputeBackend::stepAndDraw(float dt,
             }
             glBindBuffer(GL_SHADER_STORAGE_BUFFER, 0);
         }
+    }
+
+    // Aux-step side effects (e.g. cursor-cap surface creation/removal) may mark surfaces dirty
+    // again; sync them before dispatch so the GPU sees the same layout as the CPU this frame.
+    if (simulation.consumeSurfacesDirty()) {
+        syncSurfaceBuffers(false, simulation, heightTex, heightTexWidth);
     }
 
     if (simulation.consumeParticlePoolDirty()) {
@@ -706,15 +1030,6 @@ bool GpuComputeBackend::stepAndDraw(float dt,
         invalidateVboSlot(instanceVboSlot);
     }
 
-    const bool clearRequested = simulation.consumeClearAccumRequested();
-    if (clearRequested) {
-        m_accumDtAccum = 0.0f;
-    }
-    if (simulation.consumeSurfacesDirty() || clearRequested ||
-        heightTexWidth != simulation.maxBins() || heightTex == 0) {
-        syncSurfaceBuffers(clearRequested, simulation, heightTex, heightTexWidth);
-    }
-
     if (m_lastAccumLimit >= 0.0f &&
         std::abs(config.accumulationHeightLimit - m_lastAccumLimit) > 0.01f) {
         m_forceImageStore = true;
@@ -726,35 +1041,6 @@ bool GpuComputeBackend::stepAndDraw(float dt,
         ++m_simStepRevision;
         m_vboSlotSync.fill(VboSlotSync{});
     }
-
-    if (m_lastWindowSnowEnabled && !config.windowSnowEnabled && heightTexWidth > 0 &&
-        m_depositSbo != 0 && m_heightSbo != 0) {
-        if (m_firstDispatched) {
-            glMemoryBarrier(GL_BUFFER_UPDATE_BARRIER_BIT);
-        }
-        const auto &surfs = simulation.surfaces();
-        const int clearRows = std::min<int>(m_surfaceCount, static_cast<int>(surfs.size()));
-        for (int row = 1; row < clearRows; ++row) {
-            if (surfs[static_cast<size_t>(row)].kind != SurfaceKind::Window) {
-                continue;
-            }
-            const GLintptr rowOffDep =
-                static_cast<GLintptr>(static_cast<size_t>(row) * static_cast<size_t>(heightTexWidth) * sizeof(uint32_t));
-            const GLintptr rowOffH =
-                static_cast<GLintptr>(static_cast<size_t>(row) * static_cast<size_t>(heightTexWidth) * 2 * sizeof(float));
-            glBindBuffer(GL_SHADER_STORAGE_BUFFER, m_depositSbo);
-            glClearBufferSubData(GL_SHADER_STORAGE_BUFFER, GL_R32UI, rowOffDep,
-                                 static_cast<GLsizeiptr>(static_cast<size_t>(heightTexWidth) * sizeof(uint32_t)),
-                                 GL_RED_INTEGER, GL_UNSIGNED_INT, nullptr);
-            glBindBuffer(GL_SHADER_STORAGE_BUFFER, m_heightSbo);
-            glClearBufferSubData(GL_SHADER_STORAGE_BUFFER, GL_RG32F, rowOffH,
-                                 static_cast<GLsizeiptr>(static_cast<size_t>(heightTexWidth) * 2 * sizeof(float)),
-                                 GL_RG, GL_FLOAT, nullptr);
-            m_forceImageStore = true;
-        }
-        glBindBuffer(GL_SHADER_STORAGE_BUFFER, 0);
-    }
-    m_lastWindowSnowEnabled = config.windowSnowEnabled;
 
     const bool canAccum = (config.accumulationHeightLimit > 0.5f && m_surfaceCount > 0 && heightTex != 0);
     uint32_t avalancheBits = 0u;
@@ -897,6 +1183,7 @@ bool GpuComputeBackend::stepAndDraw(float dt,
             }
             markVboSlotSynced(instanceVboSlot, m_simStepRevision);
             m_firstDispatched = true;
+            m_hasShaderWrites = true;
 
             if (runAccum) {
                 glMemoryBarrier(GL_SHADER_STORAGE_BARRIER_BIT);
@@ -906,7 +1193,7 @@ bool GpuComputeBackend::stepAndDraw(float dt,
 
         if (runAccum) {
             if (avalancheBits != 0u && heightTexWidth > 0 && m_heightSbo != 0) {
-                if (m_firstDispatched) {
+                if (m_hasShaderWrites) {
                     glMemoryBarrier(GL_BUFFER_UPDATE_BARRIER_BIT);
                 }
                 const auto &surfs = simulation.surfaces();
@@ -938,7 +1225,8 @@ bool GpuComputeBackend::stepAndDraw(float dt,
                 }
             }
 
-            const float accumDt = (m_accumDtAccum > 0.0f) ? m_accumDtAccum : stepDt;
+            const float accumDt =
+                SnowSimulation::resolveComputeAccumDt(paused, m_accumDtAccum, stepDt);
             glBindImageTexture(0, heightTex, 0, GL_FALSE, 0, GL_WRITE_ONLY, GL_RG32F);
             recordStageErr("accumBindImage");
 
@@ -1041,52 +1329,13 @@ bool GpuComputeBackend::stepAndDraw(float dt,
             m_accumProgram->release();
             m_forceImageStore = false;
             m_accumDtAccum = 0.0f;
+            m_hasShaderWrites = true;
 
             glBindImageTexture(0, 0, 0, GL_FALSE, 0, GL_READ_ONLY, GL_RG32F);
             recordStageErr("accumUnbindImage");
 
             if (m_depositSbo != 0 && heightTexWidth > 0) {
-                // Bounded once-per-accum-frame readback of the slide event tail (<= ~800 bytes).
-                // Always drained and zeroed regardless of windowSlideEnabled so a mid-run
-                // toggle never leaves stale events to replay later; the simulation routes
-                // drained mass to taskbar snow when slide-off is disabled.
-                glMemoryBarrier(GL_BUFFER_UPDATE_BARRIER_BIT);
-                std::array<uint32_t, SnowSimulation::kSlideEventTailWords> tail{};
-                const GLintptr tailOffset =
-                    static_cast<GLintptr>(static_cast<size_t>(slideEventOffset) * sizeof(uint32_t));
-                glBindBuffer(GL_SHADER_STORAGE_BUFFER, m_depositSbo);
-                glGetBufferSubData(GL_SHADER_STORAGE_BUFFER,
-                                   tailOffset,
-                                   static_cast<GLsizeiptr>(tail.size() * sizeof(uint32_t)),
-                                   tail.data());
-                const uint32_t zeroSlideWord = 0u;
-                const GLintptr countOffset =
-                    static_cast<GLintptr>(static_cast<size_t>(slideEventOffset) * sizeof(uint32_t));
-                const GLintptr overflowOffset =
-                    static_cast<GLintptr>((static_cast<size_t>(slideEventOffset) + 1 +
-                                           SnowSimulation::kMaxSnowClumps * 3) *
-                                          sizeof(uint32_t));
-                glBufferSubData(GL_SHADER_STORAGE_BUFFER, countOffset, sizeof(uint32_t), &zeroSlideWord);
-                glBufferSubData(GL_SHADER_STORAGE_BUFFER, overflowOffset, sizeof(uint32_t), &zeroSlideWord);
-                glBindBuffer(GL_SHADER_STORAGE_BUFFER, 0);
-                const uint32_t rawCount =
-                    std::min<uint32_t>(tail[0], static_cast<uint32_t>(SnowSimulation::kMaxSnowClumps));
-                std::vector<GpuSlideEvent> events;
-                events.reserve(rawCount);
-                for (uint32_t i = 0; i < rawCount; ++i) {
-                    const size_t base = 1 + static_cast<size_t>(i) * 3;
-                    const uint32_t row = tail[base + 0];
-                    const uint32_t bin = tail[base + 1];
-                    const float massPx = static_cast<float>(tail[base + 2]) * 0.001f;
-                    if (massPx > 0.0f) {
-                        events.push_back(GpuSlideEvent{static_cast<int>(row), static_cast<int>(bin), massPx});
-                    }
-                }
-                const float overflowMass =
-                    static_cast<float>(tail[1 + SnowSimulation::kMaxSnowClumps * 3]) * 0.001f;
-                if (!events.empty() || overflowMass > 0.0f) {
-                    simulation.applyGpuSlideEvents(events, overflowMass);
-                }
+                drainSlideEventTail(simulation, heightTexWidth);
             }
         }
 

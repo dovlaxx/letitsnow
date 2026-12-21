@@ -135,6 +135,7 @@ private:
     void updateFpsCapRamp(float dt);
     int effectiveFpsCap() const;
     void syncComputeMode(bool emitAlways = true);
+    void abandonComputeBackend(bool readbackSimulation);
     void renderFrameNoVsync();
     void resetPerfStats();
     void reportGlFailure(const QString &reason);
