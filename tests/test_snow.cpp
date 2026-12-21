@@ -7076,7 +7076,8 @@ void TestLinuxSnow::testSnowballComputeAndHorizontalDragParity()
     QVERIFY(src.contains(QStringLiteral("0.0068")));
     QVERIFY(src.contains(QStringLiteral("0.36")));
     QVERIFY(src.contains(QStringLiteral("0.15")));
-    QVERIFY(src.contains(QStringLiteral("0.96")));
+    // Drift conservation: 2% loss during gusts, 4% while calm (mirrors CPU relaxSurfaces).
+    QVERIFY(src.contains(QStringLiteral("gustActive ? 0.98 : 0.96")));
 }
 
 void TestLinuxSnow::testConfigLimitsMatchHistoricalBounds()
@@ -8176,7 +8177,7 @@ void TestLinuxSnow::testDepositShareConservationCpu()
                         : 1.0f;
                 const float surfLimit = cfg.accumulationHeightLimit;
                 if (s.heights[static_cast<size_t>(bin)] < surfLimit) {
-                    matchedGain = (0.75 + 0.55 * preP.depth) * roleBoost;
+                    matchedGain = (1.00 + 0.75 * preP.depth) * roleBoost;
                 }
                 const int kernelOffsets[5] = {-2, -1, 0, 1, 2};
                 double skipped = 0.0;

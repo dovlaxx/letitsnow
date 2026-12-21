@@ -2833,7 +2833,7 @@ bool SnowSimulation::tryDepositFlake(const Particle &p, float prevY)
                 } else if (isCursorCap) {
                     roleBoost = 2.0f;
                 }
-                const float gain = (0.75f + 0.55f * p.depth) * roleBoost *
+                const float gain = (1.00f + 0.75f * p.depth) * roleBoost *
                                    m_weatherModifiers.accumScale;
                 depositToSurface(surf, bin, gain, surfLimit);
             }
@@ -2915,7 +2915,7 @@ void SnowSimulation::relaxSurfaces(float dt)
         const float driftGain = gustActive ? 0.0068f : 0.0045f;
         const float driftRate = std::clamp(std::abs(wind) * driftGain * gustMult * dt, 0.0f, 0.36f);
         const float minDriftH = gustActive ? 0.15f : 0.60f;
-        const float conserveRatio = gustActive ? 0.96f : 0.92f;
+        const float conserveRatio = gustActive ? 0.98f : 0.96f;
         if (driftRate > 0.0005f) {
             auto driftInto = [&](int dstBin, int srcBin) {
                 const float shifted = surf.heights[srcBin] * driftRate;

@@ -279,7 +279,7 @@ void main()
                 if (h < surfLimit) {
                     float roleBoost = isBottom ? 1.0 : (isCursorCap ? 2.0 : uWindowDepositBoost);
                     float accumScale = (uAccumScale > 0.0) ? uAccumScale : 1.0;
-                    float gain = (0.75 + 0.55 * depth) * roleBoost * accumScale * 1000.0;
+                    float gain = (1.00 + 0.75 * depth) * roleBoost * accumScale * 1000.0;
                     int base = s * uMaxBins;
                     bool isWindowSurf = !isBottom && !isCursorCap;
                     if (!isWindowSurf) {

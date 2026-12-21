@@ -291,7 +291,7 @@ void main()
             float driftGain = gustActive ? 0.0068 : 0.0045;
             float driftRate = clamp(abs(wind) * driftGain * gustMult * uDt, 0.0, 0.36);
             float minDriftH = gustActive ? 0.15 : 0.60;
-            float conserveRatio = gustActive ? 0.96 : 0.92;
+            float conserveRatio = gustActive ? 0.98 : 0.96;
             if (driftRate > 0.0005 && vis > 0.5) {
                 if (wind > 0.0) {
                     if (bin > 0 && surfaceVis[idx - 1] > 0.5) {
