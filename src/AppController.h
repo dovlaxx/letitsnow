@@ -24,8 +24,13 @@
 #include <QScreen>
 #include <QTimer>
 #include <QVariantMap>
+#include <QVector>
+#include <functional>
 #include <memory>
 #include <vector>
+
+class QDBusInterface;
+class QDBusServiceWatcher;
 
 class AppController : public QObject
 {
@@ -53,6 +58,7 @@ private Q_SLOTS:
     void setManualPaused(bool paused);
     void onScreenLockChanged(bool locked);
     void onActiveWindowRectChanged(const QString &resourceClass, bool isFullScreen, const QRectF &rect);
+    void onFullscreenWindowsChanged(const QVector<QRectF> &rects);
     void onUPowerPropertiesChanged(const QString &iface, const QVariantMap &changed, const QStringList &invalidated);
     void onPowerProfilesChanged(const QString &iface, const QVariantMap &changed, const QStringList &invalidated);
     void onGameModePropertiesChanged(const QString &iface, const QVariantMap &changed, const QStringList &invalidated);
@@ -75,16 +81,21 @@ private:
     void syncSnowballConfigToController();
     void advanceSnowballArmClock();
     void applyWeatherPresetMerged(const SnowConfig &preset);
+    QString applyPresetByName(const QString &name);
     SnowConfig effectiveOverlayConfig() const;
     void createOverlayForScreen(QScreen *screen);
     void setupFileWatchers();
     void setupPowerAndGameModeMonitors();
     void configureWeatherService();
     void applyRealWeatherToOverlays();
+    void setupKWinServiceWatcher();
     void ensureKWinBridgeLoaded();
+    void loadRuntimeKWinScriptAttempt();
+    void startLoadedKWinScript(int scriptId);
     void unloadDynamicKWinBridge();
     void applyPowerProfileToOverlays();
     void evaluateMediaAutoPause();
+    bool isFullscreenCoveredForScreen(const QRectF &screenGeo) const;
     bool isOverlaySuppressed(const OverlayWindow *overlay) const;
     bool isSeasonallySuppressed() const;
     void syncScheduleTimer();
@@ -136,6 +147,7 @@ private:
     QString m_activeWindowClass;
     bool m_activeWindowFullScreen = false;
     QRectF m_activeWindowRect;
+    QVector<QRectF> m_fullscreenWindowRects;
     QList<QRegularExpression> m_excludedRegexes;
     QList<QRegularExpression> m_dimmedRegexes;
 
@@ -153,6 +165,17 @@ private:
     QElapsedTimer m_lastSelfSaveTimer;
     bool m_dynamicallyLoadedKWinScript = false;
     int m_loadedKWinScriptId = -1;
+    QString m_runtimeKWinScriptPath;
+    QDBusInterface *m_kwinScriptingInterface = nullptr;
+    QDBusServiceWatcher *m_kwinServiceWatcher = nullptr;
+    bool m_kwinBridgeLoadInFlight = false;
+    int m_kwinLoadAttempt = 0;
+
+    // Test seam for D-Bus service registration failure handling; production
+    // uses DBusBridge::registerService() directly.
+    std::function<bool()> m_registerServiceOverride;
+    bool m_dbusServiceRegistered = false;
+    bool m_registerServiceAttempted = false;
 
     // Global reindeer/sleigh flight state across all monitors (analytical VSync evaluation)
     QTimer m_sleighWaitTimer;

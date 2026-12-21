@@ -46,13 +46,32 @@ public:
     static constexpr qsizetype kMaxCursorChars = 64;
     static constexpr int kMaxWindowCount = 128;
     static constexpr int kMaxDockCount = 32;
+    static constexpr double kMaxCoordinateAbs = 100000.0;
+    static constexpr double kMaxDimension = 50000.0;
+    static constexpr int kMaxStackingOrder = 100000;
+    static constexpr double kMaxCursorAbs = 1000000.0;
+    static constexpr qsizetype kMaxResourceClassChars = 128;
+    static constexpr qsizetype kMaxWindowIdChars = 128;
+    static constexpr qsizetype kMaxPresetNameChars = 64;
+    // The KWin bridge sends a keepalive forceResync every 30 s; 90 s (three missed
+    // keepalives) is treated as a disconnected/stale bridge.
+    static constexpr int kBridgeHeartbeatTimeoutMs = 90000;
 
     explicit DBusBridge(QObject *parent = nullptr);
 
     bool registerService();
     bool hasKWinBridgeTraffic() const { return m_hasTraffic; }
+    qint64 msSinceLastTraffic() const
+    {
+        return m_lastTrafficTimer.isValid() ? m_lastTrafficTimer.elapsed() : -1;
+    }
+    // Test/tuning seam for the heartbeat timer (defaults to kBridgeHeartbeatTimeoutMs).
+    void setBridgeHeartbeatTimeoutMs(int ms);
     void setTelemetryProvider(std::function<QString()> provider);
     void setDiagnosticsProvider(std::function<QString()> provider);
+    // Optional synchronous preset applier (used by AppController so the D-Bus
+    // applyPreset method can report validation errors back to CLI callers).
+    void setPresetHandler(std::function<QString(const QString &)> handler);
 
     // Call at the start of your render/physics tick to consume the newest D-Bus packet immediately
     void flushPendingUpdates();
@@ -77,7 +96,8 @@ public Q_SLOTS:
     void setSnowballArmed(bool armed);
     QString dumpTelemetrySnapshot();
     QString dumpDiagnostics();
-    void applyPreset(const QString &name);
+    // Returns an empty string on success or a human-readable error message.
+    QString applyPreset(const QString &name);
     void openSettings();
     void quit();
 
@@ -86,6 +106,7 @@ Q_SIGNALS:
     void windowsChanged(const QVector<WindowSurfaceInfo> &windows);
     void docksChanged(const QVector<QRectF> &docks);
     void activeWindowRectChanged(const QString &resourceClass, bool isFullScreen, const QRectF &rect);
+    void fullscreenWindowsChanged(const QVector<QRectF> &rects);
     void bridgeConnectedChanged(bool connected);
     void togglePauseRequested();
     void setPausedRequested(bool paused);
@@ -100,6 +121,7 @@ Q_SIGNALS:
 
 private:
     void markTrafficReceived();
+    void onBridgeHeartbeatTimeout();
     void warnRateLimited(const QString &message);
     void scheduleFlush();
     void flushCursor();
@@ -107,18 +129,26 @@ private:
     void flushDocks();
     void commitWindows(QVector<WindowSurfaceInfo> &&windows);
 
+    struct PendingWindowsUpdate {
+        QVector<WindowSurfaceInfo> windows;
+        QVector<QRectF> fullscreenRects;
+    };
+
     bool m_hasTraffic = false;
     QTimer m_flushTimer;
+    QTimer m_heartbeatTimer;
+    int m_bridgeHeartbeatTimeoutMs = kBridgeHeartbeatTimeoutMs;
+    QElapsedTimer m_lastTrafficTimer;
     QElapsedTimer m_limitWarnTimer;
 
     std::optional<QPointF> m_pendingCursorPos;
-    std::optional<QString> m_pendingWindowsJson;
-    bool m_pendingWindowsIsCompact = false;
-    std::optional<QString> m_pendingDocksJson;
+    std::optional<PendingWindowsUpdate> m_pendingWindows;
+    std::optional<QVector<QRectF>> m_pendingDocks;
 
     std::optional<QPointF> m_lastCursorPos;
     QVector<WindowSurfaceInfo> m_lastWindows;
     QVector<QRectF> m_lastDocks;
+    QVector<QRectF> m_lastFullscreenRects;
     QHash<QString, QRectF> m_prevWindowRects;
 
     QString m_lastActiveClass;
@@ -127,4 +157,5 @@ private:
     bool m_hasLastActive = false;
     std::function<QString()> m_telemetryProvider;
     std::function<QString()> m_diagnosticsProvider;
+    std::function<QString(const QString &)> m_presetHandler;
 };

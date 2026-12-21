@@ -525,11 +525,11 @@ void TestLinuxSnow::testDBusBridgeJsonAndControls()
     QSignalSpy winSpy(&bridge, &DBusBridge::windowsChanged);
     QSignalSpy connSpy(&bridge, &DBusBridge::bridgeConnectedChanged);
 
-    // Invalid JSON should still mark bridge traffic, but not emit windowsChanged
+    // Invalid JSON must not mark bridge traffic or emit windowsChanged
     bridge.updateWindowsJson(QStringLiteral("{not-an-array"));
-    QCOMPARE(connSpy.count(), 1);
+    QCOMPARE(connSpy.count(), 0);
     QCOMPARE(winSpy.count(), 0);
-    QVERIFY(bridge.hasKWinBridgeTraffic());
+    QVERIFY(!bridge.hasKWinBridgeTraffic());
 
     // Valid array with one tiny window (filtered) and two unsorted windows
     const QString json = QStringLiteral(R"([
@@ -538,6 +538,8 @@ void TestLinuxSnow::testDBusBridgeJsonAndControls()
         {"id":"bottom","x":100,"y":250,"w":600,"h":400,"stack":2}
     ])");
     bridge.updateWindowsJson(json);
+    QCOMPARE(connSpy.count(), 1);
+    QVERIFY(bridge.hasKWinBridgeTraffic());
     bridge.flushPendingUpdates();
     QCOMPARE(winSpy.count(), 1);
 

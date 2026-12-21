@@ -5,12 +5,17 @@
 
 #include <QAction>
 #include <QColor>
+#include <QDir>
+#include <QFile>
+#include <QFileInfo>
 #include <QGuiApplication>
 #include <QMenu>
 #include <QRectF>
+#include <QSaveFile>
 #include <QStandardPaths>
 #include <QSystemTrayIcon>
 #include <QtTest>
+#include <cmath>
 
 #include "TestEnvGuard.h"
 
@@ -224,6 +229,493 @@ private Q_SLOTS:
         QVERIFY(!icon->toolTip().contains(QStringLiteral("Error:")));
         QVERIFY(!icon->toolTip().contains(QStringLiteral("transient")));
         QCOMPARE(ctrl.m_gpuRendererInfo, QStringLiteral("Test Renderer — GL 3.3 CPU Sim"));
+    }
+
+    void testDbusActiveAndCursorValidation()
+    {
+        DBusBridge activeBridge;
+        QVector<QString> activeClasses;
+        QVector<bool> activeFs;
+        QVector<QRectF> activeRects;
+        QObject::connect(&activeBridge, &DBusBridge::activeWindowRectChanged, &activeBridge,
+                         [&](const QString &cls, bool fs, const QRectF &rect) {
+                             activeClasses.push_back(cls);
+                             activeFs.push_back(fs);
+                             activeRects.push_back(rect);
+                         });
+
+        activeBridge.updateActiveWindowRect(QStringLiteral("vlc"), true, 100, 50, 800, 600);
+        QCOMPARE(activeClasses.size(), 1);
+
+        activeBridge.updateActiveWindowRect(QString(129, QLatin1Char('a')), false, 0, 0, 800, 600);
+        activeBridge.updateActiveWindowRect(QStringLiteral("app"), false, 100001, 0, 800, 600);
+        activeBridge.updateActiveWindowRect(QStringLiteral("app"), false, 0, -100001, 800, 600);
+        activeBridge.updateActiveWindowRect(QStringLiteral("app"), false, 0, 0, 50001, 600);
+        activeBridge.updateActiveWindowRect(QStringLiteral("app"), false, 0, 0, 800, 50001);
+        activeBridge.updateActiveWindowRect(QStringLiteral("app"), false, 0, 0, -1, 600);
+        QCOMPARE(activeClasses.size(), 1);
+        QCOMPARE(activeClasses.first(), QStringLiteral("vlc"));
+        QCOMPARE(activeFs.first(), true);
+        QCOMPARE(activeRects.first(), QRectF(100, 50, 800, 600));
+
+        activeBridge.updateActiveWindowRect(QStringLiteral(""), false, 0, 0, 0, 0);
+        QCOMPARE(activeClasses.size(), 2);
+        QCOMPARE(activeClasses.last(), QStringLiteral(""));
+        QCOMPARE(activeFs.last(), false);
+        QCOMPARE(activeRects.last(), QRectF(0, 0, 0, 0));
+
+        DBusBridge cursorBridge;
+        QVector<QPointF> cursorPositions;
+        QObject::connect(&cursorBridge, &DBusBridge::cursorMoved, &cursorBridge,
+                         [&](const QPointF &pos) { cursorPositions.push_back(pos); });
+
+        cursorBridge.updateCursorPos(QStringLiteral("nan,10"));
+        cursorBridge.updateCursorPos(QStringLiteral("10,inf"));
+        cursorBridge.updateCursorPos(QStringLiteral("-inf,0"));
+        cursorBridge.updateCursorPos(QStringLiteral("1e7,0"));
+        cursorBridge.updateCursorPos(QStringLiteral("0,-1000001"));
+        cursorBridge.updateCursorPos(QString(65, QLatin1Char('1')));
+        cursorBridge.flushPendingUpdates();
+        QCOMPARE(cursorPositions.size(), 0);
+        QVERIFY(!cursorBridge.hasKWinBridgeTraffic());
+
+        cursorBridge.updateCursorPos(QStringLiteral("1000000,-1000000"));
+        cursorBridge.flushPendingUpdates();
+        QCOMPARE(cursorPositions.size(), 1);
+        QCOMPARE(cursorPositions.first(), QPointF(1000000.0, -1000000.0));
+        QVERIFY(cursorBridge.hasKWinBridgeTraffic());
+
+        cursorBridge.updateCursorPos(QStringLiteral("1000000.5,0"));
+        cursorBridge.flushPendingUpdates();
+        QCOMPARE(cursorPositions.size(), 1);
+    }
+
+    void testDbusCompactPayloadValidation()
+    {
+        DBusBridge bridge;
+        QVector<WindowSurfaceInfo> lastWindows;
+        QVector<QRectF> lastFullscreen;
+        int windowEmits = 0;
+        int fullscreenEmits = 0;
+        QObject::connect(&bridge, &DBusBridge::windowsChanged, &bridge,
+                         [&](const QVector<WindowSurfaceInfo> &windows) {
+                             lastWindows = windows;
+                             ++windowEmits;
+                         });
+        QObject::connect(&bridge, &DBusBridge::fullscreenWindowsChanged, &bridge,
+                         [&](const QVector<QRectF> &rects) {
+                             lastFullscreen = rects;
+                             ++fullscreenEmits;
+                         });
+
+        const QString oversizedId = QString(129, QLatin1Char('i'));
+        const QString oversizedClass = QString(129, QLatin1Char('c'));
+        const QString payload = QStringList{
+            QStringLiteral("win-ok\tkonsole\t10\t20\t800\t600\t1\t1\t0\t0"),
+            QStringLiteral("fs-ok\tvlc\t1920\t0\t1920\t1080\t2\t0\t0\t1"),
+            QStringLiteral("six\tapp\t10\t20\t300\t200"),
+            QStringLiteral("seven\tapp\t10\t20\t300\t200\t7"),
+            QStringLiteral("eight\tapp\t10\t20\t300\t200\t8\t0"),
+            QStringLiteral("nine\tapp\t10\t20\t300\t200\t9\t0\t1"),
+            QStringLiteral("ten\tapp\t10\t20\t300\t200\t10\t0\t1\t0"),
+            QStringLiteral("bad-nan\tapp\tnan\t0\t800\t600\t0\t0\t0\t0"),
+            QStringLiteral("bad-inf\tapp\tinf\t0\t800\t600\t0\t0\t0\t0"),
+            QStringLiteral("bad-coord\tapp\t100001\t0\t800\t600\t0\t0\t0\t0"),
+            QStringLiteral("bad-dim\tapp\t0\t0\t50001\t600\t0\t0\t0\t0"),
+            QStringLiteral("bad-stack-neg\tapp\t0\t0\t800\t600\t-1\t0\t0\t0"),
+            QStringLiteral("bad-stack-big\tapp\t0\t0\t800\t600\t100001\t0\t0\t0"),
+            QStringLiteral("bad-act\tapp\t0\t0\t800\t600\t0\t2\t0\t0"),
+            QStringLiteral("bad-mask\tapp\t0\t0\t800\t600\t0\t0\t999\t0"),
+            QStringLiteral("bad-fs\tapp\t0\t0\t800\t600\t0\t0\t0\t2"),
+            oversizedId + QStringLiteral("\tapp\t0\t0\t800\t600\t0\t0\t0\t0"),
+            QStringLiteral("big-id\t") + oversizedClass + QStringLiteral("\t0\t0\t800\t600\t0\t0\t0\t0"),
+            // Tab injected into the class field turns the line into 11 fields -> rejected.
+            QStringLiteral("tab-injected\tapp\tkonsole\t0\t0\t800\t600\t0\t0\t0\t0"),
+            QStringLiteral("too-few\ta\t0\t0\t800"),
+            QStringLiteral("too-many\ta\t0\t0\t800\t600\t0\t0\t0\t0\textra")
+        }.join(QLatin1Char('\n'));
+
+        bridge.updateWindowsCompact(payload);
+        bridge.flushPendingUpdates();
+
+        QCOMPARE(windowEmits, 1);
+        QCOMPARE(lastWindows.size(), 6);
+        QSet<QString> ids;
+        for (const WindowSurfaceInfo &info : lastWindows) {
+            ids.insert(info.id);
+            QVERIFY(info.rect.width() >= 40.0 && info.rect.width() <= 50000.0);
+            QVERIFY(info.rect.height() >= 20.0 && info.rect.height() <= 50000.0);
+            QVERIFY(info.stackingOrder >= 0 && info.stackingOrder <= 100000);
+        }
+        QVERIFY(ids.contains(QStringLiteral("win-ok")));
+        QVERIFY(ids.contains(QStringLiteral("six")));
+        QVERIFY(ids.contains(QStringLiteral("seven")));
+        QVERIFY(ids.contains(QStringLiteral("eight")));
+        QVERIFY(ids.contains(QStringLiteral("nine")));
+        QVERIFY(ids.contains(QStringLiteral("ten")));
+        QVERIFY(!ids.contains(QStringLiteral("tab-injected")));
+        QVERIFY(!ids.contains(QStringLiteral("bad-nan")));
+        QVERIFY(!ids.contains(QStringLiteral("bad-coord")));
+        QVERIFY(!ids.contains(QStringLiteral("bad-dim")));
+        QVERIFY(!ids.contains(oversizedId));
+        QVERIFY(!ids.contains(QStringLiteral("big-id")));
+        for (const WindowSurfaceInfo &info : lastWindows) {
+            if (info.id == QStringLiteral("win-ok")) {
+                QCOMPARE(info.resourceClass, QStringLiteral("konsole"));
+                QCOMPARE(info.rect, QRectF(10, 20, 800, 600));
+                QCOMPARE(info.stackingOrder, 1);
+                QVERIFY(info.isActive);
+                QCOMPARE(info.titlebarMask, 0);
+            }
+        }
+        QCOMPARE(fullscreenEmits, 1);
+        QCOMPARE(lastFullscreen.size(), 1);
+        QCOMPARE(lastFullscreen.first(), QRectF(1920, 0, 1920, 1080));
+        QVERIFY(bridge.hasKWinBridgeTraffic());
+
+        DBusBridge invalidOnly;
+        int invalidWindowEmits = 0;
+        QObject::connect(&invalidOnly, &DBusBridge::windowsChanged, &invalidOnly,
+                         [&](const QVector<WindowSurfaceInfo> &) { ++invalidWindowEmits; });
+        invalidOnly.updateWindowsCompact(QStringLiteral("garbage\tline\twithout\tvalid\tdata"));
+        invalidOnly.flushPendingUpdates();
+        QCOMPARE(invalidWindowEmits, 0);
+        QVERIFY(!invalidOnly.hasKWinBridgeTraffic());
+    }
+
+    void testDbusJsonPayloadValidation()
+    {
+        DBusBridge bridge;
+        QVector<WindowSurfaceInfo> lastWindows;
+        QVector<QRectF> lastFullscreen;
+        QVector<QRectF> lastDocks;
+        int windowEmits = 0;
+        int fullscreenEmits = 0;
+        int dockEmits = 0;
+        QObject::connect(&bridge, &DBusBridge::windowsChanged, &bridge,
+                         [&](const QVector<WindowSurfaceInfo> &windows) {
+                             lastWindows = windows;
+                             ++windowEmits;
+                         });
+        QObject::connect(&bridge, &DBusBridge::fullscreenWindowsChanged, &bridge,
+                         [&](const QVector<QRectF> &rects) {
+                             lastFullscreen = rects;
+                             ++fullscreenEmits;
+                         });
+        QObject::connect(&bridge, &DBusBridge::docksChanged, &bridge,
+                         [&](const QVector<QRectF> &docks) {
+                             lastDocks = docks;
+                             ++dockEmits;
+                         });
+
+        const QByteArray windowsJson = R"JSON([
+            {"id":"ok","cls":"app","x":10,"y":20,"w":400,"h":300,"stack":2,"active":true,"btns":3,"fs":false},
+            {"id":"fs","cls":"vlc","x":0,"y":0,"w":1920,"h":1080,"stack":5,"active":false,"btns":0,"fs":true},
+            {"id":123,"cls":"app","x":0,"y":0,"w":400,"h":300},
+            {"id":"bad-cls","cls":42,"x":0,"y":0,"w":400,"h":300},
+            {"id":"bad-x","cls":"app","x":"10","y":0,"w":400,"h":300},
+            {"id":"bad-w","cls":"app","x":0,"y":0,"w":null,"h":300},
+            {"id":"bad-active","cls":"app","x":0,"y":0,"w":400,"h":300,"active":"yes"},
+            {"id":"bad-fs","cls":"app","x":0,"y":0,"w":400,"h":300,"fs":1},
+            {"id":"bad-stack","cls":"app","x":0,"y":0,"w":400,"h":300,"stack":-2},
+            {"id":"bad-huge","cls":"app","x":100001,"y":0,"w":400,"h":300},
+            {"id":"bad-dim","cls":"app","x":0,"y":0,"w":50001,"h":300}
+        ])JSON";
+        const QByteArray docksJson = R"JSON([
+            {"x":0,"y":1000,"w":1920,"h":40},
+            {"x":"0","y":1000,"w":1920,"h":40},
+            {"x":0,"y":1000,"w":null,"h":40},
+            {"x":0,"y":1000,"w":50001,"h":40},
+            {"x":100001,"y":1000,"w":1920,"h":40},
+            {"x":0,"y":1000,"w":1920,"h":-1},
+            "not-an-object"
+        ])JSON";
+
+        bridge.updateWindowsJson(QString::fromUtf8(windowsJson));
+        bridge.updateDocksJson(QString::fromUtf8(docksJson));
+        bridge.flushPendingUpdates();
+
+        QCOMPARE(windowEmits, 1);
+        QCOMPARE(lastWindows.size(), 1);
+        QCOMPARE(lastWindows.first().id, QStringLiteral("ok"));
+        QVERIFY(lastWindows.first().isActive);
+        QCOMPARE(lastWindows.first().titlebarMask, 3);
+        QCOMPARE(fullscreenEmits, 1);
+        QCOMPARE(lastFullscreen.size(), 1);
+        QCOMPARE(lastFullscreen.first(), QRectF(0, 0, 1920, 1080));
+        QCOMPARE(dockEmits, 1);
+        QCOMPARE(lastDocks.size(), 1);
+        QCOMPARE(lastDocks.first(), QRectF(0, 1000, 1920, 40));
+
+        DBusBridge invalidOnly;
+        int invalidDockEmits = 0;
+        QObject::connect(&invalidOnly, &DBusBridge::docksChanged, &invalidOnly,
+                         [&](const QVector<QRectF> &) { ++invalidDockEmits; });
+        invalidOnly.updateDocksJson(QStringLiteral("[{\"x\":\"bad\",\"y\":0,\"w\":100,\"h\":40}]"));
+        invalidOnly.updateWindowsJson(QStringLiteral("not json"));
+        invalidOnly.flushPendingUpdates();
+        QCOMPARE(invalidDockEmits, 0);
+        QVERIFY(!invalidOnly.hasKWinBridgeTraffic());
+    }
+
+    void testDbusPresetValidation()
+    {
+        DBusBridge bridge;
+        QVector<QString> requestedPresets;
+        QObject::connect(&bridge, &DBusBridge::presetRequested, &bridge,
+                         [&](const QString &name) { requestedPresets.push_back(name); });
+
+        const QString oversized(DBusBridge::kMaxPresetNameChars + 1, QLatin1Char('p'));
+        QVERIFY(!bridge.applyPreset(oversized).isEmpty());
+        QVERIFY(!bridge.applyPreset(QStringLiteral("   ")).isEmpty());
+        QVERIFY(requestedPresets.isEmpty());
+
+        QVERIFY(bridge.applyPreset(QStringLiteral("Blizzard")).isEmpty());
+        QCOMPARE(requestedPresets.size(), 1);
+        QCOMPARE(requestedPresets.first(), QStringLiteral("Blizzard"));
+
+        bridge.setPresetHandler([](const QString &name) {
+            return name == QStringLiteral("bad") ? QStringLiteral("Unknown preset 'bad'.") : QString();
+        });
+        QCOMPARE(bridge.applyPreset(QStringLiteral("bad")), QStringLiteral("Unknown preset 'bad'."));
+        QVERIFY(bridge.applyPreset(QStringLiteral("Classic Snowfall")).isEmpty());
+        QCOMPARE(requestedPresets.size(), 1);
+
+        AppController ctrl;
+        ctrl.start(false, false, 0, QString(), false);
+        const float beforeDensity = ctrl.m_config.flakeDensity;
+        const QString unknownError = ctrl.m_dbusBridge.applyPreset(QStringLiteral("No Such Preset"));
+        QVERIFY(!unknownError.isEmpty());
+        QCOMPARE(ctrl.m_config.flakeDensity, beforeDensity);
+        QVERIFY(ctrl.m_dbusBridge.applyPreset(QStringLiteral("Blizzard")).isEmpty());
+        QCOMPARE(ctrl.m_config.flakeDensity, 2400.0f);
+    }
+
+    void testDbusHeartbeatDisconnect()
+    {
+        DBusBridge bridge;
+        bridge.setBridgeHeartbeatTimeoutMs(60);
+        QVector<bool> connectedEvents;
+        QVector<WindowSurfaceInfo> lastWindows;
+        QVector<QRectF> lastDocks;
+        QVector<QRectF> lastFullscreen;
+        QVector<QString> activeClasses;
+        int windowEmits = 0;
+        int dockEmits = 0;
+        int fullscreenEmits = 0;
+        QObject::connect(&bridge, &DBusBridge::bridgeConnectedChanged, &bridge,
+                         [&](bool connected) { connectedEvents.push_back(connected); });
+        QObject::connect(&bridge, &DBusBridge::windowsChanged, &bridge,
+                         [&](const QVector<WindowSurfaceInfo> &windows) {
+                             lastWindows = windows;
+                             ++windowEmits;
+                         });
+        QObject::connect(&bridge, &DBusBridge::docksChanged, &bridge,
+                         [&](const QVector<QRectF> &docks) {
+                             lastDocks = docks;
+                             ++dockEmits;
+                         });
+        QObject::connect(&bridge, &DBusBridge::fullscreenWindowsChanged, &bridge,
+                         [&](const QVector<QRectF> &rects) {
+                             lastFullscreen = rects;
+                             ++fullscreenEmits;
+                         });
+        QObject::connect(&bridge, &DBusBridge::activeWindowRectChanged, &bridge,
+                         [&](const QString &cls, bool, const QRectF &) {
+                             activeClasses.push_back(cls);
+                         });
+
+        bridge.updateWindowsCompact(QStringLiteral(
+            "win-1\tkonsole\t10\t20\t800\t600\t1\t1\t0\t0\n"
+            "fs-1\tvlc\t0\t0\t1920\t1080\t2\t0\t0\t1"));
+        bridge.updateDocksJson(QStringLiteral("[{\"x\":0,\"y\":1000,\"w\":1920,\"h\":40}]"));
+        bridge.updateActiveWindowRect(QStringLiteral("konsole"), false, 10, 20, 800, 600);
+        bridge.flushPendingUpdates();
+
+        QVERIFY(bridge.hasKWinBridgeTraffic());
+        QVERIFY(bridge.msSinceLastTraffic() >= 0);
+        QCOMPARE(connectedEvents, QVector<bool>({true}));
+        QCOMPARE(lastWindows.size(), 1);
+        QCOMPARE(lastDocks.size(), 1);
+        QCOMPARE(lastFullscreen.size(), 1);
+        QCOMPARE(activeClasses.last(), QStringLiteral("konsole"));
+        QCOMPARE(windowEmits, 1);
+        QCOMPARE(dockEmits, 1);
+        QCOMPARE(fullscreenEmits, 1);
+
+        QTRY_VERIFY_WITH_TIMEOUT(!bridge.hasKWinBridgeTraffic(), 2000);
+        QCOMPARE(connectedEvents, QVector<bool>({true, false}));
+        QCOMPARE(windowEmits, 2);
+        QCOMPARE(dockEmits, 2);
+        QCOMPARE(fullscreenEmits, 2);
+        QVERIFY(lastWindows.isEmpty());
+        QVERIFY(lastDocks.isEmpty());
+        QVERIFY(lastFullscreen.isEmpty());
+        QVERIFY(!activeClasses.isEmpty());
+        QCOMPARE(activeClasses.last(), QStringLiteral(""));
+
+        // Invalid traffic must never mark the bridge connected or keep it alive.
+        DBusBridge invalidBridge;
+        invalidBridge.setBridgeHeartbeatTimeoutMs(40);
+        QVector<bool> invalidConnected;
+        QObject::connect(&invalidBridge, &DBusBridge::bridgeConnectedChanged, &invalidBridge,
+                         [&](bool connected) { invalidConnected.push_back(connected); });
+        invalidBridge.updateWindowsCompact(QStringLiteral("bad\tentry"));
+        invalidBridge.flushPendingUpdates();
+        QVERIFY(!invalidBridge.hasKWinBridgeTraffic());
+        QTest::qWait(100);
+        QVERIFY(invalidConnected.isEmpty());
+    }
+
+    void testRegisterServiceFailureHandled()
+    {
+        AppController failing;
+        failing.m_registerServiceOverride = []() { return false; };
+        failing.start(false, false, 0, QString(), false);
+        QVERIFY(failing.m_registerServiceAttempted);
+        QVERIFY(!failing.m_dbusServiceRegistered);
+        QVERIFY(!failing.m_overlays.empty());
+        QVERIFY(!failing.m_effectivePaused);
+
+        AppController succeeding;
+        succeeding.m_registerServiceOverride = []() { return true; };
+        succeeding.start(false, false, 0, QString(), false);
+        QVERIFY(succeeding.m_registerServiceAttempted);
+        QVERIFY(succeeding.m_dbusServiceRegistered);
+        QVERIFY(!succeeding.m_overlays.empty());
+
+        AppController isolated;
+        isolated.start(false, false, 0, QString(), false);
+        QVERIFY(!isolated.m_registerServiceAttempted);
+        QVERIFY(!isolated.m_dbusServiceRegistered);
+        QVERIFY(!isolated.m_overlays.empty());
+    }
+
+    void testFullscreenPerOutputSuppressionBoundaryAndActiveClear()
+    {
+        AppController ctrl;
+        ctrl.start(false, false, 0, QString(), false);
+        QVERIFY(!ctrl.m_overlays.empty());
+        OverlayWindow *overlay = ctrl.m_overlays.front().get();
+        QScreen *screen = overlay->targetScreen();
+        QVERIFY(screen != nullptr);
+        const QRectF scrGeo(screen->geometry());
+        QVERIFY(scrGeo.width() > 0.0 && scrGeo.height() > 0.0);
+
+        SnowConfig cfg = ctrl.m_config;
+        cfg.autoPauseOnMedia = true;
+        cfg.activeWindowDimmingEnabled = true;
+        cfg.dimmedAppClasses = {QStringLiteral("konsole")};
+        cfg.dimmedOverlayBrightness = 0.40f;
+        cfg.excludedAppClasses = QStringLiteral("excludedapp");
+        ctrl.onConfigChanged(cfg);
+        QVERIFY(!ctrl.m_autoPausedByMedia);
+        QVERIFY(!ctrl.isOverlaySuppressed(overlay));
+
+        // Real active normal window on this monitor.
+        const QRectF activeRect(scrGeo.x() + 10.0, scrGeo.y() + 10.0,
+                                std::min(400.0, scrGeo.width() - 20.0),
+                                std::min(300.0, scrGeo.height() - 20.0));
+        ctrl.m_dbusBridge.updateActiveWindowRect(QStringLiteral("konsole"), false,
+                                                 qRound(activeRect.x()), qRound(activeRect.y()),
+                                                 qRound(activeRect.width()), qRound(activeRect.height()));
+        QCOMPARE(ctrl.m_activeWindowClass, QStringLiteral("konsole"));
+        QVERIFY(!ctrl.m_activeWindowFullScreen);
+        QVERIFY(!ctrl.m_autoPausedByMedia);
+        QVERIFY(!ctrl.isOverlaySuppressed(overlay));
+
+        const int fullW = qRound(scrGeo.width());
+        const int fullH = qRound(scrGeo.height());
+        const int halfW = (fullW + 1) / 2;
+        const int belowHalfW = halfW - 1;
+        QVERIFY(belowHalfW > 0);
+        QVERIFY((belowHalfW * fullH) < 0.5 * fullW * fullH);
+        QVERIFY((halfW * fullH) >= 0.5 * fullW * fullH);
+        const auto makeFsLine = [&](const QString &id, int w) {
+            return QStringLiteral("%1\tvlc\t%2\t%3\t%4\t%5\t1\t0\t0\t1")
+                .arg(id)
+                .arg(qRound(scrGeo.x()))
+                .arg(qRound(scrGeo.y()))
+                .arg(w)
+                .arg(fullH);
+        };
+
+        // 50% coverage boundary via compact fullscreen payload (fs=1): suppressed.
+        ctrl.m_dbusBridge.updateWindowsCompact(makeFsLine(QStringLiteral("fs"), halfW));
+        ctrl.m_dbusBridge.flushPendingUpdates();
+        QCOMPARE(ctrl.m_fullscreenWindowRects.size(), 1);
+        QVERIFY(ctrl.isOverlaySuppressed(overlay));
+        // Active window remains the real normal window, not the fullscreen entry.
+        QCOMPARE(ctrl.m_activeWindowClass, QStringLiteral("konsole"));
+        QVERIFY(!ctrl.m_activeWindowFullScreen);
+        QVERIFY(!ctrl.m_autoPausedByMedia);
+
+        // Just below 50% coverage: not suppressed.
+        ctrl.m_dbusBridge.updateWindowsCompact(makeFsLine(QStringLiteral("fs"), belowHalfW));
+        ctrl.m_dbusBridge.flushPendingUpdates();
+        QCOMPARE(ctrl.m_fullscreenWindowRects.size(), 1);
+        QVERIFY(!ctrl.isOverlaySuppressed(overlay));
+
+        // Fullscreen rect on a different (non-overlapping) output region: not suppressed.
+        ctrl.onFullscreenWindowsChanged({QRectF(scrGeo.right() + 5000.0, scrGeo.y(), 1920.0, 1080.0)});
+        QVERIFY(!ctrl.isOverlaySuppressed(overlay));
+        ctrl.onFullscreenWindowsChanged({});
+
+        // Excluded real active class auto-pauses while it covers the monitor.
+        ctrl.onActiveWindowRectChanged(QStringLiteral("excludedapp"), false, scrGeo);
+        QVERIFY(ctrl.m_autoPausedByMedia);
+        QVERIFY(ctrl.isOverlaySuppressed(overlay));
+
+        // Explicit clear payload from the bridge clears active state.
+        ctrl.m_dbusBridge.updateActiveWindowRect(QStringLiteral(""), false, 0, 0, 0, 0);
+        QVERIFY(ctrl.m_activeWindowClass.isEmpty());
+        QVERIFY(!ctrl.m_activeWindowFullScreen);
+        QVERIFY(!ctrl.m_activeWindowRect.isValid() || ctrl.m_activeWindowRect.isEmpty());
+        QVERIFY(!ctrl.m_autoPausedByMedia);
+        QVERIFY(!ctrl.isOverlaySuppressed(overlay));
+    }
+
+    void testRuntimeScriptCacheCleanupSeam()
+    {
+        AppController ctrl;
+        ctrl.start(false, false, 0, QString(), false);
+        const QString cacheDir =
+            QStandardPaths::writableLocation(QStandardPaths::CacheLocation) +
+            QStringLiteral("/linux-snow/kwin-bridge");
+        QVERIFY(QDir().mkpath(cacheDir));
+        const QString scriptPath = cacheDir + QStringLiteral("/main.js");
+        QFile file(scriptPath);
+        QVERIFY(file.open(QIODevice::WriteOnly));
+        file.write("// test");
+        file.close();
+        QVERIFY(QFileInfo::exists(scriptPath));
+        ctrl.m_runtimeKWinScriptPath = scriptPath;
+        ctrl.unloadDynamicKWinBridge();
+        QVERIFY(!QFileInfo::exists(scriptPath));
+        QVERIFY(ctrl.m_runtimeKWinScriptPath.isEmpty());
+    }
+
+    void testRealConfigMtimeUntouchedByIsolation()
+    {
+        const QString realConfig =
+            QDir::homePath() + QStringLiteral("/.config/linux-snow/config.json");
+        const bool existedBefore = QFileInfo::exists(realConfig);
+        const QDateTime mtimeBefore = QFileInfo(realConfig).lastModified();
+
+        QVERIFY(QFileInfo(SnowConfig::configFilePath()).absoluteFilePath() !=
+                QFileInfo(realConfig).absoluteFilePath());
+
+        AppController ctrl;
+        ctrl.start(false, false, 0, QStringLiteral("Blizzard"), false);
+        QVERIFY(!ctrl.m_overlays.empty());
+
+        const QFileInfo afterInfo(realConfig);
+        if (existedBefore) {
+            QVERIFY(afterInfo.exists());
+            QCOMPARE(afterInfo.lastModified(), mtimeBefore);
+        } else {
+            QVERIFY(!afterInfo.exists());
+        }
     }
 };
 

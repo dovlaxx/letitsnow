@@ -1,7 +1,8 @@
 /*
  * Linux Snow KWin 6 Bridge
  * Streams lightweight throttled cursor coordinates, active window state,
- * dock/panel rects, and visible window geometries over Session D-Bus to org.linuxsnow.Overlay.
+ * fullscreen window rects, dock/panel rects, and visible window geometries over
+ * Session D-Bus to org.linuxsnow.Overlay.
  */
 
 const DBUS_SERVICE = "org.linuxsnow.Overlay";
@@ -28,13 +29,70 @@ function getWindowList() {
         if (typeof workspace.windowList === "function") {
             return workspace.windowList();
         }
-        if (Array.isArray(workspace.windows)) {
-            return workspace.windows;
+    } catch (e) {
+        // Ignore transient compositor state errors
+    }
+    return [];
+}
+
+function getScreens() {
+    try {
+        const screens = workspace.screens;
+        if (Array.isArray(screens)) {
+            return screens;
         }
     } catch (e) {
         // Ignore transient compositor state errors
     }
     return [];
+}
+
+function rectsOverlap(a, b) {
+    if (!a || !b) {
+        return false;
+    }
+    return a.x < (b.x + b.width) && (a.x + a.width) > b.x &&
+           a.y < (b.y + b.height) && (a.y + a.height) > b.y;
+}
+
+function rectIntersectionArea(a, b) {
+    if (!rectsOverlap(a, b)) {
+        return 0;
+    }
+    const w = Math.min(a.x + a.width, b.x + b.width) - Math.max(a.x, b.x);
+    const h = Math.min(a.y + a.height, b.y + b.height) - Math.max(a.y, b.y);
+    return Math.max(0, w) * Math.max(0, h);
+}
+
+function outputForWindow(w) {
+    if (!w) {
+        return null;
+    }
+    try {
+        if (w.output) {
+            return w.output;
+        }
+    } catch (e) {}
+    const g = w.frameGeometry;
+    if (!g) {
+        return null;
+    }
+    const screens = getScreens();
+    let best = null;
+    let bestArea = 0;
+    for (let i = 0; i < screens.length; ++i) {
+        const out = screens[i];
+        const og = out ? out.geometry : null;
+        if (!og) {
+            continue;
+        }
+        const area = rectIntersectionArea(g, og);
+        if (area > bestArea) {
+            bestArea = area;
+            best = out;
+        }
+    }
+    return best;
 }
 
 function makeTimer(singleShot, intervalMs, callback) {
@@ -100,7 +158,7 @@ function onCursorMoved() {
 function isOwnOverlayWindow(w) {
     try {
         const cls = w.resourceClass ? w.resourceClass.toString().toLowerCase() : "";
-        return cls === "linux-snow";
+        return cls === "linux-snow" || cls.indexOf("linux-snow") === 0;
     } catch (e) {
         return false;
     }
@@ -131,7 +189,7 @@ function isTrackableWindow(w) {
 }
 
 function isWindowVisibleEnough(w) {
-    if (!w || w.deleted || w.shaded) {
+    if (!w || w.deleted || w.shade || w.hiddenByShowDesktop) {
         return false;
     }
     if (typeof w.opacity === "number" && w.opacity <= 0.05) {
@@ -141,13 +199,15 @@ function isWindowVisibleEnough(w) {
 }
 
 function isOnCurrentDesktopAndActivity(w) {
+    const out = outputForWindow(w);
+
     let onDesktop = true;
     try {
         const desktops = w.desktops;
         if (desktops && desktops.length > 0 && !w.onAllDesktops) {
             onDesktop = desktops.includes(workspace.currentDesktop);
-            if (!onDesktop && w.output && typeof workspace.currentDesktopForScreen === "function") {
-                onDesktop = desktops.includes(workspace.currentDesktopForScreen(w.output));
+            if (!onDesktop && out && typeof workspace.currentDesktopForScreen === "function") {
+                onDesktop = desktops.includes(workspace.currentDesktopForScreen(out));
             }
         }
     } catch (e) {
@@ -169,6 +229,16 @@ function isOnCurrentDesktopAndActivity(w) {
 
 function isWindowRelevant(w) {
     if (!w || w.deleted || w.minimized || w.hidden || w.fullScreen || w.dock) {
+        return false;
+    }
+    if (!isTrackableWindow(w) || !isWindowVisibleEnough(w)) {
+        return false;
+    }
+    return isOnCurrentDesktopAndActivity(w);
+}
+
+function isFullscreenWindowRelevant(w) {
+    if (!w || w.deleted || w.minimized || w.hidden || w.dock || !Boolean(w.fullScreen)) {
         return false;
     }
     if (!isTrackableWindow(w) || !isWindowVisibleEnough(w)) {
@@ -229,26 +299,13 @@ function isDockRelevant(w) {
     return isOnCurrentDesktopAndActivity(w);
 }
 
-function sendActiveWindowNow(listOpt) {
+function sendActiveWindowNow() {
     let cls = "";
     let fs = false;
     let fx = 0, fy = 0, fw = 0, fh = 0;
 
     try {
-        let target = workspace.activeWindow;
-        if (!target || !Boolean(target.fullScreen)) {
-            const list = listOpt || getWindowList();
-            for (let i = 0; i < list.length; ++i) {
-                const cand = list[i];
-                if (!cand || cand.deleted || cand.minimized || cand.hidden || cand.dock) {
-                    continue;
-                }
-                if (Boolean(cand.fullScreen) && isOnCurrentDesktopAndActivity(cand) && !isOwnOverlayWindow(cand)) {
-                    target = cand;
-                    break;
-                }
-            }
-        }
+        const target = workspace.activeWindow;
         if (target && !target.deleted) {
             cls = target.resourceClass ? target.resourceClass.toString().toLowerCase() : "";
             fs = Boolean(target.fullScreen);
@@ -262,6 +319,8 @@ function sendActiveWindowNow(listOpt) {
         }
     } catch (e) {}
 
+    // When workspace.activeWindow becomes null the key changes to the explicit
+    // clear payload and updateActiveWindowRect("", false, 0, 0, 0, 0) is sent.
     const key = cls + "|" + (fs ? "1" : "0") + "|" + fx + "," + fy + "," + fw + "," + fh;
     if (key === lastActiveKey) {
         return;
@@ -270,11 +329,27 @@ function sendActiveWindowNow(listOpt) {
     callDBus(DBUS_SERVICE, DBUS_PATH, DBUS_INTERFACE, "updateActiveWindowRect", cls, fs, fx, fy, fw, fh);
 }
 
+function makeCompactWindowLine(w, index, g, activeWin, isFullscreen) {
+    const rawId = w.internalId ? w.internalId.toString() : ("win-" + index);
+    const safeId = rawId.replace(/[\t\r\n]/g, "_");
+    const rawCls = w.resourceClass ? w.resourceClass.toString().toLowerCase() : "";
+    const safeCls = rawCls.replace(/[\t\r\n]/g, " ");
+    const stack = Math.round(typeof w.stackingOrder === "number" ? w.stackingOrder : index);
+    const isAct = (!isFullscreen && activeWin && w === activeWin && !w.fullScreen) ? 1 : 0;
+    const btnMask = isFullscreen ? 0 : windowTitlebarMask(w, safeCls, g);
+    const fsFlag = isFullscreen ? 1 : 0;
+    // 10 tab-separated fields: id \t cls \t x \t y \t w \t h \t stack \t isActive \t titlebarMask \t fullscreen
+    return safeId + "\t" + safeCls + "\t" +
+           Math.round(g.x) + "\t" + Math.round(g.y) + "\t" +
+           Math.round(g.width) + "\t" + Math.round(g.height) + "\t" +
+           stack + "\t" + isAct + "\t" + btnMask + "\t" + fsFlag;
+}
+
 function sendWindowsNow() {
     windowTimerPending = false;
     lastWindowSentMs = Date.now();
     const list = getWindowList();
-    sendActiveWindowNow(list);
+    sendActiveWindowNow();
 
     let activeWin = null;
     try { activeWin = workspace.activeWindow; } catch (eAct) {}
@@ -302,23 +377,27 @@ function sendWindowsNow() {
                 continue;
             }
 
+            if (Boolean(w.fullScreen)) {
+                if (!isFullscreenWindowRelevant(w)) {
+                    continue;
+                }
+                if (g.width < 60 || g.height < 40) {
+                    continue;
+                }
+                // Fullscreen windows are reported separately (fs=1) so they cannot
+                // replace the real active window; AppController maps the rect to its
+                // output and suppresses only monitors covered >=50%.
+                winLines.push(makeCompactWindowLine(w, i, g, activeWin, true));
+                continue;
+            }
+
             if (!isWindowRelevant(w)) {
                 continue;
             }
             if (g.width < 60 || g.height < 40) {
                 continue;
             }
-            const rawId = w.internalId ? w.internalId.toString() : ("win-" + i);
-            const safeId = rawId.replace(/[\t\r\n]/g, "_");
-            const rawCls = w.resourceClass ? w.resourceClass.toString().toLowerCase() : "";
-            const safeCls = rawCls.replace(/[\t\r\n]/g, " ");
-            const stack = Math.round(typeof w.stackingOrder === "number" ? w.stackingOrder : i);
-            const isAct = (activeWin && w === activeWin && !w.fullScreen) ? 1 : 0;
-            const btnMask = windowTitlebarMask(w, safeCls, g);
-            winLines.push(
-                safeId + "\t" + safeCls + "\t" +
-                Math.round(g.x) + "\t" + Math.round(g.y) + "\t" +
-                Math.round(g.width) + "\t" + Math.round(g.height) + "\t" + stack + "\t" + isAct + "\t" + btnMask);
+            winLines.push(makeCompactWindowLine(w, i, g, activeWin, false));
         } catch (eWin) {
             // Skip transient invalid window wrapper without stalling remaining updates
         }
@@ -342,6 +421,7 @@ function scheduleWindowsSync(force) {
         if (windowTrailingTimer && windowTimerPending) {
             try { windowTrailingTimer.stop(); } catch (e) {}
         }
+        windowTimerPending = false;
         sendWindowsNow();
         return;
     }
@@ -416,12 +496,14 @@ function attachWindow(w) {
     safeConnect(w.hiddenChanged, onStateChange);
     safeConnect(w.fullScreenChanged, onStateChange);
     safeConnect(w.opacityChanged, onStateChange);
-    safeConnect(w.shadedChanged, onStateChange);
+    safeConnect(w.shadeChanged, onStateChange);
     safeConnect(w.desktopsChanged, onStateChange);
     safeConnect(w.activitiesChanged, onStateChange);
     safeConnect(w.stackingOrderChanged, onStateChange);
     safeConnect(w.closeableChanged, onStateChange);
-    safeConnect(w.decorationPolicyChanged, onStateChange);
+    safeConnect(w.decorationChanged, onStateChange);
+    safeConnect(w.noBorderChanged, onStateChange);
+    safeConnect(w.windowClassChanged, onStateChange);
     safeConnect(w.clientGeometryChanged, onStateChange);
 }
 
@@ -441,10 +523,13 @@ safeConnect(workspace.windowAdded, function (w) {
 });
 safeConnect(workspace.windowRemoved, detachWindow);
 safeConnect(workspace.windowActivated, function () { scheduleWindowsSync(true); });
-safeConnect(workspace.activeWindowChanged, function () { scheduleWindowsSync(true); });
 safeConnect(workspace.currentDesktopChanged, function () { scheduleWindowsSync(true); });
 safeConnect(workspace.currentActivityChanged, function () { scheduleWindowsSync(true); });
 safeConnect(workspace.screensChanged, function () { scheduleWindowsSync(true); });
+safeConnect(workspace.desktopsChanged, function () { scheduleWindowsSync(true); });
+safeConnect(workspace.activitiesChanged, function () { scheduleWindowsSync(true); });
+safeConnect(workspace.virtualScreenGeometryChanged, function () { scheduleWindowsSync(true); });
+safeConnect(workspace.screenOrderChanged, function () { scheduleWindowsSync(true); });
 
 getWindowList().forEach(attachWindow);
 sendWindowsNow();
