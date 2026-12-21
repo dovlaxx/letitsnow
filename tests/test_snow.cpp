@@ -294,6 +294,8 @@ private Q_SLOTS:
     void testUpwardWindowDragScoopsSnow();
     void testWindowSnowDisableAndAutoGustToggle();
     void testCompactDbusAndWlrootsParsers();
+    void testWlrootsParsingAndFiltering();
+    void testWlrootsBridgeStaleStateAndReconnect();
     void testDimmingConfigGustDriftAndHorizontalShedding();
     void testHybridGpuEnvironmentSelection();
     void testIdleMonitorConfigAndTopExposedSpans();
@@ -9376,6 +9378,536 @@ void TestLinuxSnow::testGpuDepositRowFidelityAcrossQueueOverflow()
                              .arg(sim.bufferedSlideMass(), 0, 'f', 4)
                              .arg(totalAccounted, 0, 'f', 4)
                              .arg(expectedTotal, 0, 'f', 4);
+}
+
+#include <QSocketNotifier>
+#include <cerrno>
+#include <cstring>
+#include <fcntl.h>
+#include <memory>
+#include <sys/socket.h>
+#include <sys/un.h>
+#include <unistd.h>
+
+namespace {
+
+class FakeHyprlandServer
+{
+public:
+    QByteArray cursorReply = QByteArrayLiteral("0,0");
+    QByteArray clientsReply = QByteArrayLiteral("[]");
+    QByteArray layersReply = QByteArrayLiteral("{}");
+    bool dropConnections = false;
+    int requestCount = 0;
+
+    ~FakeHyprlandServer() { stop(); }
+
+    bool start(const QString &socketPath)
+    {
+        stop();
+        QDir().mkpath(QFileInfo(socketPath).absolutePath());
+        QFile::remove(socketPath);
+        const int fd = ::socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0);
+        if (fd < 0) {
+            return false;
+        }
+        sockaddr_un addr{};
+        const QByteArray encoded = socketPath.toUtf8();
+        if (encoded.isEmpty() || static_cast<size_t>(encoded.size()) >= sizeof(addr.sun_path)) {
+            ::close(fd);
+            return false;
+        }
+        addr.sun_family = AF_UNIX;
+        std::memcpy(addr.sun_path, encoded.constData(), static_cast<size_t>(encoded.size()) + 1);
+        if (::bind(fd, reinterpret_cast<const sockaddr *>(&addr), sizeof(addr)) != 0 ||
+            ::listen(fd, 16) != 0) {
+            ::close(fd);
+            QFile::remove(socketPath);
+            return false;
+        }
+        const int flags = ::fcntl(fd, F_GETFL, 0);
+        if (flags >= 0) {
+            ::fcntl(fd, F_SETFL, flags | O_NONBLOCK);
+        }
+        m_listenFd = fd;
+        m_path = socketPath;
+        m_notifier = std::make_unique<QSocketNotifier>(m_listenFd, QSocketNotifier::Read);
+        QObject::connect(m_notifier.get(), &QSocketNotifier::activated, m_notifier.get(),
+                         [this]() { acceptConnections(); });
+        return true;
+    }
+
+    void stop()
+    {
+        for (auto &client : m_clients) {
+            if (client->notifier) {
+                client->notifier->setEnabled(false);
+                client->notifier.reset();
+            }
+            if (client->fd >= 0) {
+                ::close(client->fd);
+                client->fd = -1;
+            }
+        }
+        m_clients.clear();
+        if (m_notifier) {
+            m_notifier->setEnabled(false);
+            m_notifier.reset();
+        }
+        if (m_listenFd >= 0) {
+            ::close(m_listenFd);
+            m_listenFd = -1;
+        }
+        if (!m_path.isEmpty()) {
+            QFile::remove(m_path);
+            m_path.clear();
+        }
+    }
+
+private:
+    struct Client
+    {
+        int fd = -1;
+        QByteArray request;
+        std::unique_ptr<QSocketNotifier> notifier;
+    };
+
+    void acceptConnections()
+    {
+        for (;;) {
+            const int fd = ::accept(m_listenFd, nullptr, nullptr);
+            if (fd < 0) {
+                if (errno == EINTR) {
+                    continue;
+                }
+                break;
+            }
+            if (dropConnections) {
+                ::close(fd);
+                continue;
+            }
+            auto client = std::make_unique<Client>();
+            client->fd = fd;
+            Client *raw = client.get();
+            m_clients.push_back(std::move(client));
+            raw->notifier = std::make_unique<QSocketNotifier>(fd, QSocketNotifier::Read);
+            QObject::connect(raw->notifier.get(), &QSocketNotifier::activated, raw->notifier.get(),
+                             [this, raw]() { onClientReadable(raw); });
+        }
+    }
+
+    static bool sendAll(int fd, const QByteArray &data)
+    {
+        ssize_t written = 0;
+        while (written < data.size()) {
+            const ssize_t n = ::send(fd, data.constData() + written,
+                                     static_cast<size_t>(data.size() - written), MSG_NOSIGNAL);
+            if (n < 0 && errno == EINTR) {
+                continue;
+            }
+            if (n <= 0) {
+                return false;
+            }
+            written += n;
+        }
+        return true;
+    }
+
+    void closeClient(Client *client)
+    {
+        if (client->notifier) {
+            client->notifier->setEnabled(false);
+            client->notifier.reset();
+        }
+        if (client->fd >= 0) {
+            ::close(client->fd);
+            client->fd = -1;
+        }
+        m_clients.erase(std::remove_if(m_clients.begin(), m_clients.end(),
+                                       [client](const std::unique_ptr<Client> &ptr) {
+                                           return ptr.get() == client;
+                                       }),
+                        m_clients.end());
+    }
+
+    void onClientReadable(Client *client)
+    {
+        char buf[4096];
+        const ssize_t n = ::read(client->fd, buf, sizeof(buf));
+        if (n < 0 && errno == EINTR) {
+            return;
+        }
+        if (n <= 0) {
+            closeClient(client);
+            return;
+        }
+        client->request.append(buf, static_cast<qsizetype>(n));
+        const QByteArray &req = client->request;
+        QByteArray reply;
+        bool ready = false;
+        if (req.startsWith("cursorpos")) {
+            reply = cursorReply;
+            ready = true;
+        } else if (req.startsWith("j/clients")) {
+            reply = clientsReply;
+            ready = true;
+        } else if (req.startsWith("j/layers")) {
+            reply = layersReply;
+            ready = true;
+        } else if (req.size() > 64) {
+            closeClient(client);
+            return;
+        }
+        if (ready) {
+            ++requestCount;
+            if (!dropConnections && !reply.isNull()) {
+                sendAll(client->fd, reply);
+            }
+            closeClient(client);
+        }
+    }
+
+    int m_listenFd = -1;
+    QString m_path;
+    std::unique_ptr<QSocketNotifier> m_notifier;
+    std::vector<std::unique_ptr<Client>> m_clients;
+};
+
+class ScopedEnvVar
+{
+public:
+    explicit ScopedEnvVar(const char *name)
+        : m_name(name)
+        , m_wasSet(qEnvironmentVariableIsSet(name))
+        , m_value(qgetenv(name))
+    {
+    }
+    ~ScopedEnvVar()
+    {
+        if (m_wasSet) {
+            qputenv(m_name.constData(), m_value);
+        } else {
+            qunsetenv(m_name.constData());
+        }
+    }
+    ScopedEnvVar(const ScopedEnvVar &) = delete;
+    ScopedEnvVar &operator=(const ScopedEnvVar &) = delete;
+
+private:
+    QByteArray m_name;
+    bool m_wasSet = false;
+    QByteArray m_value;
+};
+
+} // namespace
+
+void TestLinuxSnow::testWlrootsParsingAndFiltering()
+{
+    // Cursor numeric validation: non-finite / out-of-range rejected.
+    QPointF pos;
+    QVERIFY(WlrootsBridge::parseHyprlandCursorText(QByteArrayLiteral("912, 404"), pos));
+    QCOMPARE(pos, QPointF(912.0, 404.0));
+    QVERIFY(!WlrootsBridge::parseHyprlandCursorText(QByteArrayLiteral("nan,404"), pos));
+    QVERIFY(!WlrootsBridge::parseHyprlandCursorText(QByteArrayLiteral("inf, 10"), pos));
+    QVERIFY(!WlrootsBridge::parseHyprlandCursorText(QByteArrayLiteral("1e309,0"), pos));
+    QVERIFY(!WlrootsBridge::parseHyprlandCursorText(QByteArrayLiteral("9999999999,0"), pos));
+    QVERIFY(!WlrootsBridge::parseHyprlandCursorText(QByteArrayLiteral("10"), pos));
+
+    // Hyprland clients: valid empty array clears active-window outputs.
+    QString activeCls = QStringLiteral("stale");
+    bool activeFs = true;
+    QRectF activeRect(1.0, 2.0, 3.0, 4.0);
+    bool valid = false;
+    const auto emptyWins = WlrootsBridge::parseHyprlandClientsJson(
+        QByteArrayLiteral("[]"), nullptr, &activeCls, &activeFs, &activeRect, &valid);
+    QVERIFY(valid);
+    QVERIFY(emptyWins.isEmpty());
+    QVERIFY(activeCls.isEmpty());
+    QVERIFY(!activeFs);
+    QVERIFY(!activeRect.isValid());
+
+    // Hyprland fullscreen == 2 is a fullscreen mode: active is fullscreen and the
+    // window is excluded from snow surfaces.
+    const auto fs2Wins = WlrootsBridge::parseHyprlandClientsJson(
+        QByteArrayLiteral(R"([{"address":"0x9","mapped":true,"hidden":false,"at":[0,0],"size":[1920,1080],"class":"vlc","fullscreen":2,"floating":false,"focusHistoryID":0}])"),
+        nullptr, &activeCls, &activeFs, &activeRect, &valid);
+    QVERIFY(valid);
+    QVERIFY(fs2Wins.isEmpty());
+    QCOMPARE(activeCls, QStringLiteral("vlc"));
+    QVERIFY(activeFs);
+    QVERIFY(activeRect.isValid());
+
+    // Truncated / malformed JSON is rejected (outValid=false) and clears outputs.
+    activeCls = QStringLiteral("stale");
+    activeFs = true;
+    activeRect = QRectF(1.0, 2.0, 3.0, 4.0);
+    QVERIFY(WlrootsBridge::parseHyprlandClientsJson(
+                QByteArrayLiteral("{\"truncated\":"), nullptr,
+                &activeCls, &activeFs, &activeRect, &valid).isEmpty());
+    QVERIFY(!valid);
+    QVERIFY(activeCls.isEmpty());
+    QVERIFY(!activeFs);
+    QVERIFY(!activeRect.isValid());
+    // Out-of-range JSON numbers are skipped rather than producing invalid geometry.
+    const auto badNumWins = WlrootsBridge::parseHyprlandClientsJson(
+        QByteArrayLiteral(R"([{"address":"0x8","mapped":true,"at":[1e300,0],"size":[100,100],"class":"kitty"}])"),
+        nullptr, nullptr, nullptr, nullptr, &valid);
+    QVERIFY(valid);
+    QVERIFY(badNumWins.isEmpty());
+
+    // Layer filtering: vertical panels accepted; notifications/overlay excluded.
+    valid = false;
+    const auto layers = WlrootsBridge::parseHyprlandLayersJson(QByteArrayLiteral(R"({
+        "eDP-1":{"levels":{
+            "0":[{"namespace":"swaybg","x":0,"y":0,"w":1920,"h":1080}],
+            "1":[{"namespace":"waybar-left","x":0,"y":0,"w":48,"h":1080}],
+            "2":[
+                {"namespace":"waybar","x":0,"y":1040,"w":1920,"h":40},
+                {"namespace":"notifications","x":1500,"y":20,"w":400,"h":120},
+                {"namespace":"dunst","x":1500,"y":160,"w":350,"h":80}
+            ],
+            "3":[{"namespace":"waybar","x":0,"y":0,"w":200,"h":40}]
+        }}
+    })"), &valid);
+    QVERIFY(valid);
+    QCOMPARE(layers.size(), 2);
+    QVERIFY(layers.contains(QRectF(0.0, 0.0, 48.0, 1080.0)));
+    QVERIFY(layers.contains(QRectF(0.0, 1040.0, 1920.0, 40.0)));
+    QVERIFY(!layers.contains(QRectF(0.0, 0.0, 1920.0, 1080.0)));
+    QVERIFY(!layers.contains(QRectF(1500.0, 20.0, 400.0, 120.0)));
+    QVERIFY(!layers.contains(QRectF(1500.0, 160.0, 350.0, 80.0)));
+    QVERIFY(!layers.contains(QRectF(0.0, 0.0, 200.0, 40.0)));
+
+    QVERIFY(WlrootsBridge::parseHyprlandLayersJson(
+                QByteArrayLiteral("{\"eDP-1\":{\"levels\":"), &valid).isEmpty());
+    QVERIFY(!valid);
+    QVERIFY(WlrootsBridge::parseHyprlandLayersJson(QByteArrayLiteral("[]"), &valid).isEmpty());
+    QVERIFY(!valid);
+
+    // Sway: floating_con wrapper propagates floating stacking bonus to leaf pid;
+    // dockarea under a hidden workspace is skipped; truncated tree rejected.
+    QVector<QRectF> docks;
+    QString sActive = QStringLiteral("stale");
+    bool sFs = true;
+    QRectF sRect(1.0, 2.0, 3.0, 4.0);
+    valid = false;
+    const auto sWins = WlrootsBridge::parseSwayTreeJson(QByteArrayLiteral(R"({
+        "type":"root",
+        "nodes":[{
+            "type":"output","name":"DP-1","active":true,
+            "nodes":[
+                {"type":"workspace","visible":false,"nodes":[
+                    {"type":"dockarea","rect":{"x":0,"y":0,"width":1920,"height":32}}
+                ]},
+                {"type":"workspace","visible":true,"nodes":[
+                    {"type":"dockarea","rect":{"x":0,"y":1050,"width":1920,"height":30}},
+                    {"type":"con","id":10,"pid":111,"visible":true,"focused":true,"app_id":"foot","fullscreen_mode":0,"rect":{"x":50,"y":60,"width":800,"height":500}}
+                ],"floating_nodes":[
+                    {"type":"floating_con","nodes":[
+                        {"type":"con","id":11,"pid":222,"visible":true,"focused":false,"app_id":"mpv","fullscreen_mode":0,"rect":{"x":100,"y":100,"width":400,"height":300}}
+                    ]}
+                ]}
+            ]
+        }]
+    })"), &docks, &sActive, &sFs, &sRect, &valid);
+    QVERIFY(valid);
+    QCOMPARE(docks.size(), 1);
+    QCOMPARE(docks[0], QRectF(0.0, 1050.0, 1920.0, 30.0));
+    QCOMPARE(sWins.size(), 2);
+    QCOMPARE(sActive, QStringLiteral("foot"));
+    QVERIFY(!sFs);
+    int tiledStacking = -1;
+    int floatingStacking = -1;
+    for (const WindowSurfaceInfo &w : sWins) {
+        if (w.resourceClass == QStringLiteral("foot")) {
+            tiledStacking = w.stackingOrder;
+        } else if (w.resourceClass == QStringLiteral("mpv")) {
+            floatingStacking = w.stackingOrder;
+        }
+    }
+    QVERIFY(tiledStacking >= 0);
+    QVERIFY(floatingStacking >= 100000);
+    QVERIFY(floatingStacking > tiledStacking);
+
+    QVERIFY(WlrootsBridge::parseSwayTreeJson(
+                QByteArrayLiteral("{\"type\":\"root\""), &docks,
+                &sActive, &sFs, &sRect, &valid).isEmpty());
+    QVERIFY(!valid);
+    QVERIFY(docks.isEmpty());
+    QVERIFY(sActive.isEmpty());
+    QVERIFY(!sFs);
+    QVERIFY(!sRect.isValid());
+
+    // Sway IPC header validation (magic, message type, capped payload length).
+    const QByteArray req = WlrootsBridge::buildSwayIpcRequest(4u);
+    QCOMPARE(req.size(), 14);
+    QVERIFY(req.startsWith(QByteArrayLiteral("i3-ipc")));
+    uint32_t payloadLen = 0;
+    uint32_t replyLen = 123;
+    QByteArray header = req;
+    header[0] = 'x';
+    QVERIFY(!WlrootsBridge::parseSwayIpcReplyHeader(header, 4u, &payloadLen));
+    header = req;
+    std::memcpy(header.data() + 6, &replyLen, sizeof(replyLen));
+    QVERIFY(WlrootsBridge::parseSwayIpcReplyHeader(header, 4u, &payloadLen));
+    QCOMPARE(payloadLen, 123u);
+    QVERIFY(!WlrootsBridge::parseSwayIpcReplyHeader(header, 5u, &payloadLen));
+    replyLen = 5u * 1024u * 1024u;
+    std::memcpy(header.data() + 6, &replyLen, sizeof(replyLen));
+    QVERIFY(!WlrootsBridge::parseSwayIpcReplyHeader(header, 4u, &payloadLen));
+    QVERIFY(!WlrootsBridge::parseSwayIpcReplyHeader(QByteArrayLiteral("short"), 4u, &payloadLen));
+}
+
+void TestLinuxSnow::testWlrootsBridgeStaleStateAndReconnect()
+{
+    ScopedEnvVar savedHypr(QByteArrayLiteral("HYPRLAND_INSTANCE_SIGNATURE").constData());
+    ScopedEnvVar savedSway(QByteArrayLiteral("SWAYSOCK").constData());
+    const QString sig = QStringLiteral("lswlroots-group-f-test");
+    const QString runtimeDir = qEnvironmentVariable("XDG_RUNTIME_DIR", QStringLiteral("/tmp"));
+    const QString socketPath = runtimeDir + QStringLiteral("/hypr/") + sig +
+                               QStringLiteral("/.socket.sock");
+    qputenv("HYPRLAND_INSTANCE_SIGNATURE", sig.toUtf8());
+    qunsetenv("SWAYSOCK");
+
+    FakeHyprlandServer server;
+    QVERIFY(server.start(socketPath));
+    server.cursorReply = QByteArrayLiteral("912,404");
+    server.clientsReply = QByteArrayLiteral(R"([{"address":"0x1","mapped":true,"hidden":false,"at":[120,80],"size":[900,600],"class":"kitty","fullscreen":0,"floating":false,"focusHistoryID":0}])");
+    server.layersReply = QByteArrayLiteral(R"({"eDP-1":{"levels":{"2":[{"namespace":"waybar","x":0,"y":1040,"w":1920,"h":40}]}}})");
+
+    int windowsSignalCount = 0;
+    int docksSignalCount = 0;
+    int activeSignalCount = 0;
+    bool connectedState = false;
+    bool connectedFalseSeen = false;
+    QVector<WindowSurfaceInfo> lastWindows;
+    QVector<QRectF> lastDocks;
+    QString lastActiveClass;
+    bool lastActiveFs = true;
+    QRectF lastActiveRect;
+    QPointF lastCursor(-1.0, -1.0);
+
+    {
+        WlrootsBridge bridge;
+        QObject::connect(&bridge, &WlrootsBridge::windowsChanged, &bridge,
+                         [&](const QVector<WindowSurfaceInfo> &wins) {
+                             ++windowsSignalCount;
+                             lastWindows = wins;
+                         });
+        QObject::connect(&bridge, &WlrootsBridge::docksChanged, &bridge,
+                         [&](const QVector<QRectF> &docks) {
+                             ++docksSignalCount;
+                             lastDocks = docks;
+                         });
+        QObject::connect(&bridge, &WlrootsBridge::activeWindowRectChanged, &bridge,
+                         [&](const QString &cls, bool fs, const QRectF &rect) {
+                             ++activeSignalCount;
+                             lastActiveClass = cls;
+                             lastActiveFs = fs;
+                             lastActiveRect = rect;
+                         });
+        QObject::connect(&bridge, &WlrootsBridge::bridgeConnectedChanged, &bridge,
+                         [&](bool connected) {
+                             connectedState = connected;
+                             if (!connected) {
+                                 connectedFalseSeen = true;
+                             }
+                         });
+        QObject::connect(&bridge, &WlrootsBridge::cursorMoved, &bridge,
+                         [&](const QPointF &p) { lastCursor = p; });
+
+        QVERIFY(bridge.start());
+        // Probe is asynchronous: start() does not claim connected before a real reply.
+        QVERIFY(!bridge.isConnected());
+        QTRY_VERIFY_WITH_TIMEOUT(connectedState, 3000);
+        QVERIFY(bridge.isConnected());
+        QTRY_VERIFY_WITH_TIMEOUT(lastCursor == QPointF(912.0, 404.0), 3000);
+        QTRY_VERIFY_WITH_TIMEOUT(windowsSignalCount >= 1, 3000);
+        QCOMPARE(lastWindows.size(), 1);
+        QCOMPARE(lastWindows[0].resourceClass, QStringLiteral("kitty"));
+        QTRY_VERIFY_WITH_TIMEOUT(docksSignalCount >= 1, 3000);
+        QCOMPARE(lastDocks.size(), 1);
+        QCOMPARE(lastDocks[0], QRectF(0.0, 1040.0, 1920.0, 40.0));
+        QTRY_VERIFY_WITH_TIMEOUT(activeSignalCount >= 1, 3000);
+        QCOMPARE(lastActiveClass, QStringLiteral("kitty"));
+        QVERIFY(!lastActiveFs);
+
+        // Successful empty parse clears windows, docks and active window.
+        server.cursorReply = QByteArrayLiteral("913,405");
+        server.clientsReply = QByteArrayLiteral("[]");
+        server.layersReply = QByteArrayLiteral("{}");
+        QTRY_VERIFY_WITH_TIMEOUT(lastCursor == QPointF(913.0, 405.0), 3000);
+        QTRY_VERIFY_WITH_TIMEOUT(lastWindows.isEmpty(), 3000);
+        QTRY_VERIFY_WITH_TIMEOUT(lastDocks.isEmpty(), 3000);
+        QTRY_VERIFY_WITH_TIMEOUT(lastActiveClass.isEmpty() && !lastActiveRect.isValid() && !lastActiveFs, 3000);
+        QVERIFY(windowsSignalCount >= 2);
+        QVERIFY(docksSignalCount >= 2);
+        QVERIFY(activeSignalCount >= 2);
+
+        // Suspension stops polling until resumed.
+        bridge.setSuspended(true);
+        QVERIFY(bridge.isSuspended());
+        int stableRequestCount = -1;
+        int quietMs = 0;
+        for (int i = 0; i < 40 && quietMs < 60; ++i) {
+            QTest::qWait(10);
+            if (server.requestCount == stableRequestCount) {
+                quietMs += 10;
+            } else {
+                stableRequestCount = server.requestCount;
+                quietMs = 0;
+            }
+        }
+        const int requestsWhileSuspended = stableRequestCount;
+        QTest::qWait(120);
+        QCOMPARE(server.requestCount, requestsWhileSuspended);
+        bridge.setSuspended(false);
+        QVERIFY(!bridge.isSuspended());
+        QTRY_VERIFY_WITH_TIMEOUT(server.requestCount > requestsWhileSuspended, 3000);
+        QVERIFY(bridge.isConnected());
+
+        // Restore non-empty state, then reject malformed JSON without state changes.
+        server.cursorReply = QByteArrayLiteral("950,450");
+        server.clientsReply = QByteArrayLiteral(R"([{"address":"0x1","mapped":true,"hidden":false,"at":[120,80],"size":[900,600],"class":"kitty","fullscreen":0,"floating":false,"focusHistoryID":0}])");
+        server.layersReply = QByteArrayLiteral(R"({"eDP-1":{"levels":{"2":[{"namespace":"waybar","x":0,"y":1040,"w":1920,"h":40}]}}})");
+        QTRY_VERIFY_WITH_TIMEOUT(lastCursor == QPointF(950.0, 450.0), 3000);
+        QTRY_VERIFY_WITH_TIMEOUT(lastWindows.size() == 1, 3000);
+        QTRY_VERIFY_WITH_TIMEOUT(lastDocks.size() == 1, 3000);
+        QTRY_VERIFY_WITH_TIMEOUT(!lastActiveClass.isEmpty(), 3000);
+
+        const int windowsBeforeMalformed = windowsSignalCount;
+        const int docksBeforeMalformed = docksSignalCount;
+        const int activeBeforeMalformed = activeSignalCount;
+        server.clientsReply = QByteArrayLiteral("{\"truncated\":");
+        QTest::qWait(60);
+        QCOMPARE(windowsSignalCount, windowsBeforeMalformed);
+        QCOMPARE(docksSignalCount, docksBeforeMalformed);
+        QCOMPARE(activeSignalCount, activeBeforeMalformed);
+        QCOMPARE(lastWindows.size(), 1);
+        QCOMPARE(lastActiveClass, QStringLiteral("kitty"));
+        QVERIFY(bridge.isConnected());
+
+        // Recover with a valid empty reply so the failure counter resets.
+        server.clientsReply = QByteArrayLiteral("[]");
+        server.layersReply = QByteArrayLiteral("{}");
+        server.cursorReply = QByteArrayLiteral("960,460");
+        QTRY_VERIFY_WITH_TIMEOUT(lastCursor == QPointF(960.0, 460.0), 3000);
+        QTRY_VERIFY_WITH_TIMEOUT(bridge.consecutiveFailures() == 0, 3000);
+        QTRY_VERIFY_WITH_TIMEOUT(lastWindows.isEmpty(), 3000);
+
+        // Repeated IPC failures reach the threshold -> disconnected + backoff.
+        connectedFalseSeen = false;
+        server.dropConnections = true;
+        QTRY_VERIFY_WITH_TIMEOUT(connectedFalseSeen, 5000);
+        QVERIFY(!bridge.isConnected());
+        QVERIFY(!connectedState);
+        QVERIFY(bridge.consecutiveFailures() >= WlrootsBridge::kMaxConsecutiveFailures);
+
+        // Compositor socket accepts again -> reconnect emits connected(true).
+        server.dropConnections = false;
+        QTRY_VERIFY_WITH_TIMEOUT(bridge.isConnected(), 5000);
+        QVERIFY(connectedState);
+    }
 }
 
 int main(int argc, char **argv)
