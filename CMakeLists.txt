@@ -102,6 +102,7 @@ set(LINUX_SNOW_SETTINGS_SOURCES
 qt_add_executable(linux-snow
     src/main.cpp
     src/ConfigLimits.h
+    src/CliValidation.h
     src/CachedShaderProgram.h
     src/TextureManager.h
     src/TextureManager.cpp
@@ -393,4 +394,31 @@ if(BUILD_TESTING)
     add_test(NAME app_controller COMMAND linux-snow-app-tests)
     set_tests_properties(app_controller PROPERTIES
         ENVIRONMENT "QT_QPA_PLATFORM=offscreen;LINUX_SNOW_TEST_ISOLATION=1")
+
+    qt_add_executable(linux-snow-cli-tests
+        tests/test_cli.cpp
+        src/CliValidation.h
+    )
+    target_include_directories(linux-snow-cli-tests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
+    target_link_libraries(linux-snow-cli-tests PRIVATE
+        Qt6::Core
+        Qt6::Test
+    )
+    target_compile_options(linux-snow-cli-tests PRIVATE
+        -Wall
+        -Wextra
+        -Wpedantic
+    )
+    add_test(NAME linux-snow-cli-tests COMMAND linux-snow-cli-tests)
+    set_tests_properties(linux-snow-cli-tests PROPERTIES ENVIRONMENT "LINUX_SNOW_TEST_ISOLATION=1")
+
+    find_program(NODE_EXECUTABLE NAMES node)
+    if(NODE_EXECUTABLE)
+        add_test(NAME kwin_bridge_node
+                 COMMAND ${NODE_EXECUTABLE} --test ${CMAKE_CURRENT_SOURCE_DIR}/tests/kwin_bridge_test.js)
+        set_tests_properties(kwin_bridge_node PROPERTIES
+            WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
+    else()
+        message(STATUS "node not found; skipping kwin_bridge_node test")
+    endif()
 endif()
