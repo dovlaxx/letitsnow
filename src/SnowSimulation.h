@@ -215,13 +215,35 @@ public:
             m_accumulationDirty = true;
         }
     }
+    bool isComputeMode() const { return m_computeMode; }
+    // Shared compute-mode accumulation clock rule: a paused frame never contributes
+    // accumulation time, so a paused overlay cannot dispatch drift/melt with stale state.
+    static float resolveComputeAccumDt(bool paused, float accumDtAccum, float stepDt)
+    {
+        if (paused) {
+            return 0.0f;
+        }
+        if (accumDtAccum > 0.0f) {
+            return accumDtAccum;
+        }
+        return (stepDt > 0.0f) ? stepDt : 0.0f;
+    }
     uint32_t consumeGpuAvalancheMask();
     void applyGpuAvalancheHeights(int surfaceIdx, const float *rowHeights, int binCount);
     void syncGpuHeights(int surfaceIdx, const float *rowHeights, int binCount);
     uint32_t consumeGpuHeightWriteMask();
     void consumeGpuDragShed(std::array<float, kMaxSurfaces> &outSignedShed);
     void applyGpuSlideEvents(const std::vector<GpuSlideEvent> &events, float overflowMass);
+    // Compute-mode clipped-edge loss route: height mass clipped off a window edge is sent
+    // to the slide-overflow buffers (slide on) or queued as bottom-row GPU deposits (slide off).
+    void routeGpuClippedEdgeLoss(int surfaceIdx, int newBins, float leftMassPx, float rightMassPx);
     std::vector<PendingGpuDeposit> consumePendingGpuDeposits();
+    // Compute->CPU handoff helpers: drain every pending GPU deposit (including the overflow
+    // carry) into CPU heights, restore the GPU particle pool, and mark all surface textures
+    // dirty so the CPU accumulation texture does a full re-upload.
+    void flushPendingGpuDepositsToCpu();
+    void importGpuParticlePool(const std::vector<GpuParticleData> &pool, int activeCount);
+    void markAllSurfaceTexturesDirty();
     // Advances each surface's prevLocalY to its current localY after the compute backend has
     // uploaded the pre-move surface snapshot. Marks surfaces dirty when an updated snapshot is
     // needed so the next dispatch sees prevLocalY == localY until the next window move.

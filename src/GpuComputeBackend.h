@@ -4,6 +4,7 @@
 #include "Config.h"
 #include "SnowSimulation.h"
 
+#include <QHash>
 #include <QOpenGLFunctions_4_3_Core>
 #include <QString>
 #include <array>
@@ -25,6 +26,10 @@ public:
     void destroy();
 
     bool hasDispatched() const { return m_firstDispatched; }
+
+    // Compute->CPU handoff: pull the authoritative GPU height rows, slide-event tail and
+    // pending deposits back into the simulation, and restore particles when possible.
+    void readbackToSimulation(SnowSimulation &simulation);
 
     // Returns false if runtime compute verification fails and caller should fall back to CPU simulation
     bool stepAndDraw(float dt,
@@ -65,15 +70,26 @@ private:
     static std::unique_ptr<CachedShaderProgram> compileComputeProgram(const char *compRes);
     void setUniformValueUint(CachedShaderProgram &program, const char *name, GLuint value);
     void syncSurfaceBuffers(bool forceClearAccum,
-                            const SnowSimulation &simulation,
+                            SnowSimulation &simulation,
                             GLuint &heightTex,
                             int &heightTexWidth);
+    int gpuRowForSurface(const SnowSimulation &simulation, int cpuRow) const;
+    void drainSlideEventTail(SnowSimulation &simulation, int heightTexWidth);
+    void routeClipLossFromBackup(int row,
+                                 int newBins,
+                                 int prevRow,
+                                 int prevBins,
+                                 int srcStart,
+                                 int copyCount,
+                                 int texW,
+                                 SnowSimulation &simulation);
     bool isVboSlotSynced(GLuint vbo) const;
     void markVboSlotSynced(GLuint vbo, uint64_t stepRev);
     void invalidateVboSlot(GLuint vbo);
 
     bool m_active = false;
     bool m_firstDispatched = false;
+    bool m_hasShaderWrites = false;
     bool m_verified = false;
     bool m_forceImageStore = true;
 
@@ -98,6 +114,7 @@ private:
     int m_particleCount = 0;       // allocated/uploaded pool size in m_particleSbo
     int m_activeParticleCount = 0; // simulation/draw cursor (<= m_particleCount)
     int m_surfaceCount = 0;
+    int m_heightTexWidth = 0;
     bool m_hasPendingResample = false;
     std::array<GLint, SnowSimulation::kMaxSurfaces * 4> m_resampleInfo{};
     uint32_t m_frameCounter = 0;
@@ -117,8 +134,14 @@ private:
     std::vector<float> m_visUpload;
     std::vector<TrackedSurfaceRow> m_trackedRows;
     std::vector<TrackedSurfaceRow> m_prevTrackedRows;
+    uint32_t m_trackedRowsLayoutRev = 0;
+    QHash<QString, int> m_prevRowByIdCache;
+    uint32_t m_prevRowCacheLayoutRev = 0;
+    bool m_prevRowCacheValid = false;
     std::vector<GpuSurfaceData> m_surfsScratch;
     std::vector<float> m_zeroRowHeightsScratch;
     std::vector<float> m_avalancheReadbackScratch;
     std::vector<float> m_avalancheHeightsScratch;
+    std::vector<float> m_clipHeightScratch;
+    std::vector<uint32_t> m_clipDepositScratch;
 };

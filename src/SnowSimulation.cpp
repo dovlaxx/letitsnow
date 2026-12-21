@@ -247,6 +247,9 @@ void SnowSimulation::syncGpuHeights(int surfaceIdx, const float *rowHeights, int
         }
     }
     surf.hasSnow = nonZero;
+    if (nonZero) {
+        m_hasAccumulatedSnow = true;
+    }
 }
 
 uint32_t SnowSimulation::consumeGpuHeightWriteMask()
@@ -1273,7 +1276,10 @@ void SnowSimulation::setWindowsGlobal(const QVector<WindowSurfaceInfo> &windows)
                 dstMass += static_cast<double>(h);
             }
             const double lostMass = srcMass - dstMass;
-            if (lostMass > 1e-4) {
+            // In compute mode the GPU owns height transforms (pass-2 resample / clipped-edge
+            // routes) and the CPU heights may have just been synced from a GPU readback;
+            // spawning resize-loss clumps here would double-count the lost mass.
+            if (lostMass > 1e-4 && !m_computeMode) {
                 const int perSurfaceIdx = static_cast<int>(m_surfaces.size());
                 if (m_config.windowSlideEnabled) {
                     // A resize/move resample shrank or clipped snow off the top surface: turn the
@@ -2661,7 +2667,8 @@ void SnowSimulation::updateSnowballs(float dt)
                     const SnowballCraterResult crater = SnowballPhysics::carveCrater(
                         surf.heights.data(), visibility, bins, bin, radiusBins, depthFactor);
                     if (crater.massRemoved > 1e-6f) {
-                        surf.hasSnow = true;
+                        surf.hasSnow = std::any_of(surf.heights.begin(), surf.heights.end(),
+                                                   [](float h) { return h > 0.01f; });
                         if (m_computeMode) {
                             surf.pendingGpuHeightWrite = true;
                         }
@@ -2780,6 +2787,155 @@ void SnowSimulation::applyGpuSlideEvents(const std::vector<GpuSlideEvent> &event
                                         anchor.sourceSurface);
         }
     }
+}
+
+void SnowSimulation::routeGpuClippedEdgeLoss(int surfaceIdx,
+                                             int newBins,
+                                             float leftMassPx,
+                                             float rightMassPx)
+{
+    if (surfaceIdx <= 0 || surfaceIdx >= static_cast<int>(m_surfaces.size())) {
+        return;
+    }
+    AccumSurface &surf = m_surfaces[static_cast<size_t>(surfaceIdx)];
+    if (surf.kind != SurfaceKind::Window || surf.heights.empty()) {
+        return;
+    }
+    const int bins = static_cast<int>(surf.heights.size());
+    const int rightBin = std::clamp(newBins > 0 ? newBins - 1 : bins - 1, 0, bins - 1);
+    auto routeSide = [&](bool right, float massPx) {
+        if (massPx <= 1e-4f) {
+            return;
+        }
+        if (m_config.windowSlideEnabled) {
+            const int edgeBin = right ? rightBin : 0;
+            accumulateSurfaceSlideOverflow(surf, surfaceIdx, edgeBin, massPx, 0.5f);
+            return;
+        }
+        // Slide-off disabled: mirror the pass-2 shrink-loss path by queueing the lost mass
+        // as a bottom-row GPU deposit (the compute backend consumes the queue for the next
+        // accum dispatch, or the compute->CPU handoff flushes it into CPU heights).
+        if (m_surfaces.empty()) {
+            return;
+        }
+        const AccumSurface &bottom = m_surfaces[0];
+        const int bBins = static_cast<int>(bottom.heights.size());
+        if (bBins <= 0) {
+            return;
+        }
+        const int edgeBin = right ? rightBin : 0;
+        const float worldX =
+            surf.localX + (static_cast<float>(edgeBin) + 0.5f) * static_cast<float>(kBinWidthPx);
+        const int bBin = std::clamp(
+            static_cast<int>((worldX - bottom.localX) / static_cast<float>(kBinWidthPx)),
+            0, bBins - 1);
+        enqueueGpuDeposit(bBin, massPx, 0);
+    };
+    routeSide(false, leftMassPx);
+    routeSide(true, rightMassPx);
+}
+
+void SnowSimulation::flushPendingGpuDepositsToCpu()
+{
+    if (m_pendingGpuDeposits.empty() && m_gpuDepositCarry.empty()) {
+        return;
+    }
+    std::vector<PendingGpuDeposit> entries;
+    entries.reserve(m_pendingGpuDeposits.size() + m_gpuDepositCarry.size());
+    entries.swap(m_pendingGpuDeposits);
+    auto mergeEntry = [&entries](const PendingGpuDeposit &entry) {
+        for (PendingGpuDeposit &existing : entries) {
+            if (existing.row == entry.row && existing.bin == entry.bin) {
+                existing.fixedAmount += entry.fixedAmount;
+                return;
+            }
+        }
+        entries.push_back(entry);
+    };
+    for (const PendingGpuDeposit &carry : m_gpuDepositCarry) {
+        mergeEntry(carry);
+    }
+    m_gpuDepositCarry.clear();
+    if (m_surfaces.empty()) {
+        return;
+    }
+    for (const PendingGpuDeposit &dep : entries) {
+        if (dep.fixedAmount == 0u) {
+            continue;
+        }
+        const float gainPx = static_cast<float>(dep.fixedAmount) * 0.001f;
+        if (!(gainPx > 0.0f)) {
+            continue;
+        }
+        int targetRow = dep.row;
+        if (targetRow < 0 || targetRow >= static_cast<int>(m_surfaces.size())) {
+            targetRow = 0;
+        }
+        if (targetRow > 0 && m_surfaces[static_cast<size_t>(targetRow)].kind == SurfaceKind::Window &&
+            !m_config.windowSnowEnabled) {
+            targetRow = 0;
+        }
+        AccumSurface &surf = m_surfaces[static_cast<size_t>(targetRow)];
+        if (surf.heights.empty()) {
+            continue;
+        }
+        const int bins = static_cast<int>(surf.heights.size());
+        const int bin = std::clamp(dep.bin, 0, bins - 1);
+        const float surfLimit = (surf.kind == SurfaceKind::CursorCap)
+                                    ? std::min(m_config.accumulationHeightLimit, 12.0f)
+                                    : m_config.accumulationHeightLimit;
+        if (surfLimit <= 0.1f) {
+            continue;
+        }
+        depositToSurface(surf, bin, gainPx, surfLimit);
+    }
+    m_accumulationDirty = true;
+}
+
+void SnowSimulation::importGpuParticlePool(const std::vector<GpuParticleData> &pool, int activeCount)
+{
+    if (pool.empty() || m_particles.empty()) {
+        return;
+    }
+    const size_t count = std::min(pool.size(), m_particles.size());
+    for (size_t i = 0; i < count; ++i) {
+        const GpuParticleData &g = pool[i];
+        Particle &p = m_particles[i];
+        p.x = g.x;
+        p.y = g.y;
+        p.vx = g.vx;
+        p.vy = g.vy;
+        p.baseSpeed = g.baseSpeed;
+        p.size = g.size;
+        p.rotation = g.rotation;
+        p.rotSpeed = g.rotSpeed;
+        p.alpha = g.alpha;
+        p.softness = g.softness;
+        p.phase = g.phase;
+        p.flutterFreq = g.flutterFreq;
+        p.flutterAmp = g.flutterAmp;
+        p.depth = g.depth;
+        p.layer = std::clamp(static_cast<int>(std::lround(g.layer)), 0, 3);
+        p.spriteIndex = g.spriteIndex;
+        p.swirlSign = (std::sin(p.phase) >= 0.0f) ? 1.0f : -1.0f;
+    }
+    if (activeCount >= 0) {
+        m_activeParticleCount = std::clamp(activeCount, 0, static_cast<int>(m_particles.size()));
+    }
+    syncCpuInstances();
+}
+
+void SnowSimulation::markAllSurfaceTexturesDirty()
+{
+    bool anySnow = false;
+    for (AccumSurface &surf : m_surfaces) {
+        ++surf.textureRevision;
+        if (surf.hasSnow) {
+            anySnow = true;
+        }
+    }
+    m_hasAccumulatedSnow = anySnow;
+    m_accumulationDirty = true;
 }
 
 bool SnowSimulation::depositLossToBottom(float worldX, float amount)
@@ -3866,7 +4022,7 @@ void SnowSimulation::stepGpuAux(float dt, const GlobalSleighState &sleigh)
             // prevLocalY is advanced by the compute backend after it uploads the pre-move
             // surface snapshot (see advanceGpuPrevLocalY).
             if (m_config.iciclesEnabled && m_config.windowIciclesEnabled &&
-                (surf.hasSnow || !m_config.windowSnowEnabled) &&
+                (surf.hasSnow || m_computeMode || !m_config.windowSnowEnabled) &&
                 m_config.accumulationHeightLimit > 0.5f && m_gustFactor < 0.25f) {
                 surf.icicleGrowth = std::min(1.0f, surf.icicleGrowth + dt * 0.03f);
             } else {
