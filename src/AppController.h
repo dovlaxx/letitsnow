@@ -82,6 +82,7 @@ private Q_SLOTS:
 private:
     void syncSnowballConfigToController();
     void advanceSnowballArmClock();
+    void updateSnowballCatcherTarget();
     void applyWeatherPresetMerged(const SnowConfig &preset);
     QString applyPresetByName(const QString &name);
     SnowConfig effectiveOverlayConfig() const;
@@ -190,4 +191,6 @@ private:
     SnowballArmController m_snowballArm;
     QTimer m_snowballDisarmTimer;
     QElapsedTimer m_snowballArmClock;
+    QPointF m_lastCursorGlobal;
+    bool m_hasLastCursorGlobal = false;
 };

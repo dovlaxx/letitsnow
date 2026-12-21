@@ -165,10 +165,39 @@ void AppController::setSnowballArmed(bool armed)
         m_snowballDisarmTimer.stop();
     }
     const bool state = m_snowballArm.isArmed();
+    if (state) {
+        // Resolve the pointer monitor before arming so only one overlay activates its
+        // input-blocking catcher.
+        updateSnowballCatcherTarget();
+    }
     for (auto &overlay : m_overlays) {
         overlay->setSnowballArmed(state);
     }
+    if (!state) {
+        updateSnowballCatcherTarget();
+    }
     m_tray.setSnowballState(m_config.snowballEnabled, state);
+}
+
+void AppController::updateSnowballCatcherTarget()
+{
+    if (m_overlays.empty()) {
+        return;
+    }
+    if (!m_hasLastCursorGlobal) {
+        // No cursor sample yet: default to the primary monitor so input is never blocked
+        // on every output simultaneously.
+        QScreen *primary = QGuiApplication::primaryScreen();
+        for (auto &overlay : m_overlays) {
+            overlay->setSnowballPointerPresent(primary && overlay->targetScreen() == primary);
+        }
+        return;
+    }
+    for (auto &overlay : m_overlays) {
+        QScreen *scr = overlay->targetScreen();
+        const bool contains = scr && QRectF(scr->geometry()).contains(m_lastCursorGlobal);
+        overlay->setSnowballPointerPresent(contains);
+    }
 }
 
 void AppController::configureWeatherService()
@@ -272,9 +301,12 @@ void AppController::start(bool startPaused,
 
     connect(&m_dbusBridge, &DBusBridge::cursorMoved, this, [this](const QPointF &pos) {
         m_idleMonitor.reportActivity();
+        m_lastCursorGlobal = pos;
+        m_hasLastCursorGlobal = true;
         for (auto &overlay : m_overlays) {
             overlay->setCursorGlobal(pos);
         }
+        updateSnowballCatcherTarget();
     });
 
     connect(&m_dbusBridge, &DBusBridge::windowsChanged, this, [this](const QVector<WindowSurfaceInfo> &windows) {
@@ -316,9 +348,12 @@ void AppController::start(bool startPaused,
 
     connect(&m_wlrootsBridge, &WlrootsBridge::cursorMoved, this, [this](const QPointF &pos) {
         m_idleMonitor.reportActivity();
+        m_lastCursorGlobal = pos;
+        m_hasLastCursorGlobal = true;
         for (auto &overlay : m_overlays) {
             overlay->setCursorGlobal(pos);
         }
+        updateSnowballCatcherTarget();
     });
     connect(&m_wlrootsBridge, &WlrootsBridge::windowsChanged, this, [this](const QVector<WindowSurfaceInfo> &windows) {
         for (auto &overlay : m_overlays) {
@@ -1247,7 +1282,9 @@ void AppController::applyPowerProfileToOverlays()
 
     const bool idleThrottleActive = m_config.idleThrottleEnabled && m_userIdle;
     for (auto &overlay : m_overlays) {
-        overlay->applyConfig(eff);
+        // Single applier of the effective config: the per-overlay cache makes repeat calls
+        // (config changes, power/status updates, hotplug) cheap no-ops.
+        overlay->applyEffectiveConfig(eff);
         overlay->setIdleThrottleActive(idleThrottleActive);
         overlay->setPowerProfile(densityScale, fpsCap);
     }
@@ -1347,6 +1384,9 @@ void AppController::createOverlayForScreen(QScreen *screen)
                     setSnowballArmed(false);
                 }
             });
+    connect(overlay.get(), &OverlayWindow::snowballGestureCancelled, this, [this]() {
+        m_snowballArm.pointerCancel();
+    });
     connect(overlay.get(), &OverlayWindow::perfHealthChanged, this,
             [this](const QString &screenName, bool hasWarn, const QString &hintText, int recHz) {
                 if (hasWarn) {
@@ -1362,7 +1402,7 @@ void AppController::createOverlayForScreen(QScreen *screen)
                 }
             });
 
-    overlay->applyConfig(effectiveOverlayConfig());
+    overlay->applyEffectiveConfig(effectiveOverlayConfig());
     overlay->setRealWeatherModifiers(m_realWeatherModifiers);
     overlay->setIdleThrottleActive(m_config.idleThrottleEnabled && m_userIdle);
     overlay->setKWinButtonLayout(m_kwinButtonLayout);
@@ -1376,10 +1416,12 @@ void AppController::createOverlayForScreen(QScreen *screen)
     overlay->setSleighFlight(m_sleighFlight);
     overlay->setSuppressed(suppressed);
     overlay->show();
+    overlay->setSnowballPointerPresent(false);
     overlay->setSnowballArmed(m_snowballArm.isArmed());
 
     qInfo() << "[linux-snow] Overlay attached to monitor:" << screen->name() << screen->geometry();
     m_overlays.push_back(std::move(overlay));
+    updateSnowballCatcherTarget();
     applyPowerProfileToOverlays();
 }
 
@@ -1405,6 +1447,7 @@ void AppController::onScreenRemoved(QScreen *screen)
             m_perfHealthByScreen.remove(screen->name());
         }
         m_overlays.erase(it, m_overlays.end());
+        updateSnowballCatcherTarget();
     }
     if (m_settingsDialog) {
         m_settingsDialog->refreshMonitorChoices();
@@ -1705,9 +1748,6 @@ void AppController::onReloadConfigFromDisk()
         m_perfStatsByScreen.clear();
         m_perfHealthByScreen.clear();
     }
-    for (auto &overlay : m_overlays) {
-        overlay->applyConfig(eff);
-    }
     if (m_settingsDialog) {
         m_settingsDialog->setPerfStatsText(formatPerfStatsText());
         bool warn = false;
@@ -1770,9 +1810,6 @@ void AppController::onConfigChanged(const SnowConfig &newConfig)
     if (!eff.perfDebugEnabled) {
         m_perfStatsByScreen.clear();
         m_perfHealthByScreen.clear();
-    }
-    for (auto &overlay : m_overlays) {
-        overlay->applyConfig(eff);
     }
     if (m_settingsDialog) {
         m_settingsDialog->setPerfStatsText(formatPerfStatsText());
