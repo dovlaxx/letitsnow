@@ -756,23 +756,31 @@ bool GpuComputeBackend::stepAndDraw(float dt,
     }
     m_lastWindowSnowEnabled = config.windowSnowEnabled;
 
-    const uint32_t avalancheBits = simulation.consumeGpuAvalancheMask();
+    const bool canAccum = (config.accumulationHeightLimit > 0.5f && m_surfaceCount > 0 && heightTex != 0);
+    uint32_t avalancheBits = 0u;
     std::array<float, SnowSimulation::kMaxSurfaces> dragShedSigned{};
-    simulation.consumeGpuDragShed(dragShedSigned);
     bool hasDragShed = false;
-    for (int r = 1; r < m_surfaceCount; ++r) {
-        if (dragShedSigned[static_cast<size_t>(r)] != 0.0f) {
-            hasDragShed = true;
-            break;
+    std::vector<PendingGpuDeposit> extraDeposits;
+    if (canAccum) {
+        avalancheBits = simulation.consumeGpuAvalancheMask();
+        simulation.consumeGpuDragShed(dragShedSigned);
+        for (int r = 1; r < m_surfaceCount; ++r) {
+            if (dragShedSigned[static_cast<size_t>(r)] != 0.0f) {
+                hasDragShed = true;
+                break;
+            }
         }
+        extraDeposits = simulation.consumePendingGpuDeposits();
     }
-    const std::vector<PendingGpuDeposit> extraDeposits = simulation.consumePendingGpuDeposits();
+    // When accumulation cannot run at all (limit disabled, no surfaces or no height
+    // texture), the queues stay inside the simulation: pending deposits keep merging
+    // into the bounded queue/carry and avalanche/drag-shed flags persist until an
+    // accum dispatch actually runs, instead of being consumed and silently dropped.
 
     const bool slotNeedsSync =
         (m_activeParticleCount > 0) && !isVboSlotSynced(instanceVboSlot);
     const bool runSim = (m_activeParticleCount > 0) &&
                         (stepDt > 0.0f || !m_firstDispatched || slotNeedsSync);
-    const bool canAccum = (config.accumulationHeightLimit > 0.5f && m_surfaceCount > 0 && heightTex != 0);
     const bool warmCursorActive = simulation.hasCursorOnScreen();
     if (canAccum && stepDt > 0.0f) {
         m_accumDtAccum = std::min(m_accumDtAccum + stepDt, 0.10f);
@@ -1037,8 +1045,11 @@ bool GpuComputeBackend::stepAndDraw(float dt,
             glBindImageTexture(0, 0, 0, GL_FALSE, 0, GL_READ_ONLY, GL_RG32F);
             recordStageErr("accumUnbindImage");
 
-            if (config.windowSlideEnabled && m_depositSbo != 0 && heightTexWidth > 0) {
+            if (m_depositSbo != 0 && heightTexWidth > 0) {
                 // Bounded once-per-accum-frame readback of the slide event tail (<= ~800 bytes).
+                // Always drained and zeroed regardless of windowSlideEnabled so a mid-run
+                // toggle never leaves stale events to replay later; the simulation routes
+                // drained mass to taskbar snow when slide-off is disabled.
                 glMemoryBarrier(GL_BUFFER_UPDATE_BARRIER_BIT);
                 std::array<uint32_t, SnowSimulation::kSlideEventTailWords> tail{};
                 const GLintptr tailOffset =

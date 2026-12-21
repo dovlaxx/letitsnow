@@ -141,27 +141,23 @@ void main()
         }
         float h = 0.0;
         uint dep = 0u;
+        const int baseOff = prevRow * uMaxBins;
         if (prevBins > 0) {
-            const int baseOff = prevRow * uMaxBins;
             if (newBins == 1 || prevBins == 1) {
-                if (newBins == 1 && prevBins == 1) {
-                    h = backupData[baseOff].x;
-                    dep = backupDeposits[baseOff];
-                } else if (newBins == 1) {
-                    // Collapsing to one bin keeps the endpoint height sample; gather every
-                    // pending deposit so shrinking never drops queued deposit mass.
-                    h = backupData[baseOff].x;
+                // 1<->N mirrors the CPU resampleHeights early-return path: every
+                // destination bin keeps the single source height.
+                h = backupData[baseOff].x;
+                if (newBins == 1) {
+                    // Collapsing to one bin gathers every pending deposit so shrinking
+                    // never drops queued deposit mass (GPU-only queue; the CPU applies
+                    // pending deposits before resampling).
                     for (int sk = 0; sk < prevBins; ++sk) {
                         dep += backupDeposits[baseOff + sk];
                     }
-                } else {
-                    // Expanding from one bin: scale height mass across the new bins (mirrors
-                    // CPU resampleHeights' widening clamp) and assign the single pending
-                    // deposit to bin 0 only so it is not duplicated.
-                    h = backupData[baseOff].x / float(newBins);
-                    if (bin == 0) {
-                        dep = backupDeposits[baseOff];
-                    }
+                } else if (bin == 0) {
+                    // Expanding from one bin assigns the single pending deposit to
+                    // bin 0 only so it is not duplicated.
+                    dep = backupDeposits[baseOff];
                 }
             } else {
                 float srcPos = (float(bin) / float(newBins - 1)) * float(prevBins - 1);
@@ -185,18 +181,67 @@ void main()
                         dep += backupDeposits[baseOff + sk];
                     }
                 }
+                // Widening clamp mirrors CPU resampleHeights(): endpoint-preserving
+                // interpolation alone grows a uniform row by ~newBins/prevBins, so
+                // scale the resampled row back to the source total and fold the
+                // rounding residual into the tallest destination bin. Every
+                // invocation recomputes the same row totals deterministically.
+                float srcTotal = 0.0;
+                for (int sk = 0; sk < prevBins; ++sk) {
+                    srcTotal += backupData[baseOff + sk].x;
+                }
+                if (srcTotal > 1e-12) {
+                    float dstTotal = 0.0;
+                    int maxIdx = 0;
+                    float maxH = -1.0;
+                    for (int j = 0; j < newBins; ++j) {
+                        float jPos = (float(j) / float(newBins - 1)) * float(prevBins - 1);
+                        int j0 = clamp(int(floor(jPos)), 0, prevBins - 1);
+                        int j1 = min(j0 + 1, prevBins - 1);
+                        float jf = jPos - float(j0);
+                        float hj = mix(backupData[baseOff + j0].x, backupData[baseOff + j1].x, jf);
+                        dstTotal += hj;
+                        if (hj > maxH) {
+                            maxH = hj;
+                            maxIdx = j;
+                        }
+                    }
+                    if (dstTotal > srcTotal) {
+                        const float scaleFactor = srcTotal / dstTotal;
+                        h *= scaleFactor;
+                        const float residual = srcTotal - dstTotal * scaleFactor;
+                        if (bin == maxIdx) {
+                            h = max(0.0, h + residual);
+                        }
+                    }
+                }
             }
         }
         surfaceData[idx] = vec2(h, 0.0);
         deposits[idx] = dep;
-        if (row > 0 && bin == 0 && prevBins > newBins) {
-            float droppedMass = 0.0;
-            int prevBase = prevRow * uMaxBins;
-            for (int tb = newBins; tb < prevBins; ++tb) {
-                droppedMass += backupData[prevBase + tb].x;
+        if (row > 0 && bin == 0 && prevBins > newBins && prevBins > 0) {
+            // Shrink loss mirrors the CPU caller: lostMass = max(0, srcTotal - dstTotal)
+            // over the resampled row, NOT a tail sum (the retained endpoint bin must
+            // not be double-counted; e.g. [1,0,0,1] -> 2 bins keeps [1,1] with zero loss).
+            float srcTotal = 0.0;
+            for (int tb = 0; tb < prevBins; ++tb) {
+                srcTotal += backupData[baseOff + tb].x;
             }
+            float dstTotal = 0.0;
+            if (newBins == 1) {
+                dstTotal = backupData[baseOff].x;
+            } else {
+                for (int j = 0; j < newBins; ++j) {
+                    float jPos = (float(j) / float(newBins - 1)) * float(prevBins - 1);
+                    int j0 = clamp(int(floor(jPos)), 0, prevBins - 1);
+                    int j1 = min(j0 + 1, prevBins - 1);
+                    float jf = jPos - float(j0);
+                    dstTotal += mix(backupData[baseOff + j0].x, backupData[baseOff + j1].x, jf);
+                }
+            }
+            const float droppedMass = max(0.0, srcTotal - dstTotal);
             if (uWindowSlideEnabled != 0) {
-                if (droppedMass > 0.08) {
+                if (droppedMass > 1e-4) {
                     emitSlideEvent(row, max(0, newBins - 1), droppedMass);
                 }
             } else if (droppedMass > 1e-4) {
@@ -210,7 +255,7 @@ void main()
                         worldX < bottomSurf.rect.x + bottomSurf.rect.z) {
                         int bBin = clamp(int((worldX - bottomSurf.rect.x) / uBinWidth),
                                          0, bottomSurf.meta.x - 1);
-                        atomicAdd(deposits[bBin], uint(droppedMass * 1000.0));
+                        atomicAdd(deposits[bBin], uint(max(0.0, round(droppedMass * 1000.0))));
                     }
                 }
             }
@@ -253,14 +298,26 @@ void main()
         float depPx = float(depFixed) * 0.001;
         float vis = surfaceVis[idx];
 
-        // Spread CPU-landed clump deposits across the same 5-bin kernel as SnowSimulation::depositToSurface
+        // Spread CPU-landed clump deposits across the same 5-bin kernel as SnowSimulation::depositToSurface.
+        // Kernel shares hitting invisible/out-of-bounds bins are renormalized onto the
+        // visible in-bounds kernel bins (mirrors the CPU depositToSurface renormalization).
         if (row == 0 && vis > 0.5 && uExtraDepositCount > 0) {
             int extraCount = min(uExtraDepositCount, 32);
             for (int k = 0; k < extraCount; ++k) {
                 int dist = abs(bin - uExtraDeposits[k].x);
                 if (dist <= 2) {
-                    float w = (dist == 0) ? 0.36 : ((dist == 1) ? 0.22 : 0.10);
-                    depPx += float(uExtraDeposits[k].y) * 0.001 * w;
+                    float visibleWeightSum = 0.0;
+                    for (int nbk = -2; nbk <= 2; ++nbk) {
+                        int nb = uExtraDeposits[k].x + nbk;
+                        if (nb >= 0 && nb < bins && surfaceVis[row * uMaxBins + nb] > 0.5) {
+                            float w = (nbk == 0) ? 0.36 : ((abs(nbk) == 1) ? 0.22 : 0.10);
+                            visibleWeightSum += w;
+                        }
+                    }
+                    if (visibleWeightSum > 1e-4) {
+                        float w = (dist == 0) ? 0.36 : ((dist == 1) ? 0.22 : 0.10);
+                        depPx += float(uExtraDeposits[k].y) * 0.001 * w / visibleWeightSum;
+                    }
                 }
             }
         }
@@ -272,8 +329,18 @@ void main()
                 }
                 int dist = abs(bin - uExtraRowDeposits[k].y);
                 if (dist <= 2) {
-                    float w = (dist == 0) ? 0.36 : ((dist == 1) ? 0.22 : 0.10);
-                    depPx += float(uExtraRowDeposits[k].z) * 0.001 * w;
+                    float visibleWeightSum = 0.0;
+                    for (int nbk = -2; nbk <= 2; ++nbk) {
+                        int nb = uExtraRowDeposits[k].y + nbk;
+                        if (nb >= 0 && nb < bins && surfaceVis[row * uMaxBins + nb] > 0.5) {
+                            float w = (nbk == 0) ? 0.36 : ((abs(nbk) == 1) ? 0.22 : 0.10);
+                            visibleWeightSum += w;
+                        }
+                    }
+                    if (visibleWeightSum > 1e-4) {
+                        float w = (dist == 0) ? 0.36 : ((dist == 1) ? 0.22 : 0.10);
+                        depPx += float(uExtraRowDeposits[k].z) * 0.001 * w / visibleWeightSum;
+                    }
                 }
             }
         }
@@ -366,8 +433,8 @@ void main()
                             worldX < bottomSurf.rect.x + bottomSurf.rect.z) {
                             int bBin = clamp(int((worldX - bottomSurf.rect.x) / uBinWidth),
                                              0, bottomSurf.meta.x - 1);
-                            // uint(...) truncation accepted approximation.
-                            atomicAdd(deposits[bBin], uint(dragLoss * 1000.0));
+                            // Rounded fixed-point transfer (no sub-milli-px truncation leak).
+                            atomicAdd(deposits[bBin], uint(max(0.0, round(dragLoss * 1000.0))));
                         }
                     }
                 }
@@ -376,8 +443,25 @@ void main()
 
         if (isWindow && uWindowSlideEnabled != 0 && h > surfLimit) {
             emitSlideEvent(row, bin, h - surfLimit);
+        } else if (isWindow && h > surfLimit) {
+            // Slide-off disabled: transfer the over-limit excess to the taskbar (10%
+            // atmospheric loss, mirrors the CPU deposit/drift overflow policy) instead
+            // of deleting it at the clamp.
+            GpuSurface bottomSurf = surfaces[0];
+            if (bottomSurf.meta.x > 0) {
+                float worldX = surf.rect.x + (float(bin) + 0.5) * uBinWidth;
+                if (worldX >= bottomSurf.rect.x && worldX < bottomSurf.rect.x + bottomSurf.rect.z) {
+                    int bBin = clamp(int((worldX - bottomSurf.rect.x) / uBinWidth),
+                                     0, bottomSurf.meta.x - 1);
+                    atomicAdd(deposits[bBin], uint(max(0.0, round((h - surfLimit) * 900.0))));
+                }
+            }
+            h = surfLimit;
         }
-        h = clamp(h, 0.0, surfLimit);
+        // Bottom row (row 0) mirrors the CPU relax path: the taskbar may sit above
+        // uAccumLimit after relaxation or saturation deposits; keep the excess
+        // instead of deleting it (pass 1 already follows this policy).
+        h = (row == 0) ? max(h, 0.0) : clamp(h, 0.0, surfLimit);
         surfaceData[idx].y = h;
     } else {
         float hCenter = surfaceData[idx].y;
@@ -468,7 +552,7 @@ void main()
                     float worldX = surf.rect.x + (float(bin) + 0.5) * uBinWidth;
                     if (worldX >= bottomSurf.rect.x && worldX < bottomSurf.rect.x + bottomSurf.rect.z) {
                         int bBin = clamp(int((worldX - bottomSurf.rect.x) / uBinWidth), 0, bottomSurf.meta.x - 1);
-                        atomicAdd(deposits[bBin], uint(loss * 850.0));
+                        atomicAdd(deposits[bBin], uint(max(0.0, round(loss * 850.0))));
                     }
                 }
             }
@@ -501,7 +585,7 @@ void main()
                                                         : (surf.rect.x + surf.rect.z - halfBin);
                                 if (edgeX >= bottomSurf.rect.x && edgeX < bottomSurf.rect.x + bottomSurf.rect.z) {
                                     int bBin = clamp(int((edgeX - bottomSurf.rect.x) / uBinWidth), 0, bottomSurf.meta.x - 1);
-                                    atomicAdd(deposits[bBin], uint(excess * 900.0));
+                                    atomicAdd(deposits[bBin], uint(max(0.0, round(excess * 900.0))));
                                 }
                             }
                         }
@@ -521,7 +605,7 @@ void main()
                                                      : (surf.rect.x + surf.rect.z - halfBin);
                             if (edgeX >= bottomSurf.rect.x && edgeX < bottomSurf.rect.x + bottomSurf.rect.z) {
                                 int bBin = clamp(int((edgeX - bottomSurf.rect.x) / uBinWidth), 0, bottomSurf.meta.x - 1);
-                                atomicAdd(deposits[bBin], uint(spill * 900.0));
+                                atomicAdd(deposits[bBin], uint(max(0.0, round(spill * 900.0))));
                             }
                         }
                     }

@@ -276,7 +276,10 @@ void main()
             float surfaceTopY = surf.rect.y - h;
             float prevSurfaceTopY = surf.rect.w - h;
             if (prevY <= prevSurfaceTopY + 3.0 && y >= surfaceTopY) {
-                if (h < surfLimit) {
+                {
+                    // Deposit even when this bin is saturated (mirrors CPU tryDepositFlake):
+                    // the pass-0 clamp routes over-limit window excess to slide events or the
+                    // taskbar, so a full bin no longer discards the whole flake.
                     float roleBoost = isBottom ? 1.0 : (isCursorCap ? 2.0 : uWindowDepositBoost);
                     float accumScale = (uAccumScale > 0.0) ? uAccumScale : 1.0;
                     float gain = (1.00 + 0.75 * depth) * roleBoost * accumScale * 1000.0;
@@ -296,13 +299,61 @@ void main()
                         }
                         if (visibleWeightSum > 1e-4) {
                             float invVisible = gain / visibleWeightSum;
+                            // Fixed-point scatter without truncation leak: round each share to
+                            // whole milli-px, then fold the residual (total - sum) into the
+                            // center bin (or the first visible kernel bin) so each flake adds
+                            // exactly its rounded total. If rounding up pushed the neighbor sum
+                            // above the total, shave the excess off the largest share instead
+                            // of underflowing a uint atomicAdd.
+                            int totalFixed = int(round(gain));
+                            int fixedShares[5];
+                            int fixedSum = 0;
                             for (int k = 0; k < 5; ++k) {
                                 int nb = bin + (k - 2);
                                 float w = (k == 0 || k == 4) ? 0.10 : ((k == 1 || k == 3) ? 0.22 : 0.36);
                                 if (nb >= 0 && nb < bins && surfaceVis[base + nb] > 0.5) {
-                                    // uint(...) truncates sub-milli-px fractions per share; kept
-                                    // as an accepted approximation (matches prior kernel).
-                                    atomicAdd(deposits[base + nb], uint(invVisible * w));
+                                    fixedShares[k] = int(round(invVisible * w));
+                                    fixedSum += fixedShares[k];
+                                } else {
+                                    fixedShares[k] = -1;
+                                }
+                            }
+                            int residual = totalFixed - fixedSum;
+                            if (residual < 0) {
+                                int largest = -1;
+                                int largestVal = -1;
+                                for (int k = 0; k < 5; ++k) {
+                                    if (fixedShares[k] > largestVal) {
+                                        largestVal = fixedShares[k];
+                                        largest = k;
+                                    }
+                                }
+                                const int shave = min(-residual, largestVal);
+                                if (largest >= 0) {
+                                    fixedShares[largest] -= shave;
+                                    residual += shave;
+                                }
+                            }
+                            if (residual > 0) {
+                                int foldIdx = (fixedShares[2] >= 0)
+                                                  ? 2
+                                                  : -1;
+                                if (foldIdx < 0) {
+                                    for (int k = 0; k < 5; ++k) {
+                                        if (fixedShares[k] >= 0) {
+                                            foldIdx = k;
+                                            break;
+                                        }
+                                    }
+                                }
+                                if (foldIdx >= 0) {
+                                    fixedShares[foldIdx] += residual;
+                                }
+                            }
+                            for (int k = 0; k < 5; ++k) {
+                                int nb = bin + (k - 2);
+                                if (fixedShares[k] > 0) {
+                                    atomicAdd(deposits[base + nb], uint(fixedShares[k]));
                                 }
                             }
                         }
@@ -312,33 +363,78 @@ void main()
                         // slide off instead of being silently dropped.
                         float skippedFixed = 0.0;
                         int skippedBin = bin;
+                        int totalFixed = int(round(gain));
+                        int fixedShares[5];
+                        int fixedSum = 0;
                         for (int k = 0; k < 5; ++k) {
                             int nb = bin + (k - 2);
                             float w = (k == 0 || k == 4) ? 0.10 : ((k == 1 || k == 3) ? 0.22 : 0.36);
                             float share = gain * w;
                             if (nb >= 0 && nb < bins && surfaceVis[base + nb] > 0.5) {
-                                // uint(...) truncation is an accepted GPU approximation.
-                                atomicAdd(deposits[base + nb], uint(share));
-                            } else if (uWindowSlideEnabled != 0) {
-                                skippedFixed += share;
-                                skippedBin = clamp(nb, 0, bins - 1);
+                                fixedShares[k] = int(round(share));
+                                fixedSum += fixedShares[k];
                             } else {
-                                // Slide-off disabled: land the skipped share on the taskbar row
-                                // (mirrors CPU depositToSurface) instead of dropping it.
-                                GpuSurface bottomSurf = surfaces[0];
-                                if (bottomSurf.meta.x > 0) {
-                                    int clampedNb = clamp(nb, 0, bins - 1);
-                                    float worldX =
-                                        surf.rect.x + (float(clampedNb) + 0.5) * uBinWidth;
-                                    if (worldX >= bottomSurf.rect.x &&
-                                        worldX < bottomSurf.rect.x + bottomSurf.rect.z) {
-                                        int bBin = clamp(
-                                            int((worldX - bottomSurf.rect.x) / uBinWidth), 0,
-                                            bottomSurf.meta.x - 1);
-                                        // uint(...) truncation accepted approximation.
-                                        atomicAdd(deposits[bBin], uint(share));
+                                fixedShares[k] = -1;
+                                if (uWindowSlideEnabled != 0) {
+                                    skippedFixed += share;
+                                    skippedBin = clamp(nb, 0, bins - 1);
+                                } else {
+                                    // Slide-off disabled: land the skipped share on the taskbar row
+                                    // (mirrors CPU depositToSurface) instead of dropping it.
+                                    GpuSurface bottomSurf = surfaces[0];
+                                    if (bottomSurf.meta.x > 0) {
+                                        int clampedNb = clamp(nb, 0, bins - 1);
+                                        float worldX =
+                                            surf.rect.x + (float(clampedNb) + 0.5) * uBinWidth;
+                                        if (worldX >= bottomSurf.rect.x &&
+                                            worldX < bottomSurf.rect.x + bottomSurf.rect.z) {
+                                            int bBin = clamp(
+                                                int((worldX - bottomSurf.rect.x) / uBinWidth), 0,
+                                                bottomSurf.meta.x - 1);
+                                            // Rounded fixed-point transfer (no truncation leak).
+                                            atomicAdd(deposits[bBin], uint(max(0.0, round(share))));
+                                        }
                                     }
                                 }
+                            }
+                        }
+                        // Fold the rounding residual into the center bin so each flake's
+                        // visible scatter equals its rounded total; shave the largest share
+                        // if neighbor rounding overshot (never underflow a uint atomicAdd).
+                        int residual = totalFixed - fixedSum;
+                        if (residual < 0) {
+                            int largest = -1;
+                            int largestVal = -1;
+                            for (int k = 0; k < 5; ++k) {
+                                if (fixedShares[k] > largestVal) {
+                                    largestVal = fixedShares[k];
+                                    largest = k;
+                                }
+                            }
+                            const int shave = min(-residual, largestVal);
+                            if (largest >= 0) {
+                                fixedShares[largest] -= shave;
+                                residual += shave;
+                            }
+                        }
+                        if (residual > 0) {
+                            int foldIdx = (fixedShares[2] >= 0) ? 2 : -1;
+                            if (foldIdx < 0) {
+                                for (int k = 0; k < 5; ++k) {
+                                    if (fixedShares[k] >= 0) {
+                                        foldIdx = k;
+                                        break;
+                                    }
+                                }
+                            }
+                            if (foldIdx >= 0) {
+                                fixedShares[foldIdx] += residual;
+                            }
+                        }
+                        for (int k = 0; k < 5; ++k) {
+                            int nb = bin + (k - 2);
+                            if (fixedShares[k] > 0) {
+                                atomicAdd(deposits[base + nb], uint(fixedShares[k]));
                             }
                         }
                         if (skippedFixed > 0.0) {

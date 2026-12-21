@@ -1170,6 +1170,8 @@ void SnowSimulation::setWindowsGlobal(const QVector<WindowSurfaceInfo> &windows)
     }
     m_surfaces.resize(1); // Keep bottom surface at index 0
 
+    QStringList matchedWindowIds;
+    matchedWindowIds.reserve(windows.size());
     for (const WindowSurfaceInfo &w : windows) {
         if (static_cast<int>(m_surfaces.size()) >= kMaxSurfaces - 1) {
             break;
@@ -1221,6 +1223,9 @@ void SnowSimulation::setWindowsGlobal(const QVector<WindowSurfaceInfo> &windows)
         const auto it = std::find_if(m_prevSurfacesScratch.begin(), m_prevSurfacesScratch.end(),
                                      [&w](const PrevSurfState &p) { return p.id == w.id; });
         const bool isNewWindow = (it == m_prevSurfacesScratch.end());
+        if (!isNewWindow) {
+            matchedWindowIds.push_back(w.id);
+        }
         if (!isNewWindow && !it->heights.empty()) {
             double srcMass = 0.0;
             for (float h : it->heights) {
@@ -1324,6 +1329,70 @@ void SnowSimulation::setWindowsGlobal(const QVector<WindowSurfaceInfo> &windows)
 
         m_surfaces.push_back(std::move(surf));
     }
+
+    // Windows that vanished (closed, minimized or fully off-screen) must not take their
+    // parked slide-off mass with them: flush their buffers as falling clumps (slide on)
+    // or taskbar snow (slide off) so the mass stays conserved and visible.
+    for (PrevSurfState &prev : m_prevSurfacesScratch) {
+        if (prev.id.isEmpty() || matchedWindowIds.contains(prev.id)) {
+            continue;
+        }
+        const double parkedMass = static_cast<double>(prev.leftSpillAccum + prev.rightSpillAccum);
+        double bucketMass = 0.0;
+        for (const SlideOverflowBucket &bucket : prev.slideBuckets) {
+            bucketMass += static_cast<double>(bucket.mass);
+        }
+        if (parkedMass + bucketMass <= 1e-5) {
+            continue;
+        }
+        const float surfLocalX = prev.localX;
+        const float surfWidth = std::max(1.0f, prev.width);
+        const float surfLocalY = prev.localY;
+        if (m_config.windowSlideEnabled) {
+            for (int b = 0; b < kSlideBucketBins; ++b) {
+                const SlideOverflowBucket &bucket = prev.slideBuckets[static_cast<size_t>(b)];
+                if (bucket.mass <= 1e-5f) {
+                    continue;
+                }
+                float spawnOffsetX = bucket.mass > 1e-6f ? bucket.localXMoment / bucket.mass : 0.0f;
+                if (!std::isfinite(spawnOffsetX)) {
+                    spawnOffsetX = (static_cast<float>(b) + 0.5f) /
+                                   static_cast<float>(kSlideBucketBins) * surfWidth;
+                }
+                const float x = std::clamp(surfLocalX + spawnOffsetX, surfLocalX,
+                                           surfLocalX + surfWidth);
+                const float bias = (b < kSlideBucketBins / 2) ? -18.0f : 18.0f;
+                spawnSnowClumpRespectingCap(x, surfLocalY - 1.0f, bucket.mass, bias, 10.0f, -1);
+            }
+            if (prev.leftSpillAccum > 1e-5f) {
+                const float halfBin = 0.5f * static_cast<float>(kBinWidthPx);
+                spawnSnowClumpRespectingCap(surfLocalX + halfBin, surfLocalY - 0.5f,
+                                            prev.leftSpillAccum, -28.0f, 10.0f, -1);
+            }
+            if (prev.rightSpillAccum > 1e-5f) {
+                const float halfBin = 0.5f * static_cast<float>(kBinWidthPx);
+                spawnSnowClumpRespectingCap(surfLocalX + surfWidth - halfBin, surfLocalY - 0.5f,
+                                            prev.rightSpillAccum, 28.0f, 10.0f, -1);
+            }
+        } else {
+            // Slide-off disabled: spread the vanished window's parked mass over its old
+            // span onto the taskbar instead of silently deleting it.
+            const double total = parkedMass + bucketMass;
+            const int pieces = std::clamp(static_cast<int>(std::ceil(total / 6.0)), 1, 4);
+            double remaining = total;
+            for (int pi = 0; pi < pieces && remaining > 1e-6; ++pi) {
+                const double part = (pi + 1 == pieces) ? remaining : total / static_cast<double>(pieces);
+                remaining -= part;
+                if (part <= 1e-6) {
+                    continue;
+                }
+                const float u = (static_cast<float>(pi) + 0.5f) / static_cast<float>(pieces);
+                const float x = surfLocalX + surfWidth * (0.2f + 0.6f * u);
+                depositLossToBottom(x, static_cast<float>(part));
+            }
+        }
+    }
+
     if (!m_initialWindowsSeeded && !windows.isEmpty()) {
         m_initialWindowsSeeded = true;
     }
@@ -1963,8 +2032,16 @@ void SnowSimulation::flushEdgeSpillAccumulators(AccumSurface &surf, int surfIdx)
             surf.rightSpillAccum = 0.0f;
         }
     } else {
-        surf.leftSpillAccum = 0.0f;
-        surf.rightSpillAccum = 0.0f;
+        // Slide-off disabled: transfer the parked edge mass to the taskbar (with the
+        // same 10% atmospheric loss as the edge-spill policy) instead of deleting it.
+        if (surf.leftSpillAccum > 1e-5f) {
+            depositLossToBottom(surf.localX + halfBin, surf.leftSpillAccum * 0.9f);
+            surf.leftSpillAccum = 0.0f;
+        }
+        if (surf.rightSpillAccum > 1e-5f) {
+            depositLossToBottom(surf.localX + surf.width - halfBin, surf.rightSpillAccum * 0.9f);
+            surf.rightSpillAccum = 0.0f;
+        }
     }
 }
 
@@ -1999,6 +2076,21 @@ void SnowSimulation::flushSurfaceSlideBuffers(AccumSurface &surf, int surfIdx)
             const float y = surf.localY - bucket.topH - 0.5f;
             const float bias = (approxBin < bins / 2) ? -18.0f : 18.0f;
             spawnSnowClumpRespectingCap(x, y, bucket.mass, bias, 10.0f, surfIdx);
+        } else {
+            // Slide-off disabled: the parked bucket mass has nowhere to slide, so land it
+            // on the taskbar under the bucket position instead of silently deleting it.
+            const int approxBin =
+                bins > 0 ? std::clamp((b * bins) / kSlideBucketBins, 0, bins - 1) : 0;
+            const float fallbackOffsetX =
+                (static_cast<float>(approxBin) + 0.5f) * static_cast<float>(kBinWidthPx);
+            float spawnOffsetX = bucket.mass > 1e-6f ? bucket.localXMoment / bucket.mass
+                                                     : fallbackOffsetX;
+            if (!std::isfinite(spawnOffsetX)) {
+                spawnOffsetX = fallbackOffsetX;
+            }
+            const float x = std::clamp(surf.localX + spawnOffsetX, surf.localX,
+                                       surf.localX + std::max(0.0f, surf.width));
+            depositLossToBottom(x, bucket.mass);
         }
         bucket = SlideOverflowBucket{};
     }
@@ -2597,6 +2689,36 @@ void SnowSimulation::updateSnowballs(float dt)
 void SnowSimulation::applyGpuSlideEvents(const std::vector<GpuSlideEvent> &events, float overflowMass)
 {
     if (!m_config.windowSlideEnabled) {
+        // Slide-off disabled (e.g. toggled mid-run while events were still queued): the
+        // drained events are real mass, so land them on the taskbar under the event
+        // position (10% atmospheric loss, consistent with the slide-off transfer policy)
+        // instead of discarding them or replaying them into now-unwritable buckets.
+        for (const GpuSlideEvent &ev : events) {
+            if (ev.mass <= 0.0f || ev.surfaceIdx <= 0 ||
+                ev.surfaceIdx >= static_cast<int>(m_surfaces.size())) {
+                continue;
+            }
+            const AccumSurface &surf = m_surfaces[static_cast<size_t>(ev.surfaceIdx)];
+            if (surf.kind != SurfaceKind::Window || surf.heights.empty()) {
+                continue;
+            }
+            const int bins = static_cast<int>(surf.heights.size());
+            const int clampedBin = std::clamp(ev.bin, 0, bins - 1);
+            const float x = surf.localX +
+                            (static_cast<float>(clampedBin) + 0.5f) *
+                                static_cast<float>(kBinWidthPx);
+            depositLossToBottom(x, ev.mass * 0.9f);
+        }
+        if (overflowMass > 1e-5f) {
+            for (size_t s = 1; s < m_surfaces.size(); ++s) {
+                const AccumSurface &surf = m_surfaces[s];
+                if (surf.kind != SurfaceKind::Window || surf.heights.empty()) {
+                    continue;
+                }
+                depositLossToBottom(surf.localX + surf.width * 0.5f, overflowMass * 0.9f);
+                break;
+            }
+        }
         return;
     }
     int lastEventSurfIdx = -1;
@@ -2732,8 +2854,16 @@ void SnowSimulation::depositToSurface(AccumSurface &surf, int bin, float gain, f
         if (next > surfLimit) {
             const float overflow = next - surfLimit;
             surf.heights[static_cast<size_t>(nb)] = surfLimit;
-            if (slideWindow && overflow > 1e-5f) {
-                accumulateSurfaceSlideOverflow(surf, surfIdx, nb, overflow, surfLimit);
+            if (slideWindow) {
+                if (overflow > 1e-5f) {
+                    accumulateSurfaceSlideOverflow(surf, surfIdx, nb, overflow, surfLimit);
+                }
+            } else if (surf.kind == SurfaceKind::Window && overflow > 1e-5f) {
+                // Slide-off disabled: keep the over-limit share as taskbar snow (same 10%
+                // atmospheric loss as the edge-spill policy) instead of dropping it.
+                const float worldX =
+                    surf.localX + (static_cast<float>(nb) + 0.5f) * static_cast<float>(kBinWidthPx);
+                depositLossToBottom(worldX, overflow * 0.9f);
             }
         } else {
             surf.heights[static_cast<size_t>(nb)] = next;
@@ -2826,17 +2956,18 @@ bool SnowSimulation::tryDepositFlake(const Particle &p, float prevY)
         const float prevSurfaceTopY = surf.prevLocalY - hBin;
         // Include prevLocalY so windows dragged upward scoop flakes directly above the rising titlebar
         if (prevY <= prevSurfaceTopY + 3.0f && p.y >= surfaceTopY) {
-            if (surf.heights[bin] < surfLimit) {
-                float roleBoost = 1.0f;
-                if (isWindow) {
-                    roleBoost = kBaseWindowDepositBoost * m_config.windowSnowBoost;
-                } else if (isCursorCap) {
-                    roleBoost = 2.0f;
-                }
-                const float gain = (1.00f + 0.75f * p.depth) * roleBoost *
-                                   m_weatherModifiers.accumScale;
-                depositToSurface(surf, bin, gain, surfLimit);
+            // Deposit even when the center bin is saturated: depositToSurface spreads the
+            // 5-bin kernel across neighbors with room and routes overflow to slide buckets
+            // or the taskbar, so a full bin no longer discards the whole flake.
+            float roleBoost = 1.0f;
+            if (isWindow) {
+                roleBoost = kBaseWindowDepositBoost * m_config.windowSnowBoost;
+            } else if (isCursorCap) {
+                roleBoost = 2.0f;
             }
+            const float gain = (1.00f + 0.75f * p.depth) * roleBoost *
+                               m_weatherModifiers.accumScale;
+            depositToSurface(surf, bin, gain, surfLimit);
             return true;
         }
         return false;
@@ -2926,7 +3057,19 @@ void SnowSimulation::relaxSurfaces(float dt)
                     surf.heights[dstBin] = surfLimit;
                     accumulateSurfaceSlideOverflow(surf, surfIdx, dstBin, excess, surfLimit);
                 } else {
-                    surf.heights[dstBin] = std::min(surfLimit, want);
+                    const float capped = std::min(surfLimit, want);
+                    surf.heights[dstBin] = capped;
+                    const float driftExcess = want - capped;
+                    if (driftExcess > 1e-5f) {
+                        // Near-limit drift no longer deletes mass: windows with slide-off
+                        // transfer the excess to the taskbar (10% atmospheric loss, mirroring
+                        // the edge-spill policy); the taskbar itself spills outward and may
+                        // exceed the limit via depositLossToBottom's saturation residual.
+                        const float worldX = surf.localX +
+                                             (static_cast<float>(dstBin) + 0.5f) *
+                                                 static_cast<float>(kBinWidthPx);
+                        depositLossToBottom(worldX, driftExcess * (isWindow ? 0.9f : 1.0f));
+                    }
                 }
                 surfChanged = true;
             };

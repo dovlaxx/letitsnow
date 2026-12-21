@@ -86,6 +86,7 @@ struct OffscreenComputeGl
     using GlUniform1uiFn = void (*)(GLint, GLuint);
     using GlUniform1fFn = void (*)(GLint, GLfloat);
     using GlUniform2fFn = void (*)(GLint, GLfloat, GLfloat);
+    using GlUniform4iFn = void (*)(GLint, GLint, GLint, GLint, GLint);
     using GlGenBuffersFn = void (*)(GLsizei, GLuint *);
     using GlBindBufferFn = void (*)(GLenum, GLuint);
     using GlBufferDataFn = void (*)(GLenum, GLsizeiptr, const void *, GLenum);
@@ -128,6 +129,7 @@ struct OffscreenComputeGl
     GlUniform1uiFn pUniform1ui = nullptr;
     GlUniform1fFn pUniform1f = nullptr;
     GlUniform2fFn pUniform2f = nullptr;
+    GlUniform4iFn pUniform4i = nullptr;
     GlGenBuffersFn pGenBuffers = nullptr;
     GlBindBufferFn pBindBuffer = nullptr;
     GlBufferDataFn pBufferData = nullptr;
@@ -191,6 +193,7 @@ struct OffscreenComputeGl
         pUniform1ui = glProc<GlUniform1uiFn>(&ctx, "glUniform1ui");
         pUniform1f = glProc<GlUniform1fFn>(&ctx, "glUniform1f");
         pUniform2f = glProc<GlUniform2fFn>(&ctx, "glUniform2f");
+        pUniform4i = glProc<GlUniform4iFn>(&ctx, "glUniform4i");
         pGenBuffers = glProc<GlGenBuffersFn>(&ctx, "glGenBuffers");
         pBindBuffer = glProc<GlBindBufferFn>(&ctx, "glBindBuffer");
         pBufferData = glProc<GlBufferDataFn>(&ctx, "glBufferData");
@@ -214,7 +217,7 @@ struct OffscreenComputeGl
                         pUniform1f && pUniform2f && pGenBuffers && pBindBuffer && pBufferData &&
                         pBindBufferBase && pGetBufferSubData && pDeleteBuffers && pDispatchCompute &&
                         pMemoryBarrier && pFinish && pGetError && pGenTextures && pBindTexture &&
-                        pTexStorage2D && pBindImageTexture && pDeleteTextures;
+                        pTexStorage2D && pBindImageTexture && pDeleteTextures && pUniform4i;
         if (!ok) {
             ctx.doneCurrent();
             current = false;
@@ -343,6 +346,9 @@ private Q_SLOTS:
     void testDepositShareConservationCpu();
     void testComputeOccludedWindowDepositParity();
     void testComputeBottomRowRelaxParity();
+    void testComputePass0BottomRowNoClamp();
+    void testComputeResamplePass2Conservation();
+    void testVanishedWindowFlushesParkedBuffers();
     void testGpuDepositRowFidelityAcrossQueueOverflow();
 };
 
@@ -8085,6 +8091,458 @@ void TestLinuxSnow::testComputeBottomRowRelaxParity()
                              .arg(cpuMax, 0, 'f', 3);
 }
 
+void TestLinuxSnow::testComputePass0BottomRowNoClamp()
+{
+    // Pass 0 previously clamped row 0 to uAccumLimit, silently deleting taskbar mass
+    // that the CPU relax path deliberately keeps above the limit. The fix keeps the
+    // bottom row unclamped while window rows still clamp, routing their over-limit
+    // excess to the taskbar deposits (10% atmospheric loss) when slide-off is disabled.
+    OffscreenComputeGl gl;
+    if (!gl.init()) {
+        QSKIP("No headless GL 4.3 context");
+    }
+    QByteArray shaderError;
+    const GLuint accumProgram =
+        gl.compileCompute(resolveShaderPath("snow_accum.comp"), shaderError);
+    QVERIFY2(accumProgram != 0, shaderError.constData());
+
+    constexpr int kBins = 64;
+    constexpr float kLimit = 24.0f;
+    constexpr float kSeedH = 80.0f;
+    GpuSurfaceRaw surfaces[2];
+    surfaces[0].rect[0] = 0.0f;
+    surfaces[0].rect[1] = 1040.0f;
+    surfaces[0].rect[2] = 128.0f;
+    surfaces[0].rect[3] = 1040.0f;
+    surfaces[0].meta[0] = kBins;
+    surfaces[0].meta[1] = 1;
+    surfaces[0].meta[2] = 0;
+    surfaces[0].meta[3] = 0;
+    surfaces[1].rect[0] = 0.0f;
+    surfaces[1].rect[1] = 300.0f;
+    surfaces[1].rect[2] = 128.0f;
+    surfaces[1].rect[3] = 300.0f;
+    surfaces[1].meta[0] = kBins;
+    surfaces[1].meta[1] = 1;
+    surfaces[1].meta[2] = 0; // not a cursor cap -> window row
+    surfaces[1].meta[3] = 0;
+
+    const size_t totalCells = static_cast<size_t>(kBins) * 2;
+    std::vector<GLuint> deposits(totalCells, 0u);
+    std::vector<float> heights(totalCells * 2, 0.0f);
+    for (size_t i = 0; i < totalCells; ++i) {
+        heights[i * 2 + 0] = kSeedH;
+        heights[i * 2 + 1] = kSeedH;
+    }
+    std::vector<float> visibility(totalCells, 1.0f);
+    std::vector<float> backupHeights(totalCells * 2, 0.0f);
+    std::vector<GLuint> backupDeposits(totalCells, 0u);
+
+    constexpr GLenum kShaderStorageBuffer = 0x90D2;
+    constexpr GLenum kDynamicDraw = 0x88E8;
+    constexpr GLenum kTexture2d = 0x0DE1;
+    constexpr GLenum kRg32f = 0x8230;
+    constexpr GLenum kReadOnly = 0x88B8;
+    constexpr GLenum kWriteOnly = 0x88B9;
+    GLuint buffers[6] = {};
+    gl.pGenBuffers(6, buffers);
+    gl.pBindBuffer(kShaderStorageBuffer, buffers[0]);
+    gl.pBufferData(kShaderStorageBuffer, static_cast<GLsizeiptr>(sizeof(surfaces)), surfaces,
+                   kDynamicDraw);
+    gl.pBindBuffer(kShaderStorageBuffer, buffers[1]);
+    gl.pBufferData(kShaderStorageBuffer,
+                   static_cast<GLsizeiptr>(deposits.size() * sizeof(GLuint)),
+                   deposits.data(), kDynamicDraw);
+    gl.pBindBuffer(kShaderStorageBuffer, buffers[2]);
+    gl.pBufferData(kShaderStorageBuffer,
+                   static_cast<GLsizeiptr>(heights.size() * sizeof(float)),
+                   heights.data(), kDynamicDraw);
+    gl.pBindBuffer(kShaderStorageBuffer, buffers[3]);
+    gl.pBufferData(kShaderStorageBuffer,
+                   static_cast<GLsizeiptr>(visibility.size() * sizeof(float)),
+                   visibility.data(), kDynamicDraw);
+    gl.pBindBuffer(kShaderStorageBuffer, buffers[4]);
+    gl.pBufferData(kShaderStorageBuffer,
+                   static_cast<GLsizeiptr>(backupHeights.size() * sizeof(float)),
+                   backupHeights.data(), kDynamicDraw);
+    gl.pBindBuffer(kShaderStorageBuffer, buffers[5]);
+    gl.pBufferData(kShaderStorageBuffer,
+                   static_cast<GLsizeiptr>(backupDeposits.size() * sizeof(GLuint)),
+                   backupDeposits.data(), kDynamicDraw);
+    for (GLuint i = 0; i < 6; ++i) {
+        gl.pBindBufferBase(kShaderStorageBuffer, 2 + i, buffers[i]);
+    }
+    GLuint heightTex = 0;
+    gl.pGenTextures(1, &heightTex);
+    gl.pBindTexture(kTexture2d, heightTex);
+    gl.pTexStorage2D(kTexture2d, 1, kRg32f, kBins, 2);
+    gl.pBindImageTexture(0, heightTex, 0, 0, 0, kWriteOnly, kRg32f);
+
+    gl.pUseProgram(accumProgram);
+    auto u = [&](const char *name) { return gl.pGetUniformLocation(accumProgram, name); };
+    gl.pUniform1i(u("uSurfaceCount"), 2);
+    gl.pUniform1i(u("uMaxBins"), kBins);
+    gl.pUniform1f(u("uBinWidth"), static_cast<float>(SnowSimulation::kBinWidthPx));
+    gl.pUniform1f(u("uDt"), 0.0f); // isolate the clamp: no drift/shove/blow-off
+    gl.pUniform1f(u("uTime"), 0.0f);
+    gl.pUniform1f(u("uTimeWindBase"), 0.0f);
+    gl.pUniform1f(u("uWindStrength"), 0.0f);
+    gl.pUniform1f(u("uMeltStep"), 0.0f);
+    gl.pUniform1f(u("uWindowMeltScale"), 0.75f);
+    gl.pUniform1f(u("uGustFactor"), 0.0f);
+    gl.pUniform1f(u("uAccumLimit"), kLimit);
+    gl.pUniform1i(u("uCursorActive"), 0);
+    gl.pUniform1f(u("uPlowRadius"), 0.0f);
+    gl.pUniform1f(u("uCursorShoveForce"), 0.0f);
+    gl.pUniform1i(u("uCursorShoveEnabled"), 0);
+    gl.pUniform1ui(u("uAvalancheRowBits"), 0u);
+    gl.pUniform1i(u("uForceStore"), 1);
+    gl.pUniform1i(u("uExtraDepositCount"), 0);
+    gl.pUniform1i(u("uExtraRowDepositCount"), 0);
+    gl.pUniform1i(u("uWindowSlideEnabled"), 0);
+    gl.pUniform1i(u("uSlideEventOffset"), -1);
+    gl.pUniform1i(u("uPass"), 0);
+
+    gl.pDispatchCompute(static_cast<GLuint>((kBins + 127) / 128), 2, 1);
+    gl.pFinish();
+    gl.pBindBuffer(kShaderStorageBuffer, buffers[2]);
+    gl.pGetBufferSubData(kShaderStorageBuffer, 0,
+                         static_cast<GLsizeiptr>(heights.size() * sizeof(float)),
+                         heights.data());
+    gl.pBindBuffer(kShaderStorageBuffer, buffers[1]);
+    gl.pGetBufferSubData(kShaderStorageBuffer, 0,
+                         static_cast<GLsizeiptr>(deposits.size() * sizeof(GLuint)),
+                         deposits.data());
+    gl.pBindBuffer(kShaderStorageBuffer, 0);
+    const GLenum err = gl.pGetError();
+    gl.pBindImageTexture(0, 0, 0, 0, 0, kReadOnly, kRg32f);
+    gl.pDeleteTextures(1, &heightTex);
+    gl.pDeleteBuffers(6, buffers);
+    gl.pDeleteProgram(accumProgram);
+    QVERIFY2(err == 0, qPrintable(QStringLiteral("Pass 0 dispatch GL error: %1").arg(err)));
+
+    double bottomTotal = 0.0;
+    float bottomMin = kSeedH;
+    double windowTotal = 0.0;
+    for (int b = 0; b < kBins; ++b) {
+        const float bottomH = heights[static_cast<size_t>(b) * 2 + 1];
+        bottomTotal += bottomH;
+        bottomMin = std::min(bottomMin, bottomH);
+        windowTotal += heights[(static_cast<size_t>(kBins) + static_cast<size_t>(b)) * 2 + 1];
+    }
+    QVERIFY2(bottomMin >= kSeedH - 1e-3f,
+             qPrintable(QStringLiteral("Pass 0 clamped the bottom row: min=%1 (seed %2)")
+                            .arg(bottomMin, 0, 'f', 3)
+                            .arg(kSeedH, 0, 'f', 3)));
+    QVERIFY2(std::abs(windowTotal - static_cast<double>(kBins) * kLimit) <= 1e-2,
+             qPrintable(QStringLiteral("Window row did not clamp to the limit: total=%1")
+                            .arg(windowTotal, 0, 'f', 4)));
+    double depositsPx = 0.0;
+    for (GLuint d : deposits) {
+        depositsPx += static_cast<double>(d) * 0.001;
+    }
+    // Window over-limit excess (kBins * (kSeedH - kLimit) * 0.9) must survive in the
+    // bottom heights + deposits, minus the documented 10% atmospheric loss.
+    const double seedTotal = static_cast<double>(totalCells) * kSeedH;
+    const double policyLoss = static_cast<double>(kBins) * (kSeedH - kLimit) * 0.1;
+    const double combined = bottomTotal + windowTotal + depositsPx;
+    QVERIFY2(combined >= seedTotal - policyLoss - 0.5,
+             qPrintable(QStringLiteral("Pass 0 lost mass beyond the slide-off policy: "
+                                       "combined=%1 expected>=%2")
+                            .arg(combined, 0, 'f', 4)
+                            .arg(seedTotal - policyLoss - 0.5, 0, 'f', 4)));
+    qInfo().noquote() << QStringLiteral("pass0 bottom clamp: bottomTotal=%1 windowTotal=%2 "
+                                        "depositsPx=%3 policyLoss=%4")
+                             .arg(bottomTotal, 0, 'f', 3)
+                             .arg(windowTotal, 0, 'f', 3)
+                             .arg(depositsPx, 0, 'f', 3)
+                             .arg(policyLoss, 0, 'f', 3);
+}
+
+void TestLinuxSnow::testComputeResamplePass2Conservation()
+{
+    // Pass 2 (window resample) must mirror CPU resampleHeights(): widening is scaled
+    // back to the source total, and shrink loss is max(0, srcTotal - dstTotal) rather
+    // than a tail sum (the retained endpoint must not be double-counted).
+    OffscreenComputeGl gl;
+    if (!gl.init()) {
+        QSKIP("No headless GL 4.3 context");
+    }
+    QByteArray shaderError;
+    const GLuint accumProgram =
+        gl.compileCompute(resolveShaderPath("snow_accum.comp"), shaderError);
+    QVERIFY2(accumProgram != 0, shaderError.constData());
+
+    constexpr int kBins = 64;
+    constexpr GLenum kShaderStorageBuffer = 0x90D2;
+    constexpr GLenum kDynamicDraw = 0x88E8;
+    constexpr GLenum kTexture2d = 0x0DE1;
+    constexpr GLenum kRg32f = 0x8230;
+    constexpr GLenum kReadOnly = 0x88B8;
+    constexpr GLenum kWriteOnly = 0x88B9;
+
+    GpuSurfaceRaw surfaces[2];
+    surfaces[0].rect[0] = 0.0f;
+    surfaces[0].rect[1] = 1040.0f;
+    surfaces[0].rect[2] = 128.0f;
+    surfaces[0].rect[3] = 1040.0f;
+    surfaces[0].meta[0] = kBins;
+    surfaces[0].meta[1] = 1;
+    surfaces[0].meta[2] = 0;
+    surfaces[0].meta[3] = 0;
+    surfaces[1].rect[0] = 16.0f;
+    surfaces[1].rect[1] = 300.0f;
+    surfaces[1].rect[2] = 64.0f;
+    surfaces[1].rect[3] = 300.0f;
+    surfaces[1].meta[0] = 0;
+    surfaces[1].meta[1] = 1;
+    surfaces[1].meta[2] = 0;
+    surfaces[1].meta[3] = 0;
+
+    GLuint buffers[6] = {};
+    gl.pGenBuffers(6, buffers);
+
+    // Runs one pass-2 resample of row 1 (window) from prevBins -> newBins using the
+    // supplied source heights (in px) and pending deposits (milli-px), returning the
+    // resampled row heights and both rows' deposits.
+    auto runResample = [&](int prevBins, int newBins, const std::vector<float> &srcHeights,
+                           const std::vector<GLuint> &srcDeps, std::vector<float> &dstHeights,
+                           std::vector<GLuint> &dstDeps) {
+        surfaces[1].meta[0] = newBins;
+        const size_t totalCells = static_cast<size_t>(kBins) * 2;
+        std::vector<GLuint> deposits(totalCells, 0u);
+        std::vector<float> heights(totalCells * 2, 0.0f);
+        std::vector<float> visibility(totalCells, 1.0f);
+        std::vector<float> backupHeights(totalCells * 2, 0.0f);
+        std::vector<GLuint> backupDeposits(totalCells, 0u);
+        for (int b = 0; b < prevBins; ++b) {
+            const size_t cell = static_cast<size_t>(kBins) + static_cast<size_t>(b);
+            backupHeights[cell * 2 + 0] = srcHeights[static_cast<size_t>(b)];
+            backupDeposits[cell] = srcDeps[static_cast<size_t>(b)];
+        }
+        gl.pBindBuffer(kShaderStorageBuffer, buffers[0]);
+        gl.pBufferData(kShaderStorageBuffer, static_cast<GLsizeiptr>(sizeof(surfaces)),
+                       surfaces, kDynamicDraw);
+        gl.pBindBuffer(kShaderStorageBuffer, buffers[1]);
+        gl.pBufferData(kShaderStorageBuffer,
+                       static_cast<GLsizeiptr>(deposits.size() * sizeof(GLuint)),
+                       deposits.data(), kDynamicDraw);
+        gl.pBindBuffer(kShaderStorageBuffer, buffers[2]);
+        gl.pBufferData(kShaderStorageBuffer,
+                       static_cast<GLsizeiptr>(heights.size() * sizeof(float)),
+                       heights.data(), kDynamicDraw);
+        gl.pBindBuffer(kShaderStorageBuffer, buffers[3]);
+        gl.pBufferData(kShaderStorageBuffer,
+                       static_cast<GLsizeiptr>(visibility.size() * sizeof(float)),
+                       visibility.data(), kDynamicDraw);
+        gl.pBindBuffer(kShaderStorageBuffer, buffers[4]);
+        gl.pBufferData(kShaderStorageBuffer,
+                       static_cast<GLsizeiptr>(backupHeights.size() * sizeof(float)),
+                       backupHeights.data(), kDynamicDraw);
+        gl.pBindBuffer(kShaderStorageBuffer, buffers[5]);
+        gl.pBufferData(kShaderStorageBuffer,
+                       static_cast<GLsizeiptr>(backupDeposits.size() * sizeof(GLuint)),
+                       backupDeposits.data(), kDynamicDraw);
+        for (GLuint i = 0; i < 6; ++i) {
+            gl.pBindBufferBase(kShaderStorageBuffer, 2 + i, buffers[i]);
+        }
+        GLuint heightTex = 0;
+        gl.pGenTextures(1, &heightTex);
+        gl.pBindTexture(kTexture2d, heightTex);
+        gl.pTexStorage2D(kTexture2d, 1, kRg32f, kBins, 2);
+        gl.pBindImageTexture(0, heightTex, 0, 0, 0, kWriteOnly, kRg32f);
+
+        gl.pUseProgram(accumProgram);
+        auto u = [&](const char *name) { return gl.pGetUniformLocation(accumProgram, name); };
+        gl.pUniform1i(u("uSurfaceCount"), 2);
+        gl.pUniform1i(u("uMaxBins"), kBins);
+        gl.pUniform1f(u("uBinWidth"), static_cast<float>(SnowSimulation::kBinWidthPx));
+        gl.pUniform1f(u("uDt"), 0.0f);
+        gl.pUniform1f(u("uTime"), 0.0f);
+        gl.pUniform1f(u("uTimeWindBase"), 0.0f);
+        gl.pUniform1f(u("uWindStrength"), 0.0f);
+        gl.pUniform1f(u("uMeltStep"), 0.0f);
+        gl.pUniform1f(u("uWindowMeltScale"), 0.75f);
+        gl.pUniform1f(u("uGustFactor"), 0.0f);
+        gl.pUniform1f(u("uAccumLimit"), 24.0f);
+        gl.pUniform1i(u("uCursorActive"), 0);
+        gl.pUniform1f(u("uPlowRadius"), 0.0f);
+        gl.pUniform1f(u("uCursorShoveForce"), 0.0f);
+        gl.pUniform1i(u("uCursorShoveEnabled"), 0);
+        gl.pUniform1ui(u("uAvalancheRowBits"), 0u);
+        gl.pUniform1i(u("uForceStore"), 1);
+        gl.pUniform1i(u("uExtraDepositCount"), 0);
+        gl.pUniform1i(u("uExtraRowDepositCount"), 0);
+        gl.pUniform1i(u("uWindowSlideEnabled"), 0);
+        gl.pUniform1i(u("uSlideEventOffset"), -1);
+        gl.pUniform4i(u("uResampleInfo[0]"), 0, 0, 0, 0);
+        gl.pUniform4i(u("uResampleInfo[1]"), 1, prevBins, newBins, 1);
+        gl.pUniform1i(u("uPass"), 2);
+
+        gl.pDispatchCompute(static_cast<GLuint>((kBins + 127) / 128), 2, 1);
+        gl.pFinish();
+        gl.pBindBuffer(kShaderStorageBuffer, buffers[2]);
+        gl.pGetBufferSubData(kShaderStorageBuffer, 0,
+                             static_cast<GLsizeiptr>(heights.size() * sizeof(float)),
+                             heights.data());
+        gl.pBindBuffer(kShaderStorageBuffer, buffers[1]);
+        gl.pGetBufferSubData(kShaderStorageBuffer, 0,
+                             static_cast<GLsizeiptr>(deposits.size() * sizeof(GLuint)),
+                             deposits.data());
+        gl.pBindBuffer(kShaderStorageBuffer, 0);
+        gl.pBindImageTexture(0, 0, 0, 0, 0, kReadOnly, kRg32f);
+        gl.pDeleteTextures(1, &heightTex);
+        dstHeights.assign(newBins, 0.0f);
+        for (int b = 0; b < newBins; ++b) {
+            dstHeights[static_cast<size_t>(b)] =
+                heights[(static_cast<size_t>(kBins) + static_cast<size_t>(b)) * 2 + 0];
+        }
+        dstDeps.assign(deposits.begin(), deposits.end());
+    };
+
+    // Case A: uniform widening 8 -> 16 bins. Endpoint interpolation would double the
+    // row mass; the widening clamp must scale it back to the source total (2.0 px/bin).
+    {
+        const std::vector<float> src(8, 4.0f);
+        const std::vector<GLuint> deps(8, 0u);
+        std::vector<float> dst;
+        std::vector<GLuint> dstDeps;
+        runResample(8, 16, src, deps, dst, dstDeps);
+        double dstTotal = 0.0;
+        for (float h : dst) {
+            dstTotal += h;
+        }
+        QVERIFY2(std::abs(dstTotal - 32.0) <= 0.02,
+                 qPrintable(QStringLiteral("Widening created mass: dstTotal=%1 (src 32)")
+                                .arg(dstTotal, 0, 'f', 4)));
+        for (int b = 0; b < 16; ++b) {
+            QVERIFY2(std::abs(dst[static_cast<size_t>(b)] - 2.0f) <= 0.01f,
+                     qPrintable(QStringLiteral("Widening clamp produced uneven bins: bin%1=%2")
+                                    .arg(b)
+                                    .arg(dst[static_cast<size_t>(b)], 0, 'f', 4)));
+        }
+        for (GLuint d : dstDeps) {
+            QCOMPARE(d, 0u);
+        }
+    }
+
+    // Case B: [1,0,0,1] -> 2 bins keeps [1,1] with zero loss; the old tail-sum code
+    // double-counted the retained endpoint and emitted a phantom 1.0 px clump/deposit.
+    {
+        const std::vector<float> src{1.0f, 0.0f, 0.0f, 1.0f};
+        const std::vector<GLuint> deps{500u, 0u, 0u, 700u};
+        std::vector<float> dst;
+        std::vector<GLuint> dstDeps;
+        runResample(4, 2, src, deps, dst, dstDeps);
+        QVERIFY2(std::abs(dst[0] - 1.0f) <= 1e-4f && std::abs(dst[1] - 1.0f) <= 1e-4f,
+                 qPrintable(QStringLiteral("Endpoint shrink resample mismatch: [%1, %2]")
+                                .arg(dst[0], 0, 'f', 5)
+                                .arg(dst[1], 0, 'f', 5)));
+        QCOMPARE(dstDeps[static_cast<size_t>(kBins) + 0], 500u);
+        QCOMPARE(dstDeps[static_cast<size_t>(kBins) + 1], 700u);
+        for (int b = 0; b < kBins; ++b) {
+            QCOMPARE(dstDeps[static_cast<size_t>(b)], 0u);
+        }
+    }
+
+    // Case C: uniform shrink [4,4,4,4] -> 2 bins loses exactly srcTotal - dstTotal = 8 px;
+    // with slide-off disabled it must land on the taskbar deposits at the mapped bin.
+    {
+        const std::vector<float> src(4, 4.0f);
+        const std::vector<GLuint> deps(4, 0u);
+        std::vector<float> dst;
+        std::vector<GLuint> dstDeps;
+        runResample(4, 2, src, deps, dst, dstDeps);
+        QVERIFY2(std::abs(dst[0] - 4.0f) <= 1e-4f && std::abs(dst[1] - 4.0f) <= 1e-4f,
+                 qPrintable(QStringLiteral("Uniform shrink resample mismatch: [%1, %2]")
+                                .arg(dst[0], 0, 'f', 5)
+                                .arg(dst[1], 0, 'f', 5)));
+        // Window rect.x = 16; dstBin = 1 -> worldX = 16 + 1.5 * 2 = 19 -> bottom bin 9.
+        QCOMPARE(dstDeps[9u], 8000u);
+        double otherDeps = 0.0;
+        for (int b = 0; b < kBins; ++b) {
+            if (b != 9) {
+                otherDeps += static_cast<double>(dstDeps[static_cast<size_t>(b)]);
+            }
+        }
+        QCOMPARE(otherDeps, 0.0);
+    }
+
+    gl.pDeleteBuffers(6, buffers);
+    gl.pDeleteProgram(accumProgram);
+}
+
+void TestLinuxSnow::testVanishedWindowFlushesParkedBuffers()
+{
+    // Parked slide-off mass must not vanish with a closed window: the slow-rebuild path
+    // flushes unmatched previous surfaces' buckets as falling clumps (slide on) or
+    // taskbar snow (slide off) instead of silently dropping them.
+    SnowConfig cfg;
+    cfg.flakeDensity = 100;
+    cfg.fallSpeed = 0.2f;
+    cfg.windStrength = 0.0f;
+    cfg.autoGustsEnabled = false;
+    cfg.meltRate = 0.0f;
+    cfg.mouseRepulsionForce = 0.0f;
+    cfg.cursorAccumulationEnabled = false;
+    cfg.cursorShoveEnabled = false;
+    cfg.iciclesEnabled = false;
+    cfg.reindeerEnabled = false;
+    cfg.windowSnowEnabled = true;
+    cfg.windowShakeAvalanche = false;
+    cfg.windowSlideEnabled = true;
+    cfg.windowSlideScale = 1.0f;
+    cfg.accumulationHeightLimit = 12.0f;
+
+    SnowSimulation sim;
+    sim.setSeed(1357u);
+    sim.resize(QRectF(0.0, 0.0, 1920.0, 1080.0));
+    sim.applyConfig(cfg);
+    WindowSurfaceInfo win;
+    win.id = QStringLiteral("vanishing-window");
+    win.rect = QRectF(300.0, 240.0, 900.0, 420.0);
+    win.stackingOrder = 1;
+    sim.setWindowsGlobal({win});
+    QVERIFY(sim.surfaces().size() >= 2);
+    QCOMPARE(sim.surfaces()[1].kind, SurfaceKind::Window);
+    const int bins = static_cast<int>(sim.surfaces()[1].heights.size());
+    const float limit = cfg.accumulationHeightLimit;
+    std::vector<float> seeded(static_cast<size_t>(bins), 0.0f);
+    for (int b = 12; b < bins - 12; ++b) {
+        seeded[static_cast<size_t>(b)] = limit;
+    }
+    const int overBin = bins / 2;
+
+    // Two sub-threshold injections park 0.8 px of overflow without spawning a clump.
+    GlobalSleighState sleigh;
+    for (int i = 0; i < 2; ++i) {
+        seeded[static_cast<size_t>(overBin)] = limit + 0.4f;
+        sim.syncGpuHeights(1, seeded.data(), bins);
+        sim.step(1.0f / 30.0f, sleigh);
+    }
+    QVERIFY2(std::abs(sim.bufferedSlideMass() - 0.8) <= 1e-4,
+             qPrintable(QStringLiteral("Parked mass before close: %1 (expected 0.8)")
+                            .arg(sim.bufferedSlideMass(), 0, 'f', 5)));
+    QVERIFY(sim.clumps().empty());
+
+    // Close the window: the parked mass must fall out as a clump, not disappear.
+    sim.setWindowsGlobal({});
+    double clumpMass = 0.0;
+    for (const SnowClump &c : sim.clumps()) {
+        clumpMass += static_cast<double>(c.mass);
+    }
+    QVERIFY2(!sim.clumps().empty(), "Vanished window did not flush parked slide buffers");
+    QVERIFY2(std::abs(clumpMass - 0.8) <= 2e-3,
+             qPrintable(QStringLiteral("Flushed clump mass %1 differs from parked 0.8")
+                            .arg(clumpMass, 0, 'f', 5)));
+    QVERIFY2(sim.bufferedSlideMass() <= 1e-4,
+             qPrintable(QStringLiteral("Parked buffers not cleared after flush: %1")
+                            .arg(sim.bufferedSlideMass(), 0, 'f', 5)));
+    qInfo().noquote() << QStringLiteral("vanished window flush: clumps=%1 mass=%2")
+                             .arg(sim.clumps().size())
+                             .arg(clumpMass, 0, 'f', 4);
+}
+
 void TestLinuxSnow::testDepositShareConservationCpu()
 {
     struct PreSurf {
@@ -8175,10 +8633,10 @@ void TestLinuxSnow::testDepositShareConservationCpu()
                     (s.kind == SurfaceKind::Window)
                         ? (SnowSimulation::kBaseWindowDepositBoost * cfg.windowSnowBoost)
                         : 1.0f;
-                const float surfLimit = cfg.accumulationHeightLimit;
-                if (s.heights[static_cast<size_t>(bin)] < surfLimit) {
-                    matchedGain = (1.00 + 0.75 * preP.depth) * roleBoost;
-                }
+                // tryDepositFlake now always routes the gain through depositToSurface
+                // (saturated bins spread to neighbors/overflow instead of discarding the
+                // flake), so the model no longer zeroes matchedGain at the limit.
+                matchedGain = (1.00 + 0.75 * preP.depth) * roleBoost;
                 const int kernelOffsets[5] = {-2, -1, 0, 1, 2};
                 double skipped = 0.0;
                 for (int k = 0; k < 5; ++k) {
