@@ -17,6 +17,7 @@
 #include <QKeyEvent>
 #include <QKeySequence>
 #include <QLocale>
+#include <QMessageBox>
 #include <QProcess>
 #include <QRegularExpression>
 #include <QSaveFile>
@@ -630,7 +631,24 @@ void SettingsDialog::buildUi()
             QString(),
             &ok);
         if (ok && !name.trimmed().isEmpty()) {
-            if (SnowConfig::saveCustomPreset(name.trimmed(), m_config)) {
+            const QString presetName = name.trimmed();
+            QString canonicalBuiltIn;
+            if (SnowConfig::isBuiltInPresetName(presetName, &canonicalBuiltIn)) {
+                warnPreset(QStringLiteral("Save Snow Preset"),
+                           QStringLiteral("'%1' shadows the built-in preset '%2'. "
+                                          "Choose a different name.")
+                               .arg(presetName, canonicalBuiltIn));
+            } else if (m_cachedPresets.contains(presetName)
+                       && !confirmPreset(QStringLiteral("Save Snow Preset"),
+                                         QStringLiteral("Preset '%1' already exists. Overwrite?")
+                                             .arg(presetName))) {
+                // Overwrite declined; keep the existing preset untouched.
+            } else if (!SnowConfig::saveCustomPreset(presetName, m_config)) {
+                warnPreset(QStringLiteral("Save Snow Preset"),
+                           QStringLiteral("Could not save preset '%1' (check that the "
+                                          "config directory is writable).")
+                               .arg(presetName));
+            } else {
                 m_cachedPresets = SnowConfig::listCustomPresets();
                 m_deletePresetBtn->setEnabled(!m_cachedPresets.isEmpty());
                 refreshPresetChoices();
@@ -655,11 +673,25 @@ void SettingsDialog::buildUi()
             false,
             &ok);
         if (ok && !picked.isEmpty() && SnowConfig::deleteCustomPreset(picked)) {
+            // A deleted custom preset must not linger as the configured battery
+            // preset (it would never resolve again, silently skipping the battery
+            // density reduction).
+            const bool wasBatteryPreset = (m_config.batteryPreset == picked);
+            if (wasBatteryPreset) {
+                m_config.batteryPreset.clear();
+            }
             m_cachedPresets = SnowConfig::listCustomPresets();
             m_deletePresetBtn->setEnabled(!m_cachedPresets.isEmpty());
             refreshPresetChoices();
             refreshBatteryPresetChoices();
             Q_EMIT customPresetsChanged();
+            if (wasBatteryPreset) {
+                // Persist the cleared battery preset immediately.
+                Q_EMIT configChanged(m_config);
+            }
+        } else if (ok && !picked.isEmpty()) {
+            warnPreset(QStringLiteral("Delete Snow Preset"),
+                       QStringLiteral("Could not delete preset '%1'.").arg(picked));
         }
     });
 
@@ -1008,6 +1040,11 @@ void SettingsDialog::refreshBatteryPresetChoices()
     for (const QString &name : m_cachedPresets) {
         m_batteryPresetCombo->addItem(QStringLiteral("%1 (Custom)").arg(name), name);
     }
+    // Re-select the configured battery preset: refreshing the choice list (e.g. after
+    // saving/deleting an unrelated custom preset) must not silently fall back to Auto,
+    // which emitUpdatedConfig would then persist as an empty batteryPreset.
+    const int configuredIdx = m_batteryPresetCombo->findData(m_config.batteryPreset);
+    m_batteryPresetCombo->setCurrentIndex(configuredIdx >= 0 ? configuredIdx : 0);
     m_updatingUi = prevUpdating;
 }
 
@@ -1244,6 +1281,35 @@ void SettingsDialog::setPerfHealthHint(bool hasWarning, const QString &hintText,
 void SettingsDialog::setDiagnosticsProvider(std::function<QString()> provider)
 {
     m_diagnosticsProvider = std::move(provider);
+}
+
+void SettingsDialog::setPresetConfirmHandler(
+    std::function<bool(const QString &, const QString &)> handler)
+{
+    m_presetConfirmHandler = std::move(handler);
+}
+
+void SettingsDialog::setPresetWarningHandler(
+    std::function<void(const QString &, const QString &)> handler)
+{
+    m_presetWarningHandler = std::move(handler);
+}
+
+bool SettingsDialog::confirmPreset(const QString &title, const QString &text)
+{
+    if (m_presetConfirmHandler) {
+        return m_presetConfirmHandler(title, text);
+    }
+    return QMessageBox::question(this, title, text) == QMessageBox::Yes;
+}
+
+void SettingsDialog::warnPreset(const QString &title, const QString &text)
+{
+    if (m_presetWarningHandler) {
+        m_presetWarningHandler(title, text);
+        return;
+    }
+    QMessageBox::warning(this, title, text);
 }
 
 QString SettingsDialog::buildDiagnosticsText() const

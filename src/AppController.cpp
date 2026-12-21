@@ -1192,6 +1192,9 @@ SnowConfig AppController::effectiveOverlayConfig() const
     }
     if (m_config.powerAwareThrottling && m_onBattery && !m_config.batteryPreset.isEmpty()) {
         SnowConfig batt;
+        // The battery preset owns the same whitelist as mergeWeatherPreset() so a
+        // selected preset behaves identically whether applied from the tray, Settings
+        // or the battery path (lights theme included, not just the physics subset).
         if (SnowConfig::resolvePreset(m_config.batteryPreset, batt)) {
             eff.flakeDensity = batt.flakeDensity;
             eff.fallSpeed = batt.fallSpeed;
@@ -1200,6 +1203,8 @@ SnowConfig AppController::effectiveOverlayConfig() const
             eff.accumulationHeightLimit = batt.accumulationHeightLimit;
             eff.meltRate = batt.meltRate;
             eff.twinkleSpeed = batt.twinkleSpeed;
+            eff.lightsTop = batt.lightsTop;
+            eff.lightsTheme = batt.lightsTheme;
         }
     }
     return eff;
@@ -1212,7 +1217,12 @@ void AppController::applyPowerProfileToOverlays()
     int fpsCap = 0;
 
     if (m_config.powerAwareThrottling) {
-        const bool hasBatteryPreset = m_onBattery && !m_config.batteryPreset.isEmpty();
+        // The gentler density reduction only applies when the configured battery
+        // preset actually resolves (a stale/deleted custom name must not silently
+        // keep the milder scaling).
+        SnowConfig batteryPresetCfg;
+        const bool hasBatteryPreset =
+            m_onBattery && SnowConfig::resolvePreset(m_config.batteryPreset, batteryPresetCfg);
         if (m_powerProfile == QStringLiteral("power-saver")) {
             densityScale = hasBatteryPreset ? 0.65f : 0.35f;
             fpsCap = 60;
@@ -1857,7 +1867,13 @@ QString AppController::formatPowerStatus() const
                          .arg(m_onBattery ? QStringLiteral("Battery") : QStringLiteral("AC"),
                               m_powerProfile);
     if (m_config.powerAwareThrottling && (m_onBattery || m_powerProfile == QStringLiteral("power-saver"))) {
-        status += QStringLiteral(" (throttled to 60 FPS)");
+        SnowConfig batteryPresetCfg;
+        const bool presetActive =
+            m_onBattery && SnowConfig::resolvePreset(m_config.batteryPreset, batteryPresetCfg);
+        status += presetActive
+                      ? QStringLiteral(" (battery preset: %1, capped at 60 FPS)")
+                            .arg(m_config.batteryPreset)
+                      : QStringLiteral(" (throttled to 60 FPS)");
     } else if (m_config.maxFps > 0) {
         status += QStringLiteral(" (capped at %1 FPS)").arg(m_config.maxFps);
     } else {

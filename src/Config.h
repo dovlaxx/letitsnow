@@ -154,6 +154,12 @@ struct SnowConfig {
     QJsonObject toJsonObject() const;
     bool save() const;
     static QStringList builtInPresetNames();
+
+    // True when name (case-insensitive) matches a built-in preset name or alias;
+    // canonicalOut (optional) receives the canonical built-in name. Used to reject
+    // custom presets that would shadow a built-in (resolvePreset matches built-ins
+    // first, so such a custom preset could never be selected).
+    static bool isBuiltInPresetName(const QString &name, QString *canonicalOut = nullptr);
     static bool resolvePreset(const QString &name, SnowConfig &outCfg, bool *outIsBuiltIn = nullptr);
     static QStringList listCustomPresets();
     static bool saveCustomPreset(const QString &name, const SnowConfig &cfg);

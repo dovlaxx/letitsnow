@@ -710,10 +710,42 @@ QStringList SnowConfig::listCustomPresets()
     return names;
 }
 
+bool SnowConfig::isBuiltInPresetName(const QString &name, QString *canonicalOut)
+{
+    const QString key = name.trimmed();
+    if (key.isEmpty()) {
+        return false;
+    }
+    QString canonical;
+    if (key.compare(QStringLiteral("Light Flurry"), Qt::CaseInsensitive) == 0) {
+        canonical = QStringLiteral("Light Flurry");
+    } else if (key.compare(QStringLiteral("Classic Snowfall"), Qt::CaseInsensitive) == 0 ||
+               key.compare(QStringLiteral("Classic"), Qt::CaseInsensitive) == 0 ||
+               key.compare(QStringLiteral("Default"), Qt::CaseInsensitive) == 0) {
+        canonical = QStringLiteral("Classic Snowfall");
+    } else if (key.compare(QStringLiteral("Blizzard"), Qt::CaseInsensitive) == 0) {
+        canonical = QStringLiteral("Blizzard");
+    } else if (key.compare(QStringLiteral("Cozy Cabin"), Qt::CaseInsensitive) == 0) {
+        canonical = QStringLiteral("Cozy Cabin");
+    } else {
+        return false;
+    }
+    if (canonicalOut) {
+        *canonicalOut = canonical;
+    }
+    return true;
+}
+
 bool SnowConfig::saveCustomPreset(const QString &name, const SnowConfig &cfg)
 {
     const QString clean = sanitizePresetName(name);
     if (clean.isEmpty()) {
+        return false;
+    }
+    // Custom presets must never shadow built-in names/aliases: resolvePreset()
+    // matches built-ins first, so a colliding custom preset would be unreachable
+    // from Settings/tray selection and --preset.
+    if (isBuiltInPresetName(clean)) {
         return false;
     }
     QDir().mkpath(customPresetsDir());

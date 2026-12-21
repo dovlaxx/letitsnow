@@ -41,6 +41,10 @@ public:
     void setPerfStatsText(const QString &perfText);
     void setPerfHealthHint(bool hasWarning, const QString &hintText, int recommendedHz);
     void setDiagnosticsProvider(std::function<QString()> provider);
+    // Test seams for preset interaction prompts. The default implementations show
+    // QMessageBox dialogs; tests install deterministic handlers instead.
+    void setPresetConfirmHandler(std::function<bool(const QString &title, const QString &text)> handler);
+    void setPresetWarningHandler(std::function<void(const QString &title, const QString &text)> handler);
     QString buildDiagnosticsText() const;
 
     Q_SIGNALS:
@@ -65,6 +69,10 @@ protected:
 
 private:
     std::function<QString()> m_diagnosticsProvider;
+    std::function<bool(const QString &, const QString &)> m_presetConfirmHandler;
+    std::function<void(const QString &, const QString &)> m_presetWarningHandler;
+    bool confirmPreset(const QString &title, const QString &text);
+    void warnPreset(const QString &title, const QString &text);
     void buildUi();
     void buildSnowWindPage(QVBoxLayout *page);
     void buildPilingIciclesPage(QVBoxLayout *page);
