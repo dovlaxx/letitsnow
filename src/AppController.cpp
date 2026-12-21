@@ -342,7 +342,9 @@ void AppController::start(bool startPaused,
         const bool hasKWin = bus.isConnected() && bus.interface() &&
                              bus.interface()->isServiceRegistered(QStringLiteral("org.kde.KWin"));
         if (!hasKWin && m_wlrootsBridge.start()) {
-            qInfo() << "[linux-snow] Compositor IPC bridge active:" << m_wlrootsBridge.backendName();
+            // start() means "candidate socket found, probe started"; the bridge reports
+            // connected via bridgeConnectedChanged once the first async query succeeds.
+            qInfo() << "[linux-snow] Compositor IPC bridge probing:" << m_wlrootsBridge.backendName();
         }
     }
     setupFileWatchers();
@@ -1258,6 +1260,9 @@ void AppController::updateEffectivePauseState()
             : !anyUnpaused;
     const bool wasEffectivePaused = m_effectivePaused;
     m_effectivePaused = effectivePaused;
+    // Stop/resume compositor IPC polling with the effective pause state (covers
+    // manual pause, screen lock, suppressed overlays, media auto-pause, seasonal).
+    m_wlrootsBridge.setSuspended(effectivePaused);
 
     const qint64 nowNs = std::chrono::duration_cast<std::chrono::nanoseconds>(
                              std::chrono::steady_clock::now().time_since_epoch())
