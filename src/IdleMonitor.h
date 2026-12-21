@@ -3,6 +3,7 @@
 #include <QElapsedTimer>
 #include <QObject>
 #include <QTimer>
+#include <cstdint>
 
 struct wl_display;
 struct wl_registry;
@@ -25,6 +26,15 @@ Q_SIGNALS:
     void idleChanged(bool idle);
 
 private:
+    struct WaylandRegistryData;
+
+    static void onRegistryGlobal(void *data,
+                                 wl_registry *registry,
+                                 uint32_t name,
+                                 const char *interface,
+                                 uint32_t version);
+    static void onRegistryGlobalRemove(void *data, wl_registry *registry, uint32_t name);
+
     void setIdle(bool idle);
     void ensureWaylandNotifier();
     void recreateWaylandNotification();
@@ -41,6 +51,8 @@ private:
     wl_display *m_display = nullptr;
     wl_registry *m_registry = nullptr;
     wl_seat *m_seat = nullptr;
+    bool m_ownsFallbackSeat = false;
+    WaylandRegistryData *m_registryData = nullptr;
     ext_idle_notifier_v1 *m_notifier = nullptr;
     ext_idle_notification_v1 *m_notification = nullptr;
 
