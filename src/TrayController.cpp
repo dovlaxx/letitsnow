@@ -1,5 +1,7 @@
 #include "TrayController.h"
 
+#include "DesktopFileUtils.h"
+
 #include <QCoreApplication>
 #include <QDir>
 #include <QFileInfo>
@@ -402,7 +404,7 @@ void TrayController::ensureDesktopIconRegistered()
                 "Exec=%1\n"
                 "Icon=linux-snow\n"
                 "NoDisplay=true\n")
-                                         .arg(QCoreApplication::applicationFilePath())
+                                         .arg(quoteDesktopExecArg(QCoreApplication::applicationFilePath()))
                                          .toUtf8();
             out.write(entry);
             out.commit();

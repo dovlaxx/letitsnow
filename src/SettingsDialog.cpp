@@ -1,4 +1,5 @@
 #include "SettingsDialog.h"
+#include "DesktopFileUtils.h"
 #include "TrayController.h"
 #include "WeatherService.h"
 #include "ui/SettingsTheme.h"
@@ -1247,8 +1248,17 @@ void SettingsDialog::setRendererInfoText(const QString &rendererText)
 void SettingsDialog::setPowerStatusText(const QString &powerText)
 {
     if (m_powerStatusLabel) {
-        const QString prefix = QStringLiteral("Power: ");
-        m_powerStatusLabel->setText(powerText.startsWith(prefix) ? powerText.mid(prefix.size()) : powerText);
+        // formatPowerStatus() prefixes with "Power State: "; older builds used
+        // "Power: ", so keep both strip candidates and fall back to the raw text.
+        const QString prefix = QStringLiteral("Power State: ");
+        const QString legacyPrefix = QStringLiteral("Power: ");
+        QString stripped = powerText;
+        if (stripped.startsWith(prefix)) {
+            stripped = stripped.mid(prefix.size());
+        } else if (stripped.startsWith(legacyPrefix)) {
+            stripped = stripped.mid(legacyPrefix.size());
+        }
+        m_powerStatusLabel->setText(stripped);
     }
 }
 
@@ -2057,10 +2067,11 @@ bool SettingsDialog::setAutostartEnabled(bool enabled)
 
     QDir().mkpath(QFileInfo(path).absolutePath());
     const QString appPath = QCoreApplication::applicationFilePath();
-    const QString execLine = (appPath.startsWith(QStringLiteral("/usr/bin/")) ||
-                              appPath.startsWith(QStringLiteral("/usr/local/bin/")))
+    const bool systemInstall = appPath.startsWith(QStringLiteral("/usr/bin/")) ||
+                                appPath.startsWith(QStringLiteral("/usr/local/bin/"));
+    const QString execLine = systemInstall
                                  ? QStringLiteral("linux-snow")
-                                 : appPath;
+                                 : quoteDesktopExecArg(appPath);
 
     QSaveFile file(path);
     if (!file.open(QIODevice::WriteOnly | QIODevice::Text)) {
