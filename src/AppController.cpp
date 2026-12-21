@@ -1330,6 +1330,10 @@ void AppController::onOpenSettings()
                 qApp, &QCoreApplication::quit);
         connect(m_settingsDialog.get(), &SettingsDialog::customPresetsChanged,
                 &m_tray, &TrayController::reloadCustomPresets);
+        connect(m_settingsDialog.get(), &SettingsDialog::refreshWeatherRequested,
+                &m_weatherService, &WeatherService::refreshNow);
+        connect(m_settingsDialog.get(), &SettingsDialog::clearWeatherCacheRequested,
+                &m_weatherService, &WeatherService::clearCache);
     }
 
     m_settingsDialog->setDiagnosticsProvider([this]() { return buildDiagnosticsReport(); });
