@@ -120,6 +120,7 @@ private:
     uint32_t m_frameCounter = 0;
     uint64_t m_simStepRevision = 0;
     float m_lastAccumLimit = -1.0f;
+    float m_lastWindowAccumLimit = -1.0f;
     float m_lastFlakeScale = 1.0f;
     float m_accumDtAccum = 0.0f;
     bool m_lastWindowSnowEnabled = true;

@@ -22,6 +22,9 @@ struct SnowConfig {
     float windStrength = 1.0f;          // Multiplier (0.0 - 3.0)
     int windMode = 0;                   // 0 = Auto, 1 = Left->Right, 2 = Right->Left, 3 = Calm
     bool autoGustsEnabled = true;       // Periodic automatic clearing gusts & melt boost
+    float autoGustStrength = 1.0f;      // Auto-gust intensity multiplier (0.25 - 2.0)
+    float autoGustCooldownSec = 32.0f;  // Base auto-gust cooldown in seconds (8 - 180)
+    float autoGustDurationSec = 4.2f;   // Auto-gust duration in seconds (1.0 - 10.0)
     float parallaxDepth = 1.0f;         // Multiplier (0.0 - 2.0)
 
     // Dynamic weather cycle
@@ -39,6 +42,9 @@ struct SnowConfig {
 
     // Accumulation & weather interactions
     float accumulationHeightLimit = 24.0f; // Max snow pile height in px (0 - 120)
+    float accumulationGain = 1.0f;         // Snow deposit gain multiplier (0.35 - 2.50)
+    float windowPileHeightLimit = 0.0f;    // Window pile cap in px (0 = inherit accumulationHeightLimit)
+    bool persistAccumulation = true;       // Restore accumulated snow across restarts
     int taskbarOffset = 44;                // Bottom panel height offset in px (0 - 200)
     bool autoDetectTaskbar = false;        // Optional KWin MaximizeArea panel snap
     float meltRate = 0.012f;               // Equilibrium melt rate in px/s (0.0 - 10.0)
@@ -158,7 +164,7 @@ struct SnowConfig {
     QJsonObject toJsonObject() const;
 
     // Current config schema version; bumped when keys are added.
-    static constexpr int kConfigVersion = 12;
+    static constexpr int kConfigVersion = 13;
     bool save() const;
     static QStringList builtInPresetNames();
 

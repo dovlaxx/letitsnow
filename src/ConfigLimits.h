@@ -59,6 +59,18 @@ inline constexpr float kWindowSlideScaleMax = 2.0f;
 inline constexpr float kCursorShoveForceMin = 0.2f;
 inline constexpr float kCursorShoveForceMax = 2.0f;
 
+// Config v13: snow deposit gain multiplier, auto-gust tuning and window pile cap.
+inline constexpr float kAccumulationGainMin = 0.35f;
+inline constexpr float kAccumulationGainMax = 2.5f;
+inline constexpr float kAutoGustStrengthMin = 0.25f;
+inline constexpr float kAutoGustStrengthMax = 2.0f;
+inline constexpr float kAutoGustCooldownSecMin = 8.0f;
+inline constexpr float kAutoGustCooldownSecMax = 180.0f;
+inline constexpr float kAutoGustDurationSecMin = 1.0f;
+inline constexpr float kAutoGustDurationSecMax = 10.0f;
+inline constexpr float kWindowPileHeightLimitMin = 0.0f;
+inline constexpr float kWindowPileHeightLimitMax = 120.0f;
+
 // Composed weather/quality modifier bounds (see WeatherModifiers.h).
 inline constexpr float kModifierMinDensityScale = 0.2f;
 inline constexpr float kModifierMaxDensityScale = 3.0f;

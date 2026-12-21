@@ -57,10 +57,14 @@ uniform float uFallSpeed;
 uniform float uFlakeScale;
 uniform float uWindStrength;
 uniform float uAccumScale = 1.0;
+// Snow deposit gain multiplier (mirrors SnowConfig::accumulationGain, default 1.0).
+uniform float uAccumGain = 1.0;
 uniform float uTimeWindBase;
 uniform float uParallaxFactor;
 uniform float uRelaxFactor;
 uniform float uAccumLimit;
+// Window-top pile cap in px; 0 means inherit uAccumLimit (mirrors SnowConfig::windowPileHeightLimit).
+uniform float uWindowAccumLimit = 0.0;
 uniform int uWindowSnowEnabled;
 // Layers allowed to land on window tops (bitmask; layers 2 and 3, layer 1 falls through).
 uniform uint uWindowDepositLayerMask = 12u;
@@ -257,7 +261,10 @@ void main()
             if (!isBottom && !isCursorCap && (uWindowSnowEnabled == 0 || !layerAccepted)) {
                 continue;
             }
-            float surfLimit = isCursorCap ? min(uAccumLimit, 12.0) : uAccumLimit;
+            float windowLimit = (uWindowAccumLimit > 0.5) ? uWindowAccumLimit : uAccumLimit;
+            bool isWindowSurf = !isBottom && !isCursorCap;
+            float surfLimit = isCursorCap ? min(uAccumLimit, 12.0)
+                                          : (isWindowSurf ? windowLimit : uAccumLimit);
             // Cheap vertical rejection before touching the height/visibility buffers.
             if (y < surf.rect.y - surfLimit || prevY > max(surf.rect.y, surf.rect.w) + 3.0) {
                 continue;
@@ -282,9 +289,9 @@ void main()
                     // taskbar, so a full bin no longer discards the whole flake.
                     float roleBoost = isBottom ? 1.0 : (isCursorCap ? 2.0 : uWindowDepositBoost);
                     float accumScale = (uAccumScale > 0.0) ? uAccumScale : 1.0;
-                    float gain = (1.00 + 0.75 * depth) * roleBoost * accumScale * 1000.0;
+                    float accumGain = (uAccumGain > 0.0) ? uAccumGain : 1.0;
+                    float gain = (1.00 + 0.75 * depth) * roleBoost * accumScale * accumGain * 1000.0;
                     int base = s * uMaxBins;
-                    bool isWindowSurf = !isBottom && !isCursorCap;
                     if (!isWindowSurf) {
                         // Bottom and cursor-cap surfaces mirror SnowSimulation::depositToSurface:
                         // renormalize out-of-bounds/occluded kernel shares onto visible in-bounds

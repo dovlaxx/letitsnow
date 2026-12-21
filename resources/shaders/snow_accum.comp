@@ -51,6 +51,8 @@ uniform float uWindowGustRetention = 0.75;
 uniform float uDragShedSigned[24];
 uniform float uGustFactor;
 uniform float uAccumLimit;
+// Window-top pile cap in px; 0 means inherit uAccumLimit (mirrors SnowConfig::windowPileHeightLimit).
+uniform float uWindowAccumLimit = 0.0;
 uniform int uCursorActive;
 uniform vec2 uCursorPos;
 uniform float uPlowRadius;
@@ -279,7 +281,8 @@ void main()
 
     bool isCursorCap = (surf.meta.z == 1);
     bool isWindow = (row > 0 && !isCursorCap);
-    float surfLimit = isCursorCap ? min(uAccumLimit, 12.0) : uAccumLimit;
+    float windowLimit = (uWindowAccumLimit > 0.5) ? uWindowAccumLimit : uAccumLimit;
+    float surfLimit = isCursorCap ? min(uAccumLimit, 12.0) : (isWindow ? windowLimit : uAccumLimit);
 
     if (uPass == 0) {
         uint depFixed = atomicExchange(deposits[idx], 0u);
@@ -566,12 +569,12 @@ void main()
                     float capH = 0.0;
                     if (endDist >= 2) {
                         float tEnd = float(endDist - 1) / 5.0;
-                        capH = uAccumLimit * tEnd * (2.0 - tEnd);
+                        capH = windowLimit * tEnd * (2.0 - tEnd);
                     } else if (endDist == 1) {
-                        capH = uAccumLimit * 0.08;
+                        capH = windowLimit * 0.08;
                     }
                     // Keep a thin lip on the outer bins instead of shaving them to zero.
-                    capH = max(capH, uAccumLimit * 0.04);
+                    capH = max(capH, windowLimit * 0.04);
                     float excess = max(0.0, finalH - capH);
                     finalH = min(finalH, capH);
                     if (uDt > 0.0 && excess > 0.08 && vis > 0.5) {

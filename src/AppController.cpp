@@ -16,6 +16,9 @@
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
+#include <QJsonArray>
+#include <QJsonDocument>
+#include <QJsonObject>
 #include <QSaveFile>
 #include <QGuiApplication>
 #include <QRegularExpression>
@@ -35,6 +38,16 @@ namespace {
 bool testIsolationRequested()
 {
     return qEnvironmentVariableIsSet("LINUX_SNOW_TEST_ISOLATION");
+}
+
+constexpr qint64 kMaxAccumulationStateBytes = 2 * 1024 * 1024;
+constexpr int kAccumulationSaveIntervalMs = 5 * 60 * 1000;
+
+QString accumulationStateFilePath()
+{
+    const QString xdgState = qEnvironmentVariable(
+        "XDG_STATE_HOME", QDir::homePath() + QStringLiteral("/.local/state"));
+    return xdgState + QStringLiteral("/linux-snow/accumulation.json");
 }
 
 template <typename Callback>
@@ -99,6 +112,9 @@ AppController::AppController(QObject *parent)
     // tick; coalesce rapid changes into one disk write shortly after the last edit.
     m_configSaveTimer.setSingleShot(true);
     connect(&m_configSaveTimer, &QTimer::timeout, this, [this]() { saveConfigNow(); });
+    m_accumulationSaveTimer.setInterval(kAccumulationSaveIntervalMs);
+    connect(&m_accumulationSaveTimer, &QTimer::timeout, this,
+            [this]() { savePersistedAccumulation(); });
 }
 
 void AppController::syncSnowballConfigToController()
@@ -243,6 +259,10 @@ AppController::~AppController()
     if (m_configSaveTimer.isActive()) {
         saveConfigNow();
     }
+    // Snapshot accumulated snow BEFORE m_overlays.clear(): the parked-buffer flush on window
+    // vanish must never dump persisted window snow to the taskbar.
+    m_accumulationSaveTimer.stop();
+    savePersistedAccumulation();
     unloadDynamicKWinBridge();
     m_overlays.clear();
 }
@@ -312,6 +332,7 @@ void AppController::start(bool startPaused,
     connect(&m_dbusBridge, &DBusBridge::windowsChanged, this, [this](const QVector<WindowSurfaceInfo> &windows) {
         for (auto &overlay : m_overlays) {
             overlay->setWindowsGlobal(windows);
+            restorePersistedAccumulationForOverlay(overlay.get());
         }
     });
 
@@ -358,6 +379,7 @@ void AppController::start(bool startPaused,
     connect(&m_wlrootsBridge, &WlrootsBridge::windowsChanged, this, [this](const QVector<WindowSurfaceInfo> &windows) {
         for (auto &overlay : m_overlays) {
             overlay->setWindowsGlobal(windows);
+            restorePersistedAccumulationForOverlay(overlay.get());
         }
     });
     connect(&m_wlrootsBridge, &WlrootsBridge::docksChanged, this, [this](const QVector<QRectF> &docks) {
@@ -462,6 +484,18 @@ void AppController::start(bool startPaused,
     const QList<QScreen *> screens = QGuiApplication::screens();
     for (QScreen *screen : screens) {
         createOverlayForScreen(screen);
+    }
+
+    if (!testIsolationRequested()) {
+        m_accumulationSaveTimer.start();
+        // Restore normally happens right after the first setWindowsGlobal() sync so window
+        // surfaces exist to match against. If no window sync ever lands (no bridge / no open
+        // windows), restore the taskbar state after a short grace period.
+        QTimer::singleShot(2000, this, [this]() {
+            for (auto &overlay : m_overlays) {
+                restorePersistedAccumulationForOverlay(overlay.get());
+            }
+        });
     }
 
     connect(qGuiApp, &QGuiApplication::screenAdded, this, &AppController::onScreenAdded);
@@ -1337,6 +1371,7 @@ void AppController::createOverlayForScreen(QScreen *screen)
                         return;
                     }
                     failedOverlay->hide();
+                    m_persistenceRestoreAttempted.remove(failedOverlay.data());
                     auto it = std::remove_if(
                         m_overlays.begin(), m_overlays.end(),
                         [failedOverlay](const std::unique_ptr<OverlayWindow> &win) {
@@ -1445,6 +1480,9 @@ void AppController::onScreenRemoved(QScreen *screen)
         if (screen) {
             m_perfStatsByScreen.remove(screen->name());
             m_perfHealthByScreen.remove(screen->name());
+        }
+        for (auto eraseIt = it; eraseIt != m_overlays.end(); ++eraseIt) {
+            m_persistenceRestoreAttempted.remove(eraseIt->get());
         }
         m_overlays.erase(it, m_overlays.end());
         updateSnowballCatcherTarget();
@@ -1790,6 +1828,147 @@ void AppController::saveConfigNow()
     }
 }
 
+QJsonObject AppController::persistedStateForOverlay(const OverlayWindow *overlay) const
+{
+    if (!overlay || m_persistedStateCache.isEmpty()) {
+        return {};
+    }
+    const QJsonArray monitors = m_persistedStateCache.value(QStringLiteral("monitors")).toArray();
+    if (monitors.isEmpty()) {
+        return {};
+    }
+    const QScreen *screen = overlay->targetScreen();
+    const QString screenName = screen ? screen->name() : QString();
+    if (!screenName.isEmpty()) {
+        for (const QJsonValue &val : monitors) {
+            if (!val.isObject()) {
+                continue;
+            }
+            const QJsonObject state = val.toObject();
+            if (state.value(QStringLiteral("screenName")).toString() == screenName) {
+                return state;
+            }
+        }
+    }
+    const QRectF geo = overlay->simulation().screenRect();
+    for (const QJsonValue &val : monitors) {
+        if (!val.isObject()) {
+            continue;
+        }
+        const QJsonObject state = val.toObject();
+        const QJsonObject screenObj = state.value(QStringLiteral("screen")).toObject();
+        if (screenObj.isEmpty()) {
+            continue;
+        }
+        const double sx = screenObj.value(QStringLiteral("x")).toDouble();
+        const double sy = screenObj.value(QStringLiteral("y")).toDouble();
+        const double sw = screenObj.value(QStringLiteral("width")).toDouble();
+        const double sh = screenObj.value(QStringLiteral("height")).toDouble();
+        if (std::abs(sx - geo.x()) < 1.0 && std::abs(sy - geo.y()) < 1.0 &&
+            std::abs(sw - geo.width()) < 1.0 && std::abs(sh - geo.height()) < 1.0) {
+            return state;
+        }
+    }
+    if (monitors.size() == 1 && m_overlays.size() == 1) {
+        return monitors.at(0).toObject();
+    }
+    return {};
+}
+
+void AppController::restorePersistedAccumulationForOverlay(OverlayWindow *overlay)
+{
+    if (testIsolationRequested() || !m_config.persistAccumulation || !overlay) {
+        return;
+    }
+    if (m_persistenceRestoreAttempted.contains(overlay)) {
+        return;
+    }
+    m_persistenceRestoreAttempted.insert(overlay);
+
+    if (!m_persistedStateLoaded) {
+        m_persistedStateLoaded = true;
+        const QString path = accumulationStateFilePath();
+        QFile file(path);
+        if (!file.exists() || file.size() <= 0 || file.size() > kMaxAccumulationStateBytes) {
+            return;
+        }
+        if (!file.open(QIODevice::ReadOnly)) {
+            return;
+        }
+        const QJsonDocument doc = QJsonDocument::fromJson(file.readAll());
+        if (!doc.isObject()) {
+            return;
+        }
+        const QJsonObject root = doc.object();
+        if (root.value(QStringLiteral("schemaVersion")).toInt(0) != 1) {
+            return;
+        }
+        if (!root.value(QStringLiteral("monitors")).isArray()) {
+            return;
+        }
+        m_persistedStateCache = root;
+    }
+
+    const QJsonObject state = persistedStateForOverlay(overlay);
+    if (state.isEmpty()) {
+        return;
+    }
+    const int restored = overlay->simulation().importAccumulationState(state, m_config);
+    if (restored > 0) {
+        qInfo() << "[linux-snow] Restored accumulated snow surfaces:"
+                << restored
+                << "for monitor:" << (overlay->targetScreen() ? overlay->targetScreen()->name()
+                                                               : QStringLiteral("unknown"));
+    }
+}
+
+void AppController::savePersistedAccumulation()
+{
+    if (testIsolationRequested() || !m_config.persistAccumulation || m_overlays.empty()) {
+        return;
+    }
+    QJsonArray monitors;
+    for (const auto &overlay : m_overlays) {
+        if (!overlay) {
+            continue;
+        }
+        QJsonObject state = overlay->simulation().exportAccumulationState();
+        if (state.isEmpty()) {
+            continue;
+        }
+        const QScreen *screen = overlay->targetScreen();
+        state[QStringLiteral("screenName")] = screen ? screen->name() : QString();
+        monitors.append(state);
+    }
+    if (monitors.isEmpty()) {
+        return;
+    }
+    QJsonObject root;
+    root[QStringLiteral("schemaVersion")] = 1;
+    root[QStringLiteral("monitors")] = monitors;
+    const QByteArray bytes = QJsonDocument(root).toJson(QJsonDocument::Compact);
+    if (bytes.size() > kMaxAccumulationStateBytes) {
+        qWarning().noquote() << "[linux-snow] accumulation state exceeds size cap; not saved ("
+                             << bytes.size() << "bytes)";
+        return;
+    }
+    const QString path = accumulationStateFilePath();
+    if (!QDir().mkpath(QFileInfo(path).absolutePath())) {
+        qWarning().noquote() << "[linux-snow] could not create accumulation state directory for"
+                             << path;
+        return;
+    }
+    QSaveFile file(path);
+    if (!file.open(QIODevice::WriteOnly)) {
+        qWarning().noquote() << "[linux-snow] could not open accumulation state for writing:" << path;
+        return;
+    }
+    file.write(bytes);
+    if (!file.commit()) {
+        qWarning().noquote() << "[linux-snow] could not commit accumulation state:" << path;
+    }
+}
+
 void AppController::onConfigChanged(const SnowConfig &newConfig)
 {
     const bool prevReindeer = m_config.reindeerEnabled;
@@ -2068,12 +2247,19 @@ QString AppController::buildDiagnosticsReport() const
     lines << QStringLiteral("Mouse shovel: enabled=%1, force=%2")
                  .arg(m_config.cursorShoveEnabled ? QStringLiteral("true") : QStringLiteral("false"))
                  .arg(QString::number(m_config.cursorShoveForce, 'f', 2));
-    lines << QStringLiteral("Window snow extras: boost=%1, meltScale=%2, gustRetention=%3, slideEnabled=%4, slideScale=%5")
+    lines << QStringLiteral("Window snow extras: boost=%1, meltScale=%2, gustRetention=%3, slideEnabled=%4, slideScale=%5, windowPileHeightLimit=%6")
                  .arg(QString::number(m_config.windowSnowBoost, 'f', 2),
                       QString::number(m_config.windowMeltScale, 'f', 2),
                       QString::number(m_config.windowGustRetention, 'f', 2),
                       m_config.windowSlideEnabled ? QStringLiteral("true") : QStringLiteral("false"),
-                      QString::number(m_config.windowSlideScale, 'f', 2));
+                      QString::number(m_config.windowSlideScale, 'f', 2),
+                      QString::number(m_config.windowPileHeightLimit, 'f', 1));
+    lines << QStringLiteral("Piling & gusts: accumulationGain=%1, persistAccumulation=%2, autoGustStrength=%3, autoGustCooldownSec=%4, autoGustDurationSec=%5")
+                 .arg(QString::number(m_config.accumulationGain, 'f', 2),
+                      m_config.persistAccumulation ? QStringLiteral("true") : QStringLiteral("false"),
+                      QString::number(m_config.autoGustStrength, 'f', 2),
+                      QString::number(m_config.autoGustCooldownSec, 'f', 2),
+                      QString::number(m_config.autoGustDurationSec, 'f', 2));
     lines << QStringLiteral("Snowball: enabled=%1, scale=%2, throwSpeed=%3, cooldownMs=%4, armTimeoutSec=%5")
                  .arg(m_config.snowballEnabled ? QStringLiteral("true") : QStringLiteral("false"),
                       QString::number(m_config.snowballScale, 'f', 2),

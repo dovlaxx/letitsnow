@@ -235,7 +235,7 @@ The **Snowflakes** setting (`flakeDensity`, still clamped to `100–4000`) is a 
 
 Settings → **Performance & System** includes a **Seasonal Schedule** section at the top of the page with an **Enable seasonal schedule** switch and **Start date** / **End date** month and day selectors. The date selectors are disabled until the switch is enabled; days clamp to the selected month (February allows 29), and each row's reset (`↺`) control restores its default.
 
-The schedule is disabled by default, preserving legacy behaviour (snow is never suppressed). When enabled, these five keys in `~/.config/linux-snow/config.json` (`configVersion` 12) define an inclusive date window:
+The schedule is disabled by default, preserving legacy behaviour (snow is never suppressed). When enabled, these five keys in `~/.config/linux-snow/config.json` (`configVersion` 13) define an inclusive date window:
 
 | JSON key | Type | Default | Range / notes |
 |---|---|---|---|
@@ -264,16 +264,16 @@ The report is generated locally by `AppController::buildDiagnosticsReport()` and
 - Asset status (`formatAssetsStatus()`).
 - Performance-health summary.
 - Config file path and `configVersion`.
-- Config feature summary lines: `Idle FPS cap`, `Dynamic weather`, `Mouse shovel`, `Window snow extras`, `Snowball`, `Adaptive quality`, and `Real weather` (each shows the current value of its Config v12 settings).
+- Config feature summary lines: `Idle FPS cap`, `Dynamic weather`, `Mouse shovel`, `Window snow extras` (including `windowPileHeightLimit`), `Piling & gusts` (`accumulationGain`, `persistAccumulation`, `autoGustStrength`, `autoGustCooldownSec`, `autoGustDurationSec`), `Snowball`, `Adaptive quality`, and `Real weather` (each shows the current value of its Config v13 settings).
 - Per-overlay telemetry snapshot lines (`telemetrySnapshot()`), or `No active overlay telemetry available.` when no overlay telemetry is available.
 
 If no diagnostics provider is wired (for example when the Settings dialog is used standalone), the copied text falls back to the current renderer, power, assets, and performance status label text.
 
 ---
 
-## 10. Config v12 Feature Settings
+## 10. Config v13 Feature Settings
 
-`configVersion` is bumped from 11 to 12. Loading a v11 (or older) config migrates a saved `idleFpsCap` of exactly `20` to the new default `30`, while any other saved value (for example `45`) is preserved. Built-in presets (from Settings, tray, or CLI `--preset`) preserve all Config v12 feature keys. Custom presets overlay onto the current config: keys **present** in the preset file are applied, while keys **absent** from it (including Config v12 feature keys) are preserved. The Settings dialog rows for these features are live and wired to the config.
+`configVersion` is bumped from 12 to 13 (v11→v12 migrated a saved `idleFpsCap` of exactly `20` to the new default `30`, while any other saved value such as `45` is preserved). Loading a v12 or older config defaults the new v13 keys, which reproduce previous behavior byte-for-byte at their defaults (`accumulationGain 1.0`, `autoGustStrength 1.0`, `autoGustCooldownSec 32` keeping the legacy 26–38 s spread, `autoGustDurationSec 4.2`, `windowPileHeightLimit 0` inheriting Max Depth); `persistAccumulation` defaults to `true` so accumulated snow survives restarts. Built-in presets (from Settings, tray, or CLI `--preset`) preserve all Config v13 feature keys. Custom presets overlay onto the current config: keys **present** in the preset file are applied, while keys **absent** from it (including Config v13 feature keys) are preserved. The Settings dialog rows for these features are live and wired to the config.
 
 | Section | JSON key | Default | Range / values | Settings control |
 |---|---|---|---|---|
@@ -303,6 +303,14 @@ If no diagnostics provider is wired (for example when the Settings dialog is use
 | Real Weather | `weatherSyncIntervalMin` | `30` | `15–180` | slider "Sync interval", indented |
 | Real Weather | `weatherInfluence` | `1.0` | `0.2–2.0` | slider "Weather influence", indented |
 | Power / Idle | `idleFpsCap` | `30` | `10–60` | slider "Idle FPS Cap" |
+| Snow & Wind | `autoGustStrength` | `1.0` | `0.25–2.0` (`25–200%`) | slider "Gust strength", indented under Auto gusts |
+| Snow & Wind | `autoGustCooldownSec` | `32` | `8–180` s (±6 s random spread) | slider "Gust cooldown", indented |
+| Snow & Wind | `autoGustDurationSec` | `4.2` | `1.0–10.0` s | slider "Gust duration", indented |
+| Snow piling | `accumulationGain` | `1.0` | `0.35–2.50` | slider "Snow pile amount" (heavier/lighter flakes) |
+| Snow piling | `persistAccumulation` | `true` (on) | bool | switch "Remember snow between restarts" |
+| Window piling | `windowPileHeightLimit` | `0` (inherit) | `0–120` px; `0` = Follow Max Depth | slider "Window pile limit", indented under Window snow |
+
+Snow piling & persistence: `accumulationGain` scales the deposit gain of every flake (heavier or lighter snow) identically on the CPU and OpenGL compute paths, while `windowPileHeightLimit` caps snow height on open window tops independently of the taskbar's Max Depth (`0` follows Max Depth). Auto-gust strength, cooldown and duration tune the periodic clearing gusts without changing their default 26–38 s schedule. When `persistAccumulation` is on, accumulated surface heights, parked slide buffers and falling clumps are saved atomically to `$XDG_STATE_HOME/linux-snow/accumulation.json` on exit and periodically, then restored on the next start with heights clamped to the active limits and missing windows skipped.
 
 The Real Weather section also includes a read-only **Weather status** line for last fetch time, conditions, and cache state. Every config-backed row has `isModified`, a per-row reset (`↺`) binding, search keywords, and parent-toggle enable/disable linkage.
 

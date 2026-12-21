@@ -197,6 +197,11 @@ public:
     void setWindowsGlobal(const QVector<WindowSurfaceInfo> &windows);
     void setDocksGlobal(const QVector<QRectF> &docks);
     void clearAccumulation();
+    // Persistence: snapshot/restore per-surface accumulation and live clumps. The import
+    // matches stored windows by id first, then by localY+width within 2 px, clamps restored
+    // heights to the active limits and skips surfaces whose window no longer exists.
+    QJsonObject exportAccumulationState() const;
+    int importAccumulationState(const QJsonObject &state, const SnowConfig &cfg);
     void triggerGust();
     void spawnDecorPuff(float x, float y, float width, int count);
     bool findHoveredGiftRect(float giftScale, QRectF &outBoxRect, int *outGiftIndex = nullptr) const;
@@ -380,6 +385,8 @@ private:
     };
 
     int maxParticlePoolCount() const;
+    float effectiveWindowPileHeightLimit() const;
+    float surfacePileLimit(const AccumSurface &surf) const;
     void updateActiveParticleCount();
     void rebuildParticlePool();
     void seedInitialSurfaceSnow(AccumSurface &surf, float avgFraction, float maxBasePx, float phaseSeed);
@@ -505,6 +512,7 @@ private:
     float m_gustDuration = 4.2f;
     float m_gustDir = 1.0f;
     float m_gustFactor = 0.0f;
+    float m_activeGustStrength = 1.0f;
     float m_postGustMeltTimer = 0.0f;
     std::vector<SnowInstanceData> m_instances;
     std::vector<SnowInstanceData> m_sparkleInstances;

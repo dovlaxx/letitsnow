@@ -22,6 +22,7 @@
 #include <QObject>
 #include <QRegularExpression>
 #include <QScreen>
+#include <QSet>
 #include <QTimer>
 #include <QVariantMap>
 #include <QVector>
@@ -112,6 +113,9 @@ private:
     bool isClassDimmed(const QString &resourceClass) const;
     void rebuildDimmedRegexCache();
     void updateActiveWindowDimming();
+    void restorePersistedAccumulationForOverlay(OverlayWindow *overlay);
+    void savePersistedAccumulation();
+    QJsonObject persistedStateForOverlay(const OverlayWindow *overlay) const;
     QRectF virtualDesktopBounds() const;
     QString formatAssetsStatus() const;
     QString formatPowerStatus() const;
@@ -168,6 +172,10 @@ private:
     QElapsedTimer m_lastSelfSaveTimer;
     QTimer m_configSaveTimer;
     bool m_configSaveFailedNotified = false;
+    QTimer m_accumulationSaveTimer;
+    QJsonObject m_persistedStateCache;
+    bool m_persistedStateLoaded = false;
+    QSet<const OverlayWindow *> m_persistenceRestoreAttempted;
     bool m_dynamicallyLoadedKWinScript = false;
     int m_loadedKWinScriptId = -1;
     QString m_runtimeKWinScriptPath;

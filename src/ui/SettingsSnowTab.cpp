@@ -93,6 +93,39 @@ void SettingsDialog::buildSnowWindPage(QVBoxLayout *catSnowWind)
         [](SnowConfig &c) { c.autoGustsEnabled = SnowConfig{}.autoGustsEnabled; },
         false, true);
 
+    m_autoGustStrengthRow = addSliderRow(
+        0, snowCard,
+        QStringLiteral("Gust strength"),
+        QStringLiteral("Scales how strong automatic gusts are (25\u2013200%)"),
+        QStringLiteral("Multiplier for the intensity of automatic clearing gusts (0.25x\u20132.00x)."),
+        QStringLiteral("auto gust strength intensity force multiplier"),
+        25, 200, &m_autoGustStrengthSlider, &m_autoGustStrengthLabel,
+        [](const SnowConfig &c, const SnowConfig &d) { return std::abs(c.autoGustStrength - d.autoGustStrength) > 0.005f; },
+        [](SnowConfig &c) { c.autoGustStrength = SnowConfig{}.autoGustStrength; },
+        false, true);
+
+    m_autoGustCooldownRow = addSliderRow(
+        0, snowCard,
+        QStringLiteral("Gust cooldown"),
+        QStringLiteral("Base time between automatic gusts in seconds (8\u2013180 s, \u00b16 s random spread)"),
+        QStringLiteral("Base cooldown in seconds between automatic gusts (8\u2013180 s). Each interval varies by plus or minus 6 seconds."),
+        QStringLiteral("auto gust cooldown interval delay seconds frequency"),
+        8, 180, &m_autoGustCooldownSlider, &m_autoGustCooldownLabel,
+        [](const SnowConfig &c, const SnowConfig &d) { return std::abs(c.autoGustCooldownSec - d.autoGustCooldownSec) > 0.05f; },
+        [](SnowConfig &c) { c.autoGustCooldownSec = SnowConfig{}.autoGustCooldownSec; },
+        false, true);
+
+    m_autoGustDurationRow = addSliderRow(
+        0, snowCard,
+        QStringLiteral("Gust duration"),
+        QStringLiteral("How long each automatic gust lasts in seconds (1.0\u201310.0 s)"),
+        QStringLiteral("Duration of each automatic clearing gust in seconds (1.0\u201310.0 s)."),
+        QStringLiteral("auto gust duration length seconds time"),
+        10, 100, &m_autoGustDurationSlider, &m_autoGustDurationLabel,
+        [](const SnowConfig &c, const SnowConfig &d) { return std::abs(c.autoGustDurationSec - d.autoGustDurationSec) > 0.05f; },
+        [](SnowConfig &c) { c.autoGustDurationSec = SnowConfig{}.autoGustDurationSec; },
+        false, true);
+
     addSettingRow(0, snowCard,
                   QStringLiteral("Wind Pattern"),
                   QString(),

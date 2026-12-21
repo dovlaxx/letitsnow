@@ -1674,7 +1674,10 @@ void OverlayWindow::drawAccumulationPass(float viewW, float viewH, int surfCount
     }
 
     const float bottomPad = 0.5f;
-    const float bandHeight = m_config.accumulationHeightLimit + bottomPad + 4.0f;
+    const float windowLimit = (m_config.windowPileHeightLimit > 0.5f)
+                                  ? m_config.windowPileHeightLimit
+                                  : m_config.accumulationHeightLimit;
+    const float bandHeight = std::max(m_config.accumulationHeightLimit, windowLimit) + bottomPad + 4.0f;
 
     m_accumInstancesScratch.clear();
     const auto &surfaces = m_simulation.surfaces();

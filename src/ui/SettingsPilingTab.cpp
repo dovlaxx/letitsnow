@@ -15,6 +15,27 @@ void SettingsDialog::buildPilingIciclesPage(QVBoxLayout *catPilingIcicles)
                  [](const SnowConfig &c, const SnowConfig &d) { return std::abs(c.accumulationHeightLimit - d.accumulationHeightLimit) > 0.5f; },
                  [](SnowConfig &c) { c.accumulationHeightLimit = SnowConfig{}.accumulationHeightLimit; });
 
+    m_accumulationGainRow = addSliderRow(
+        1, pilingCard,
+        QStringLiteral("Snow pile amount"),
+        QStringLiteral("Heavier or lighter flakes: scales how much snow each flake adds to piles (0.35x\u20132.50x)"),
+        QStringLiteral("Scales the deposit gain of every falling flake. Higher values make heavier flakes that build piles faster; lower values make lighter flakes that build piles more slowly."),
+        QStringLiteral("accumulation gain deposit multiplier heavier lighter flakes pile amount"),
+        35, 250, &m_accumulationGainSlider, &m_accumulationGainLabel,
+        [](const SnowConfig &c, const SnowConfig &d) { return std::abs(c.accumulationGain - d.accumulationGain) > 0.005f; },
+        [](SnowConfig &c) { c.accumulationGain = SnowConfig{}.accumulationGain; },
+        false, true);
+
+    addSwitchRow(1, pilingCard,
+                 QStringLiteral("Remember snow between restarts"),
+                 QStringLiteral("Restore accumulated snow when Linux Snow starts again"),
+                 QStringLiteral("Saves accumulated snow and snowpiles to disk when Linux Snow exits or periodically, and restores them on the next start."),
+                 QStringLiteral("persist accumulation save restore restart snow state"),
+                 &m_persistAccumulationCheck,
+                 [](const SnowConfig &c, const SnowConfig &d) { return c.persistAccumulation != d.persistAccumulation; },
+                 [](SnowConfig &c) { c.persistAccumulation = SnowConfig{}.persistAccumulation; },
+                 false, true);
+
     m_windowSnowRow = addSwitchRow(
         1, pilingCard,
         QStringLiteral("Window snow"),
@@ -46,6 +67,17 @@ void SettingsDialog::buildPilingIciclesPage(QVBoxLayout *catPilingIcicles)
         50, 300, &m_windowSnowBoostSlider, &m_windowSnowBoostLabel,
         [](const SnowConfig &c, const SnowConfig &d) { return std::abs(c.windowSnowBoost - d.windowSnowBoost) > 0.005f; },
         [](SnowConfig &c) { c.windowSnowBoost = SnowConfig{}.windowSnowBoost; },
+        false, true);
+
+    m_windowPileHeightLimitRow = addSliderRow(
+        1, pilingCard,
+        QStringLiteral("Window pile limit"),
+        QStringLiteral("Cap window-top snow height in pixels (0 = Follow Max Depth)"),
+        QStringLiteral("Maximum height in pixels that snow can accumulate on open window tops (0\u2013120px). Set to 0 to follow Max Depth."),
+        QStringLiteral("window pile height limit cap follow max depth"),
+        0, 120, &m_windowPileHeightLimitSlider, &m_windowPileHeightLimitLabel,
+        [](const SnowConfig &c, const SnowConfig &d) { return std::abs(c.windowPileHeightLimit - d.windowPileHeightLimit) > 0.5f; },
+        [](SnowConfig &c) { c.windowPileHeightLimit = SnowConfig{}.windowPileHeightLimit; },
         false, true);
 
 

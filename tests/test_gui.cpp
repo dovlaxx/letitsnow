@@ -53,6 +53,7 @@ private Q_SLOTS:
     void testSetConfigRefreshesPresetCombo();
     void testHeaderButtonsAndCalmDriftGustHint();
     void testGroupGSettingsConfigHardening();
+    void testConfigV13SettingsRows();
 };
 
 namespace {
@@ -1666,6 +1667,189 @@ void TestLinuxSnowGui::testGroupGSettingsConfigHardening()
         qunsetenv("XDG_CONFIG_HOME");
     } else {
         qputenv("XDG_CONFIG_HOME", oldXdg);
+    }
+}
+
+void TestLinuxSnowGui::testConfigV13SettingsRows()
+{
+    SnowConfig defaults;
+    SettingsDialog dialog(defaults);
+    QSignalSpy spy(&dialog, &SettingsDialog::configChanged);
+
+    auto rowFor = [&](const QString &title) -> QFrame * {
+        QFrame *row = findSettingRowByTitle(dialog, title);
+        if (!row) {
+            QTest::qFail(qPrintable(QStringLiteral("Missing row: ") + title), __FILE__, __LINE__);
+        }
+        return row;
+    };
+    auto sliderFor = [&](const QString &title) -> QSlider * {
+        QSlider *slider = findSliderInRow(rowFor(title));
+        if (!slider) {
+            QTest::qFail(qPrintable(QStringLiteral("Missing slider: ") + title), __FILE__, __LINE__);
+        }
+        return slider;
+    };
+
+    // New v13 rows exist with expected ranges/defaults and hidden reset buttons.
+    struct SliderSpec {
+        QString title;
+        int minVal;
+        int maxVal;
+        int value;
+    };
+    const std::vector<SliderSpec> specs = {
+        {QStringLiteral("Snow pile amount"), 35, 250, 100},
+        {QStringLiteral("Window pile limit"), 0, 120, 0},
+        {QStringLiteral("Gust strength"), 25, 200, 100},
+        {QStringLiteral("Gust cooldown"), 8, 180, 32},
+        {QStringLiteral("Gust duration"), 10, 100, 42}};
+    for (const SliderSpec &spec : specs) {
+        QFrame *row = rowFor(spec.title);
+        QVERIFY2(row->isEnabled(), qPrintable(QStringLiteral("Row disabled at defaults: ") + spec.title));
+        QSlider *slider = sliderFor(spec.title);
+        QCOMPARE(slider->minimum(), spec.minVal);
+        QCOMPARE(slider->maximum(), spec.maxVal);
+        QCOMPARE(slider->value(), spec.value);
+        QVERIFY(!slider->accessibleName().isEmpty());
+        QToolButton *reset = findResetButtonInRow(row);
+        QVERIFY2(reset != nullptr, qPrintable(spec.title));
+        QVERIFY2(reset->isHidden(), qPrintable(QStringLiteral("Reset visible at defaults: ") + spec.title));
+    }
+    QFrame *persistRow = rowFor(QStringLiteral("Remember snow between restarts"));
+    QCheckBox *persistSwitch = findSwitchInRow(persistRow);
+    QVERIFY(persistSwitch != nullptr);
+    QVERIFY(persistSwitch->isChecked());
+    QVERIFY(findResetButtonInRow(persistRow) != nullptr);
+    QVERIFY(findResetButtonInRow(persistRow)->isHidden());
+
+    auto valueLabelFor = [&](const QString &title) -> QLabel * {
+        QFrame *row = rowFor(title);
+        QList<QLabel *> labels = row->findChildren<QLabel *>(QStringLiteral("valuePill"));
+        return labels.isEmpty() ? static_cast<QLabel *>(nullptr) : labels.first();
+    };
+    QVERIFY(valueLabelFor(QStringLiteral("Snow pile amount")) != nullptr);
+    QCOMPARE(valueLabelFor(QStringLiteral("Snow pile amount"))->text(), QStringLiteral("1.00x"));
+    QVERIFY(valueLabelFor(QStringLiteral("Window pile limit")) != nullptr);
+    QCOMPARE(valueLabelFor(QStringLiteral("Window pile limit"))->text(),
+             QStringLiteral("Follow Max Depth"));
+    QCOMPARE(valueLabelFor(QStringLiteral("Gust strength"))->text(), QStringLiteral("100%"));
+    QCOMPARE(valueLabelFor(QStringLiteral("Gust cooldown"))->text(), QStringLiteral("32 s"));
+    QCOMPARE(valueLabelFor(QStringLiteral("Gust duration"))->text(), QStringLiteral("4.2 s"));
+
+    // setConfig reflects non-default values and exposes per-row resets.
+    SnowConfig modified = defaults;
+    modified.accumulationGain = 1.75f;
+    modified.windowPileHeightLimit = 22.0f;
+    modified.persistAccumulation = false;
+    modified.autoGustStrength = 1.5f;
+    modified.autoGustCooldownSec = 60.0f;
+    modified.autoGustDurationSec = 3.5f;
+    dialog.setConfig(modified);
+    QCOMPARE(sliderFor(QStringLiteral("Snow pile amount"))->value(), 175);
+    QCOMPARE(sliderFor(QStringLiteral("Window pile limit"))->value(), 22);
+    QCOMPARE(sliderFor(QStringLiteral("Gust strength"))->value(), 150);
+    QCOMPARE(sliderFor(QStringLiteral("Gust cooldown"))->value(), 60);
+    QCOMPARE(sliderFor(QStringLiteral("Gust duration"))->value(), 35);
+    QCOMPARE(valueLabelFor(QStringLiteral("Window pile limit"))->text(), QStringLiteral("22 px"));
+    QVERIFY(!findSwitchInRow(persistRow)->isChecked());
+    for (const QString &title : {QStringLiteral("Snow pile amount"),
+                                 QStringLiteral("Window pile limit"),
+                                 QStringLiteral("Gust strength"),
+                                 QStringLiteral("Gust cooldown"),
+                                 QStringLiteral("Gust duration"),
+                                 QStringLiteral("Remember snow between restarts")}) {
+        QToolButton *reset = findResetButtonInRow(rowFor(title));
+        QVERIFY2(reset != nullptr && !reset->isHidden(),
+                 qPrintable(QStringLiteral("Reset hidden while modified: ") + title));
+    }
+
+    // Slider/switch write-back maps ranges and round-trips through configChanged.
+    dialog.setConfig(defaults);
+    spy.clear();
+    sliderFor(QStringLiteral("Snow pile amount"))->setValue(175);
+    QTRY_COMPARE_WITH_TIMEOUT(spy.count(), 1, 500);
+    SnowConfig emitted = spy.takeFirst().at(0).value<SnowConfig>();
+    QVERIFY(std::abs(emitted.accumulationGain - 1.75f) < 1e-4f);
+
+    dialog.setConfig(defaults);
+    spy.clear();
+    sliderFor(QStringLiteral("Window pile limit"))->setValue(22);
+    QTRY_COMPARE_WITH_TIMEOUT(spy.count(), 1, 500);
+    emitted = spy.takeFirst().at(0).value<SnowConfig>();
+    QVERIFY(std::abs(emitted.windowPileHeightLimit - 22.0f) < 1e-4f);
+
+    dialog.setConfig(defaults);
+    spy.clear();
+    sliderFor(QStringLiteral("Gust strength"))->setValue(150);
+    QTRY_COMPARE_WITH_TIMEOUT(spy.count(), 1, 500);
+    emitted = spy.takeFirst().at(0).value<SnowConfig>();
+    QVERIFY(std::abs(emitted.autoGustStrength - 1.5f) < 1e-4f);
+    dialog.setConfig(defaults);
+    spy.clear();
+    sliderFor(QStringLiteral("Gust cooldown"))->setValue(60);
+    QTRY_COMPARE_WITH_TIMEOUT(spy.count(), 1, 500);
+    emitted = spy.takeFirst().at(0).value<SnowConfig>();
+    QVERIFY(std::abs(emitted.autoGustCooldownSec - 60.0f) < 1e-4f);
+    dialog.setConfig(defaults);
+    spy.clear();
+    sliderFor(QStringLiteral("Gust duration"))->setValue(35);
+    QTRY_COMPARE_WITH_TIMEOUT(spy.count(), 1, 500);
+    emitted = spy.takeFirst().at(0).value<SnowConfig>();
+    QVERIFY(std::abs(emitted.autoGustDurationSec - 3.5f) < 1e-4f);
+
+    dialog.setConfig(defaults);
+    spy.clear();
+    QCheckBox *persist = findSwitchInRow(rowFor(QStringLiteral("Remember snow between restarts")));
+    QVERIFY(persist != nullptr);
+    persist->setChecked(false);
+    QCOMPARE(spy.count(), 1);
+    emitted = spy.takeFirst().at(0).value<SnowConfig>();
+    QCOMPARE(emitted.persistAccumulation, false);
+    dialog.setConfig(modified);
+    QVERIFY(!findSwitchInRow(rowFor(QStringLiteral("Remember snow between restarts")))->isChecked());
+    dialog.setConfig(defaults);
+    QVERIFY(findSwitchInRow(rowFor(QStringLiteral("Remember snow between restarts")))->isChecked());
+
+    // Enable gating: auto-gust rows follow autoGustsEnabled; window pile limit follows window snow.
+    SnowConfig gustsOff = defaults;
+    gustsOff.autoGustsEnabled = false;
+    dialog.setConfig(gustsOff);
+    for (const QString &title : {QStringLiteral("Gust strength"),
+                                 QStringLiteral("Gust cooldown"),
+                                 QStringLiteral("Gust duration")}) {
+        QVERIFY2(!rowFor(title)->isEnabled(),
+                 qPrintable(QStringLiteral("Gust row should be disabled: ") + title));
+    }
+    SnowConfig windowOff = defaults;
+    windowOff.windowSnowEnabled = false;
+    dialog.setConfig(windowOff);
+    QVERIFY(!rowFor(QStringLiteral("Window pile limit"))->isEnabled());
+
+    // Per-row resets restore only their own config field.
+    using FieldReset = std::function<void(SnowConfig &)>;
+    const std::vector<std::pair<QString, FieldReset>> resetSpecs = {
+        {QStringLiteral("Snow pile amount"), [](SnowConfig &c) { c.accumulationGain = 1.0f; }},
+        {QStringLiteral("Window pile limit"), [](SnowConfig &c) { c.windowPileHeightLimit = 0.0f; }},
+        {QStringLiteral("Remember snow between restarts"),
+         [](SnowConfig &c) { c.persistAccumulation = true; }},
+        {QStringLiteral("Gust strength"), [](SnowConfig &c) { c.autoGustStrength = 1.0f; }},
+        {QStringLiteral("Gust cooldown"), [](SnowConfig &c) { c.autoGustCooldownSec = 32.0f; }},
+        {QStringLiteral("Gust duration"), [](SnowConfig &c) { c.autoGustDurationSec = 4.2f; }}};
+    for (const auto &spec : resetSpecs) {
+        dialog.setConfig(modified);
+        QFrame *row = rowFor(spec.first);
+        QToolButton *reset = findResetButtonInRow(row);
+        QVERIFY2(reset != nullptr, qPrintable(spec.first));
+        QVERIFY2(!reset->isHidden(), qPrintable(QStringLiteral("Reset hidden: ") + spec.first));
+        spy.clear();
+        Q_EMIT reset->clicked(false);
+        QCOMPARE(spy.count(), 1);
+        const SnowConfig after = spy.takeFirst().at(0).value<SnowConfig>();
+        SnowConfig expected = modified;
+        spec.second(expected);
+        QVERIFY2(after == expected,
+                 qPrintable(QStringLiteral("Reset did not target only its own field: ") + spec.first));
     }
 }
 

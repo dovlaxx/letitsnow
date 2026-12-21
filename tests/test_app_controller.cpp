@@ -120,6 +120,12 @@ private Q_SLOTS:
         QVERIFY(report.contains(QStringLiteral("GPU:")));
         QVERIFY(report.contains(QStringLiteral("Config:")));
         QVERIFY(report.contains(QStringLiteral("Telemetry:")));
+        QVERIFY(report.contains(QStringLiteral("accumulationGain=")));
+        QVERIFY(report.contains(QStringLiteral("persistAccumulation=")));
+        QVERIFY(report.contains(QStringLiteral("autoGustStrength=")));
+        QVERIFY(report.contains(QStringLiteral("autoGustCooldownSec=")));
+        QVERIFY(report.contains(QStringLiteral("autoGustDurationSec=")));
+        QVERIFY(report.contains(QStringLiteral("windowPileHeightLimit=")));
 
         // Standalone bridge falls back cleanly when no provider is wired.
         DBusBridge bareBridge;
@@ -693,6 +699,46 @@ private Q_SLOTS:
         ctrl.unloadDynamicKWinBridge();
         QVERIFY(!QFileInfo::exists(scriptPath));
         QVERIFY(ctrl.m_runtimeKWinScriptPath.isEmpty());
+    }
+
+    void testAccumulationPersistenceIsolation()
+    {
+        const QString stateHome = qEnvironmentVariable("XDG_STATE_HOME");
+        QVERIFY(!stateHome.isEmpty());
+        const QString dir = stateHome + QStringLiteral("/linux-snow");
+        const QString path = dir + QStringLiteral("/accumulation.json");
+        QDir().mkpath(dir);
+        QFile::remove(path);
+
+        // Under LINUX_SNOW_TEST_ISOLATION the destructor must not write state.
+        {
+            AppController ctrl;
+            ctrl.start(false, false, 0, QString(), false);
+            QVERIFY(!ctrl.m_overlays.empty());
+            QVERIFY(!QFileInfo::exists(path));
+        }
+        QVERIFY2(!QFileInfo::exists(path),
+                 "AppController wrote accumulation state despite test isolation");
+
+        // A pre-existing state file must be ignored and never rewritten under isolation.
+        const QByteArray sentinel = QByteArrayLiteral(
+            R"({"schemaVersion":1,"monitors":[],"sentinel":"isolation"})");
+        {
+            QFile f(path);
+            QVERIFY(f.open(QIODevice::WriteOnly | QIODevice::Truncate));
+            f.write(sentinel);
+        }
+        {
+            AppController ctrl;
+            ctrl.start(false, false, 0, QString(), false);
+            QVERIFY(!ctrl.m_overlays.empty());
+        }
+        {
+            QFile f(path);
+            QVERIFY(f.open(QIODevice::ReadOnly));
+            QCOMPARE(f.readAll(), sentinel);
+        }
+        QFile::remove(path);
     }
 
     void testRealConfigMtimeUntouchedByIsolation()

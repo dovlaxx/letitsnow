@@ -313,6 +313,14 @@ private Q_SLOTS:
     void testComputeCursorShoveParity();
     void testConfigV12FeatureKeysRoundtrip();
     void testConfigV11ToV12Migration();
+    void testConfigV13FeatureKeysRoundtrip();
+    void testConfigV12ToV13Migration();
+    void testAccumulationGainScalesCpuDeposits();
+    void testWindowPileHeightLimitHonored();
+    void testAutoGustScheduleDefaultsAndStrength();
+    void testAccumulationPersistenceRoundtrip();
+    void testAccumulationPersistenceLimitsAndMatching();
+    void testPersistedWindowSnowNotFlushedToBottom();
     void testWindowGustRetentionConfigRoundtrip();
     void testWindowGustRetentionDefaultGustParity();
     void testWindowGustRetentionZeroVsOne();
@@ -478,7 +486,7 @@ void TestLinuxSnow::testConfigClampAndRoundtrip()
         QFile rf(SnowConfig::configFilePath());
         QVERIFY(rf.open(QIODevice::ReadOnly));
         const QJsonDocument mdoc = QJsonDocument::fromJson(rf.readAll());
-        QCOMPARE(mdoc.object().value("configVersion").toInt(), 12);
+        QCOMPARE(mdoc.object().value("configVersion").toInt(), SnowConfig::kConfigVersion);
     }
 
     {
@@ -2026,9 +2034,9 @@ void TestLinuxSnow::testSeasonalScheduleWindow()
     QCOMPARE(clamped.scheduleStartMonth, 1);
     QCOMPARE(clamped.scheduleStartDay, 1);
 
-    // JSON round-trip writes configVersion 12 and all five keys.
+    // JSON round-trip writes the current configVersion and all five keys.
     const QJsonObject obj = clamped.toJsonObject();
-    QCOMPARE(obj.value(QStringLiteral("configVersion")).toInt(), 12);
+    QCOMPARE(obj.value(QStringLiteral("configVersion")).toInt(), SnowConfig::kConfigVersion);
     QVERIFY(obj.contains(QStringLiteral("seasonalScheduleEnabled")));
     QVERIFY(obj.contains(QStringLiteral("scheduleStartMonth")));
     QVERIFY(obj.contains(QStringLiteral("scheduleStartDay")));
@@ -3597,7 +3605,7 @@ void TestLinuxSnow::testConfigV12FeatureKeysRoundtrip()
     cfg.idleFpsCap = 45;
 
     const QJsonObject obj = cfg.toJsonObject();
-    QCOMPARE(obj.value(QStringLiteral("configVersion")).toInt(), 12);
+    QCOMPARE(obj.value(QStringLiteral("configVersion")).toInt(), 13);
     const QStringList newKeys = {
         QStringLiteral("weatherCycleEnabled"),
         QStringLiteral("weatherCyclePeriodMin"),
@@ -3695,6 +3703,837 @@ void TestLinuxSnow::testConfigV11ToV12Migration()
     v12Explicit[QStringLiteral("idleFpsCap")] = 20;
     const SnowConfig explicit20 = SnowConfig::fromJsonObject(v12Explicit);
     QCOMPARE(explicit20.idleFpsCap, 20);
+}
+
+void TestLinuxSnow::testConfigV13FeatureKeysRoundtrip()
+{
+    const SnowConfig defaults;
+    QCOMPARE(SnowConfig::kConfigVersion, 13);
+    QVERIFY(std::abs(defaults.accumulationGain - 1.0f) < 1e-5f);
+    QCOMPARE(defaults.persistAccumulation, true);
+    QVERIFY(std::abs(defaults.autoGustStrength - 1.0f) < 1e-5f);
+    QVERIFY(std::abs(defaults.autoGustCooldownSec - 32.0f) < 1e-5f);
+    QVERIFY(std::abs(defaults.autoGustDurationSec - 4.2f) < 1e-5f);
+    QVERIFY(std::abs(defaults.windowPileHeightLimit) < 1e-5f);
+
+    SnowConfig low = defaults;
+    low.accumulationGain = 0.0f;
+    low.autoGustStrength = 0.0f;
+    low.autoGustCooldownSec = 0.0f;
+    low.autoGustDurationSec = 0.0f;
+    low.windowPileHeightLimit = -10.0f;
+    low.clamp();
+    QCOMPARE(low.accumulationGain, 0.35f);
+    QCOMPARE(low.autoGustStrength, 0.25f);
+    QCOMPARE(low.autoGustCooldownSec, 8.0f);
+    QCOMPARE(low.autoGustDurationSec, 1.0f);
+    QCOMPARE(low.windowPileHeightLimit, 0.0f);
+
+    SnowConfig high = defaults;
+    high.accumulationGain = 99.0f;
+    high.autoGustStrength = 99.0f;
+    high.autoGustCooldownSec = 9999.0f;
+    high.autoGustDurationSec = 999.0f;
+    high.windowPileHeightLimit = 9999.0f;
+    high.clamp();
+    QCOMPARE(high.accumulationGain, 2.5f);
+    QCOMPARE(high.autoGustStrength, 2.0f);
+    QCOMPARE(high.autoGustCooldownSec, 180.0f);
+    QCOMPARE(high.autoGustDurationSec, 10.0f);
+    QCOMPARE(high.windowPileHeightLimit, 120.0f);
+
+    SnowConfig cfg = defaults;
+    cfg.accumulationGain = 1.75f;
+    cfg.persistAccumulation = false;
+    cfg.autoGustStrength = 1.6f;
+    cfg.autoGustCooldownSec = 75.0f;
+    cfg.autoGustDurationSec = 6.5f;
+    cfg.windowPileHeightLimit = 42.0f;
+
+    const QJsonObject obj = cfg.toJsonObject();
+    QCOMPARE(obj.value(QStringLiteral("configVersion")).toInt(), 13);
+    const QStringList keys = {
+        QStringLiteral("accumulationGain"),
+        QStringLiteral("persistAccumulation"),
+        QStringLiteral("autoGustStrength"),
+        QStringLiteral("autoGustCooldownSec"),
+        QStringLiteral("autoGustDurationSec"),
+        QStringLiteral("windowPileHeightLimit")};
+    for (const QString &key : keys) {
+        QVERIFY2(obj.contains(key), qPrintable(QStringLiteral("Missing JSON key: ") + key));
+    }
+
+    const SnowConfig rt = SnowConfig::fromJsonObject(obj);
+    QVERIFY(std::abs(rt.accumulationGain - 1.75f) < 1e-4f);
+    QCOMPARE(rt.persistAccumulation, false);
+    QVERIFY(std::abs(rt.autoGustStrength - 1.6f) < 1e-4f);
+    QVERIFY(std::abs(rt.autoGustCooldownSec - 75.0f) < 1e-4f);
+    QVERIFY(std::abs(rt.autoGustDurationSec - 6.5f) < 1e-4f);
+    QVERIFY(std::abs(rt.windowPileHeightLimit - 42.0f) < 1e-4f);
+
+    // Missing keys fall back to defaults; out-of-range JSON values clamp.
+    QJsonObject missing;
+    missing[QStringLiteral("configVersion")] = 13;
+    const SnowConfig defaulted = SnowConfig::fromJsonObject(missing);
+    QVERIFY(std::abs(defaulted.accumulationGain - defaults.accumulationGain) < 1e-5f);
+    QCOMPARE(defaulted.persistAccumulation, defaults.persistAccumulation);
+    QVERIFY(std::abs(defaulted.autoGustStrength - defaults.autoGustStrength) < 1e-5f);
+    QVERIFY(std::abs(defaulted.autoGustCooldownSec - defaults.autoGustCooldownSec) < 1e-5f);
+    QVERIFY(std::abs(defaulted.autoGustDurationSec - defaults.autoGustDurationSec) < 1e-5f);
+    QVERIFY(std::abs(defaulted.windowPileHeightLimit) < 1e-5f);
+
+    QJsonObject outOfRange;
+    outOfRange[QStringLiteral("configVersion")] = 13;
+    outOfRange[QStringLiteral("accumulationGain")] = 9.0;
+    outOfRange[QStringLiteral("autoGustStrength")] = 0.01;
+    outOfRange[QStringLiteral("autoGustCooldownSec")] = 999.0;
+    outOfRange[QStringLiteral("autoGustDurationSec")] = 0.0;
+    outOfRange[QStringLiteral("windowPileHeightLimit")] = 500.0;
+    const SnowConfig clamped = SnowConfig::fromJsonObject(outOfRange);
+    QCOMPARE(clamped.accumulationGain, 2.5f);
+    QCOMPARE(clamped.autoGustStrength, 0.25f);
+    QCOMPARE(clamped.autoGustCooldownSec, 180.0f);
+    QCOMPARE(clamped.autoGustDurationSec, 1.0f);
+    QCOMPARE(clamped.windowPileHeightLimit, 120.0f);
+}
+
+void TestLinuxSnow::testConfigV12ToV13Migration()
+{
+    // A v12 file with the new keys absent loads with neutral v13 defaults while
+    // preserving all existing v12 values.
+    QJsonObject v12;
+    v12[QStringLiteral("configVersion")] = 12;
+    v12[QStringLiteral("flakeDensity")] = 900;
+    v12[QStringLiteral("idleFpsCap")] = 45;
+    v12[QStringLiteral("windowGustRetention")] = 0.42;
+    v12[QStringLiteral("weatherCycleEnabled")] = true;
+    const SnowConfig migrated = SnowConfig::fromJsonObject(v12);
+    QCOMPARE(migrated.flakeDensity, 900);
+    QCOMPARE(migrated.idleFpsCap, 45);
+    QVERIFY(std::abs(migrated.windowGustRetention - 0.42f) < 1e-4f);
+    QCOMPARE(migrated.weatherCycleEnabled, true);
+
+    const SnowConfig defaults;
+    QVERIFY(std::abs(migrated.accumulationGain - defaults.accumulationGain) < 1e-5f);
+    QCOMPARE(migrated.persistAccumulation, defaults.persistAccumulation);
+    QVERIFY(std::abs(migrated.autoGustStrength - defaults.autoGustStrength) < 1e-5f);
+    QVERIFY(std::abs(migrated.autoGustCooldownSec - defaults.autoGustCooldownSec) < 1e-5f);
+    QVERIFY(std::abs(migrated.autoGustDurationSec - defaults.autoGustDurationSec) < 1e-5f);
+    QVERIFY(std::abs(migrated.windowPileHeightLimit) < 1e-5f);
+    QCOMPARE(migrated.toJsonObject().value(QStringLiteral("configVersion")).toInt(), 13);
+
+    // A v12 file that already carries v13 keys keeps the explicit values.
+    QJsonObject v12WithKeys;
+    v12WithKeys[QStringLiteral("configVersion")] = 12;
+    v12WithKeys[QStringLiteral("accumulationGain")] = 1.8;
+    v12WithKeys[QStringLiteral("persistAccumulation")] = false;
+    v12WithKeys[QStringLiteral("autoGustStrength")] = 1.4;
+    v12WithKeys[QStringLiteral("autoGustCooldownSec")] = 60.0;
+    v12WithKeys[QStringLiteral("autoGustDurationSec")] = 3.0;
+    v12WithKeys[QStringLiteral("windowPileHeightLimit")] = 30.0;
+    const SnowConfig explicitV13 = SnowConfig::fromJsonObject(v12WithKeys);
+    QVERIFY(std::abs(explicitV13.accumulationGain - 1.8f) < 1e-4f);
+    QCOMPARE(explicitV13.persistAccumulation, false);
+    QVERIFY(std::abs(explicitV13.autoGustStrength - 1.4f) < 1e-4f);
+    QVERIFY(std::abs(explicitV13.autoGustCooldownSec - 60.0f) < 1e-4f);
+    QVERIFY(std::abs(explicitV13.autoGustDurationSec - 3.0f) < 1e-4f);
+    QVERIFY(std::abs(explicitV13.windowPileHeightLimit - 30.0f) < 1e-4f);
+}
+
+void TestLinuxSnow::testAccumulationGainScalesCpuDeposits()
+{
+    struct Deposits {
+        double bottom = 0.0;
+        double window = 0.0;
+    };
+    auto measure = [](float gain) {
+        SnowSimulation sim;
+        sim.setSeed(2468u);
+        sim.resize(QRectF(0.0, 0.0, 1920.0, 1080.0));
+        SnowConfig cfg;
+        cfg.autoGustsEnabled = false;
+        cfg.meltRate = 0.0f;
+        cfg.windStrength = 0.0f;
+        cfg.accumulationGain = gain;
+        cfg.cursorAccumulationEnabled = false;
+        cfg.cursorShoveEnabled = false;
+        cfg.iciclesEnabled = false;
+        cfg.reindeerEnabled = false;
+        sim.applyConfig(cfg);
+
+        WindowSurfaceInfo win;
+        win.id = QStringLiteral("gain-deposit-window");
+        win.rect = QRectF(480.0, 260.0, 960.0, 520.0);
+        win.stackingOrder = 1;
+        sim.setWindowsGlobal({win});
+        sim.clearAccumulation();
+
+        GlobalSleighState sleigh;
+        constexpr float kDt = 1.0f / 60.0f;
+        for (int f = 0; f < 20 * 60; ++f) {
+            sim.step(kDt, sleigh);
+        }
+        Deposits out;
+        if (sim.surfaces().size() >= 2) {
+            for (float h : sim.surfaces()[0].heights) {
+                out.bottom += static_cast<double>(h);
+            }
+            for (float h : sim.surfaces()[1].heights) {
+                out.window += static_cast<double>(h);
+            }
+        }
+        return out;
+    };
+
+    const Deposits base = measure(1.0f);
+    const Deposits doubled = measure(2.0f);
+    QVERIFY2(base.window > 1.0 && base.bottom > 1.0, "Expected baseline CPU deposits");
+    const double windowRatio = doubled.window / base.window;
+    const double bottomRatio = doubled.bottom / base.bottom;
+    QVERIFY2(std::abs(windowRatio - 2.0) <= 0.15,
+             qPrintable(QStringLiteral("accumulationGain=2 window deposit ratio %1 (1.0=%2, 2.0=%3)")
+                            .arg(windowRatio, 0, 'f', 3)
+                            .arg(base.window, 0, 'f', 3)
+                            .arg(doubled.window, 0, 'f', 3)));
+    QVERIFY2(std::abs(bottomRatio - 2.0) <= 0.15,
+             qPrintable(QStringLiteral("accumulationGain=2 bottom deposit ratio %1 (1.0=%2, 2.0=%3)")
+                            .arg(bottomRatio, 0, 'f', 3)
+                            .arg(base.bottom, 0, 'f', 3)
+                            .arg(doubled.bottom, 0, 'f', 3)));
+}
+
+void TestLinuxSnow::testWindowPileHeightLimitHonored()
+{
+    struct DirectResult {
+        float maxAll = 0.0f;
+        float center = 0.0f;
+        float edge = 0.0f;
+    };
+    auto runDirect = [](float windowLimit) -> DirectResult {
+        SnowConfig cfg;
+        cfg.accumulationHeightLimit = 24.0f;
+        cfg.windowPileHeightLimit = windowLimit;
+        cfg.windowSnowEnabled = true;
+        cfg.windowSlideEnabled = true;
+        cfg.autoGustsEnabled = false;
+        cfg.meltRate = 0.0f;
+        cfg.windStrength = 0.0f;
+        cfg.flakeDensity = 100;
+        cfg.cursorAccumulationEnabled = false;
+        cfg.cursorShoveEnabled = false;
+        cfg.iciclesEnabled = false;
+        cfg.reindeerEnabled = false;
+
+        SnowSimulation sim;
+        sim.setSeed(99u);
+        sim.resize(QRectF(0.0, 0.0, 1920.0, 1080.0));
+        sim.applyConfig(cfg);
+        WindowSurfaceInfo win;
+        win.id = QStringLiteral("pile-limit-direct-window");
+        win.rect = QRectF(300.0, 240.0, 900.0, 400.0);
+        win.stackingOrder = 1;
+        sim.setWindowsGlobal({win});
+        sim.clearAccumulation();
+        DirectResult result;
+        if (sim.surfaces().size() < 2) {
+            return result;
+        }
+        const int bins = static_cast<int>(sim.surfaces()[1].heights.size());
+        if (bins < 14) {
+            return result;
+        }
+        std::vector<float> heights(static_cast<size_t>(bins), 0.0f);
+        for (int b = 12; b < bins - 12; ++b) {
+            heights[static_cast<size_t>(b)] = 20.0f;
+        }
+        heights[0] = 20.0f;
+        heights[static_cast<size_t>(bins - 1)] = 20.0f;
+        sim.syncGpuHeights(1, heights.data(), bins);
+
+        GlobalSleighState sleigh;
+        sim.step(1.0f / 30.0f, sleigh);
+        const auto &outHeights = sim.surfaces()[1].heights;
+        for (float h : outHeights) {
+            result.maxAll = std::max(result.maxAll, h);
+        }
+        result.center = outHeights[static_cast<size_t>(bins / 2)];
+        result.edge = outHeights[0];
+        return result;
+    };
+
+    const DirectResult limited = runDirect(10.0f);
+    const DirectResult inherited = runDirect(0.0f);
+    QVERIFY2(limited.maxAll <= 10.001f,
+             qPrintable(QStringLiteral("Window pile limit 10 exceeded: %1").arg(limited.maxAll, 0, 'f', 3)));
+    QVERIFY2(limited.center > 9.0f && limited.center <= 10.001f,
+             qPrintable(QStringLiteral("Window pile limit 10 center not clamped: %1").arg(limited.center, 0, 'f', 3)));
+    QVERIFY2(limited.edge <= 0.41f,
+             qPrintable(QStringLiteral("Window edge taper did not use limit 10: %1").arg(limited.edge, 0, 'f', 3)));
+    QVERIFY2(inherited.center > 15.0f && inherited.center <= 24.001f,
+             qPrintable(QStringLiteral("Inherited window limit did not keep taller pile: %1")
+                            .arg(inherited.center, 0, 'f', 3)));
+    QVERIFY2(inherited.edge > 0.5f && inherited.edge <= 0.97f,
+             qPrintable(QStringLiteral("Inherited edge taper mismatch: %1").arg(inherited.edge, 0, 'f', 3)));
+
+    auto runNatural = [](float windowLimit) {
+        SnowConfig cfg;
+        cfg.accumulationHeightLimit = 24.0f;
+        cfg.windowPileHeightLimit = windowLimit;
+        cfg.accumulationGain = 2.0f;
+        cfg.windowSnowBoost = 3.0f;
+        cfg.flakeDensity = 1200;
+        cfg.fallSpeed = 2.0f;
+        cfg.autoGustsEnabled = false;
+        cfg.meltRate = 0.0f;
+        cfg.windStrength = 0.0f;
+        cfg.cursorAccumulationEnabled = false;
+        cfg.cursorShoveEnabled = false;
+        cfg.iciclesEnabled = false;
+        cfg.reindeerEnabled = false;
+        cfg.windowShakeAvalanche = false;
+
+        SnowSimulation sim;
+        sim.setSeed(1357u);
+        sim.resize(QRectF(0.0, 0.0, 1920.0, 1080.0));
+        sim.applyConfig(cfg);
+        WindowSurfaceInfo win;
+        win.id = QStringLiteral("pile-limit-natural-window");
+        win.rect = QRectF(480.0, 260.0, 960.0, 520.0);
+        win.stackingOrder = 1;
+        sim.setWindowsGlobal({win});
+        sim.clearAccumulation();
+        GlobalSleighState sleigh;
+        constexpr float kDt = 1.0f / 30.0f;
+        for (int f = 0; f < 20 * 30; ++f) {
+            sim.step(kDt, sleigh);
+        }
+        float maxH = 0.0f;
+        if (sim.surfaces().size() >= 2) {
+            for (float h : sim.surfaces()[1].heights) {
+                maxH = std::max(maxH, h);
+            }
+        }
+        return maxH;
+    };
+
+    const float naturalLimited = runNatural(10.0f);
+    const float naturalInherited = runNatural(0.0f);
+    QVERIFY2(naturalLimited > 2.0f,
+             qPrintable(QStringLiteral("Expected natural window snow at limit 10, got %1")
+                            .arg(naturalLimited, 0, 'f', 3)));
+    QVERIFY2(naturalLimited <= 10.001f,
+             qPrintable(QStringLiteral("Natural window deposit exceeded limit 10: %1")
+                            .arg(naturalLimited, 0, 'f', 3)));
+    QVERIFY2(naturalInherited > 10.5f && naturalInherited <= 24.001f,
+             qPrintable(QStringLiteral("Inherited natural limit did not exceed 10: %1")
+                            .arg(naturalInherited, 0, 'f', 3)));
+}
+
+void TestLinuxSnow::testAutoGustScheduleDefaultsAndStrength()
+{
+    struct GustTrace {
+        double firstStart = -1.0;
+        double firstEnd = -1.0;
+        double secondStart = -1.0;
+        float firstPeak = 0.0f;
+        float maxFactor = 0.0f;
+    };
+    auto runTrace = [](SnowConfig cfg, double seconds) {
+        cfg.flakeDensity = 100;
+        cfg.reindeerEnabled = false;
+        cfg.meltRate = 0.0f;
+        SnowSimulation sim;
+        sim.setSeed(2024u);
+        sim.resize(QRectF(0.0, 0.0, 1920.0, 1080.0));
+        sim.applyConfig(cfg);
+        GlobalSleighState sleigh;
+        GustTrace trace;
+        constexpr float kDt = 1.0f / 30.0f;
+        const int steps = static_cast<int>(std::ceil(seconds / kDt));
+        bool active = false;
+        bool seenFirst = false;
+        bool endedFirst = false;
+        bool seenSecond = false;
+        double t = 0.0;
+        for (int i = 0; i < steps; ++i) {
+            sim.step(kDt, sleigh);
+            t += static_cast<double>(kDt);
+            const float factor = sim.currentGustFactor();
+            trace.maxFactor = std::max(trace.maxFactor, factor);
+            if (factor > 1e-4f) {
+                if (!active) {
+                    active = true;
+                    if (!seenFirst) {
+                        trace.firstStart = t;
+                        seenFirst = true;
+                    } else if (endedFirst && !seenSecond) {
+                        trace.secondStart = t;
+                        seenSecond = true;
+                    }
+                }
+                if (seenFirst && !endedFirst) {
+                    trace.firstPeak = std::max(trace.firstPeak, factor);
+                }
+            } else if (active) {
+                active = false;
+                if (seenFirst && !endedFirst) {
+                    trace.firstEnd = t;
+                    endedFirst = true;
+                }
+            }
+        }
+        return trace;
+    };
+
+    // Defaults reproduce the legacy schedule: first gust at 14 s, 4.2 s duration,
+    // then cooldown 26 + rand*12 (i.e. within the legacy 26..38 s window).
+    const GustTrace defaults = runTrace(SnowConfig{}, 70.0);
+    QVERIFY2(defaults.firstStart > 13.5 && defaults.firstStart < 14.5,
+             qPrintable(QStringLiteral("Unexpected first auto-gust start: %1").arg(defaults.firstStart, 0, 'f', 3)));
+    const double defaultDuration = defaults.firstEnd - defaults.firstStart;
+    QVERIFY2(std::abs(defaultDuration - 4.2) <= 0.15,
+             qPrintable(QStringLiteral("Default auto-gust duration %1 (expected 4.2)")
+                            .arg(defaultDuration, 0, 'f', 3)));
+    QVERIFY2(defaults.secondStart > defaults.firstEnd, "Expected a second auto gust within 70 s");
+    const double defaultCooldown = defaults.secondStart - defaults.firstEnd;
+    QVERIFY2(defaultCooldown >= 25.8 && defaultCooldown <= 38.2,
+             qPrintable(QStringLiteral("Default auto-gust cooldown %1 outside legacy 26..38 s window")
+                            .arg(defaultCooldown, 0, 'f', 3)));
+    QVERIFY2(std::abs(defaults.firstPeak - 1.0f) <= 0.05f,
+             qPrintable(QStringLiteral("Default auto-gust peak %1").arg(defaults.firstPeak, 0, 'f', 3)));
+
+    // Configured cooldown/duration/strength rebase the schedule and peak.
+    SnowConfig custom;
+    custom.autoGustCooldownSec = 12.0f;
+    custom.autoGustDurationSec = 2.0f;
+    custom.autoGustStrength = 1.5f;
+    const GustTrace customTrace = runTrace(custom, 50.0);
+    const double customDuration = customTrace.firstEnd - customTrace.firstStart;
+    QVERIFY2(std::abs(customDuration - 2.0) <= 0.15,
+             qPrintable(QStringLiteral("Custom auto-gust duration %1 (expected 2.0)")
+                            .arg(customDuration, 0, 'f', 3)));
+    const double customCooldown = customTrace.secondStart - customTrace.firstEnd;
+    QVERIFY2(customTrace.secondStart > customTrace.firstEnd &&
+                 customCooldown >= 5.8 && customCooldown <= 18.2,
+             qPrintable(QStringLiteral("Custom auto-gust cooldown %1 outside 6..18 s window")
+                            .arg(customCooldown, 0, 'f', 3)));
+    QVERIFY2(std::abs(customTrace.firstPeak - 1.5f) <= 0.08f,
+             qPrintable(QStringLiteral("Custom auto-gust peak %1 (expected 1.5)")
+                            .arg(customTrace.firstPeak, 0, 'f', 3)));
+
+    // A strength of 2.0 doubles the peak gust factor vs 1.0 in the same seeded run.
+    SnowConfig strength1;
+    strength1.autoGustStrength = 1.0f;
+    SnowConfig strength2;
+    strength2.autoGustStrength = 2.0f;
+    const GustTrace one = runTrace(strength1, 25.0);
+    const GustTrace two = runTrace(strength2, 25.0);
+    QVERIFY2(one.firstPeak > 0.9f && two.firstPeak > 1.7f,
+             qPrintable(QStringLiteral("Gust peaks too low: 1.0=%1 2.0=%2")
+                            .arg(one.firstPeak, 0, 'f', 3)
+                            .arg(two.firstPeak, 0, 'f', 3)));
+    QVERIFY2(std::abs(two.firstPeak - 2.0f * one.firstPeak) <= 0.08f,
+             qPrintable(QStringLiteral("Gust strength did not scale peak: 1.0=%1 2.0=%2")
+                            .arg(one.firstPeak, 0, 'f', 3)
+                            .arg(two.firstPeak, 0, 'f', 3)));
+    QVERIFY2(std::abs(two.firstStart - one.firstStart) <= 1e-3,
+             "Auto-gust strength must not alter gust timing");
+}
+
+void TestLinuxSnow::testAccumulationPersistenceRoundtrip()
+{
+    SnowConfig cfg;
+    cfg.accumulationHeightLimit = 12.0f;
+    cfg.windowSnowEnabled = true;
+    cfg.windowSlideEnabled = true;
+    cfg.autoGustsEnabled = false;
+    cfg.meltRate = 0.0f;
+    cfg.windStrength = 0.0f;
+    cfg.flakeDensity = 100;
+    cfg.fallSpeed = 0.2f;
+    cfg.cursorAccumulationEnabled = false;
+    cfg.cursorShoveEnabled = false;
+    cfg.iciclesEnabled = true;
+    cfg.windowIciclesEnabled = true;
+    cfg.reindeerEnabled = false;
+    cfg.windowShakeAvalanche = false;
+
+    WindowSurfaceInfo win;
+    win.id = QStringLiteral("persist-roundtrip-window");
+    win.rect = QRectF(300.0, 220.0, 800.0, 400.0);
+    win.stackingOrder = 1;
+
+    SnowSimulation src;
+    src.setSeed(111u);
+    src.resize(QRectF(0.0, 0.0, 1920.0, 1080.0));
+    src.applyConfig(cfg);
+    src.setWindowsGlobal({win});
+    src.clearAccumulation();
+    QVERIFY(src.surfaces().size() >= 2);
+    const int bBins = static_cast<int>(src.surfaces()[0].heights.size());
+    std::vector<float> bh(static_cast<size_t>(bBins), 0.0f);
+    for (int b = 20; b < 80 && b < bBins; ++b) {
+        bh[static_cast<size_t>(b)] = 4.0f;
+    }
+    src.syncGpuHeights(0, bh.data(), bBins);
+    const int wBins = static_cast<int>(src.surfaces()[1].heights.size());
+    std::vector<float> wh(static_cast<size_t>(wBins), 0.0f);
+    for (int b = 10; b < wBins - 10; ++b) {
+        wh[static_cast<size_t>(b)] = 4.0f;
+    }
+    src.syncGpuHeights(1, wh.data(), wBins);
+    GlobalSleighState sleigh;
+    src.step(1.0f / 30.0f, sleigh); // grow icicles one frame
+    const float icicleBefore = src.surfaces()[1].icicleGrowth;
+    QVERIFY2(icicleBefore > 0.0f, "Expected window icicle growth before export");
+
+    // Park a sub-threshold slide bucket plus one live clump.
+    src.applyGpuSlideEvents({GpuSlideEvent{1, wBins / 2, 5.0f}}, 0.0f);
+    QVERIFY2(!src.clumps().empty(), "Expected exported live clump");
+    src.applyGpuSlideEvents({GpuSlideEvent{1, wBins / 3, 1.0f}}, 0.0f);
+    QVERIFY2(std::abs(src.bufferedSlideMass() - 1.0f) < 1e-4f,
+             "Expected parked slide bucket mass before export");
+
+    const std::vector<float> srcBottomHeights = src.surfaces()[0].heights;
+    const std::vector<float> srcWindowHeights = src.surfaces()[1].heights;
+    const size_t srcClumpCount = src.clumps().size();
+    const float srcClumpMass = src.clumps().front().mass;
+    const float srcClumpX = src.clumps().front().x;
+    const float srcClumpY = src.clumps().front().y;
+    const float srcClumpVx = src.clumps().front().vx;
+    const float srcClumpVy = src.clumps().front().vy;
+
+    const QJsonObject state = src.exportAccumulationState();
+    QCOMPARE(state.value(QStringLiteral("schemaVersion")).toInt(), 1);
+    QVERIFY(state.value(QStringLiteral("screen")).isObject());
+    QVERIFY(state.value(QStringLiteral("surfaces")).isArray());
+    QVERIFY(state.value(QStringLiteral("clumps")).isArray());
+
+    // Round-trip through JSON text so number formatting is exercised as on disk.
+    const QJsonDocument doc(state);
+    const QJsonObject parsed = QJsonDocument::fromJson(doc.toJson(QJsonDocument::Compact)).object();
+    QVERIFY(!parsed.isEmpty());
+
+    SnowSimulation dst;
+    dst.setSeed(111u);
+    dst.resize(QRectF(0.0, 0.0, 1920.0, 1080.0));
+    dst.applyConfig(cfg);
+    dst.setWindowsGlobal({win});
+    dst.clearAccumulation();
+    const int restored = dst.importAccumulationState(parsed, cfg);
+    QVERIFY2(restored >= 2, qPrintable(QStringLiteral("Expected bottom+window restore, got %1").arg(restored)));
+    QCOMPARE(static_cast<int>(dst.surfaces().size()), static_cast<int>(src.surfaces().size()));
+
+    QCOMPARE(dst.surfaces()[0].heights.size(), srcBottomHeights.size());
+    QCOMPARE(dst.surfaces()[1].heights.size(), srcWindowHeights.size());
+    for (size_t i = 0; i < srcBottomHeights.size(); ++i) {
+        QVERIFY2(std::abs(dst.surfaces()[0].heights[i] - srcBottomHeights[i]) < 1e-3f,
+                 qPrintable(QStringLiteral("Bottom height mismatch at %1: %2 vs %3")
+                                .arg(i)
+                                .arg(dst.surfaces()[0].heights[i], 0, 'f', 4)
+                                .arg(srcBottomHeights[i], 0, 'f', 4)));
+    }
+    for (size_t i = 0; i < srcWindowHeights.size(); ++i) {
+        QVERIFY2(std::abs(dst.surfaces()[1].heights[i] - srcWindowHeights[i]) < 1e-3f,
+                 qPrintable(QStringLiteral("Window height mismatch at %1: %2 vs %3")
+                                .arg(i)
+                                .arg(dst.surfaces()[1].heights[i], 0, 'f', 4)
+                                .arg(srcWindowHeights[i], 0, 'f', 4)));
+    }
+    QVERIFY(dst.surfaces()[0].hasSnow);
+    QVERIFY(dst.surfaces()[1].hasSnow);
+    QVERIFY(std::abs(dst.surfaces()[1].icicleGrowth - icicleBefore) < 1e-4f);
+    QVERIFY2(std::abs(dst.bufferedSlideMass() - 1.0f) < 1e-4f,
+             qPrintable(QStringLiteral("Restored parked slide mass %1")
+                            .arg(dst.bufferedSlideMass(), 0, 'f', 4)));
+    QCOMPARE(dst.clumps().size(), srcClumpCount);
+    QVERIFY2(std::abs(dst.clumps().front().mass - srcClumpMass) < 1e-4f, "Restored clump mass mismatch");
+    QVERIFY(std::abs(dst.clumps().front().x - srcClumpX) < 1e-3f);
+    QVERIFY(std::abs(dst.clumps().front().y - srcClumpY) < 1e-3f);
+    QVERIFY(std::abs(dst.clumps().front().vx - srcClumpVx) < 1e-3f);
+    QVERIFY(std::abs(dst.clumps().front().vy - srcClumpVy) < 1e-3f);
+    QVERIFY(dst.hasAnyAccumulatedSnow());
+}
+
+void TestLinuxSnow::testAccumulationPersistenceLimitsAndMatching()
+{
+    SnowConfig baseCfg;
+    baseCfg.accumulationHeightLimit = 40.0f;
+    baseCfg.windowSnowEnabled = true;
+    baseCfg.windowSlideEnabled = true;
+    baseCfg.autoGustsEnabled = false;
+    baseCfg.meltRate = 0.0f;
+    baseCfg.windStrength = 0.0f;
+    baseCfg.flakeDensity = 100;
+    baseCfg.cursorAccumulationEnabled = false;
+    baseCfg.cursorShoveEnabled = false;
+    baseCfg.iciclesEnabled = false;
+    baseCfg.reindeerEnabled = false;
+
+    auto makeSurfaceWindows = [](const QString &id, const QRectF &rect) {
+        WindowSurfaceInfo w;
+        w.id = id;
+        w.rect = rect;
+        w.stackingOrder = 1;
+        return w;
+    };
+
+    // Build a source snapshot with bottom + one tall window.
+    SnowSimulation src;
+    src.setSeed(222u);
+    src.resize(QRectF(0.0, 0.0, 1920.0, 1080.0));
+    src.applyConfig(baseCfg);
+    const WindowSurfaceInfo storedWin = makeSurfaceWindows(QStringLiteral("win-moved"),
+                                                           QRectF(300.0, 200.0, 800.0, 400.0));
+    src.setWindowsGlobal({storedWin});
+    src.clearAccumulation();
+    const int srcBins = static_cast<int>(src.surfaces()[1].heights.size());
+    std::vector<float> tallWindow(static_cast<size_t>(srcBins), 0.0f);
+    for (int b = 10; b < srcBins - 10; ++b) {
+        tallWindow[static_cast<size_t>(b)] = 8.0f;
+    }
+    src.syncGpuHeights(1, tallWindow.data(), srcBins);
+    const double storedWindowMass = 8.0 * static_cast<double>(srcBins - 20);
+    const QJsonObject idState = src.exportAccumulationState();
+
+    // 1. id-match priority: stored "win-moved" must restore into the current
+    // "win-moved" at its NEW geometry, not into "win-other" sitting at the old geometry.
+    SnowSimulation idDst;
+    idDst.setSeed(1u);
+    idDst.resize(QRectF(0.0, 0.0, 1920.0, 1080.0));
+    idDst.applyConfig(baseCfg);
+    const WindowSurfaceInfo otherWin = makeSurfaceWindows(QStringLiteral("win-other"),
+                                                          QRectF(300.0, 200.0, 800.0, 400.0));
+    const WindowSurfaceInfo movedWin = makeSurfaceWindows(QStringLiteral("win-moved"),
+                                                          QRectF(500.0, 320.0, 800.0, 400.0));
+    idDst.setWindowsGlobal({otherWin, movedWin});
+    idDst.clearAccumulation();
+    const int restoredById = idDst.importAccumulationState(idState, baseCfg);
+    QVERIFY2(restoredById >= 2, "Expected bottom+id-matched window restore");
+    int otherIdx = -1;
+    int movedIdx = -1;
+    for (int i = 1; i < static_cast<int>(idDst.surfaces().size()); ++i) {
+        if (idDst.surfaces()[static_cast<size_t>(i)].id == QStringLiteral("win-other")) {
+            otherIdx = i;
+        } else if (idDst.surfaces()[static_cast<size_t>(i)].id == QStringLiteral("win-moved")) {
+            movedIdx = i;
+        }
+    }
+    QVERIFY(otherIdx > 0 && movedIdx > 0);
+    double otherTotal = 0.0;
+    for (float h : idDst.surfaces()[static_cast<size_t>(otherIdx)].heights) {
+        otherTotal += static_cast<double>(h);
+    }
+    QVERIFY2(otherTotal < 1e-4, "Stored window state was stolen by a non-matching id");
+    double movedTotal = 0.0;
+    for (float h : idDst.surfaces()[static_cast<size_t>(movedIdx)].heights) {
+        movedTotal += static_cast<double>(h);
+    }
+    QVERIFY2(std::abs(movedTotal - storedWindowMass) <= 1.0,
+             qPrintable(QStringLiteral("id-matched restored mass %1 vs stored %2")
+                            .arg(movedTotal, 0, 'f', 3)
+                            .arg(storedWindowMass, 0, 'f', 3)));
+    QVERIFY(idDst.surfaces()[static_cast<size_t>(movedIdx)].hasSnow);
+
+    // 2. Fallback localY+width tolerance match within 2 px when ids differ.
+    SnowSimulation srcFallback;
+    srcFallback.setSeed(223u);
+    srcFallback.resize(QRectF(0.0, 0.0, 1920.0, 1080.0));
+    srcFallback.applyConfig(baseCfg);
+    const WindowSurfaceInfo oldIdWin = makeSurfaceWindows(QStringLiteral("old-id"),
+                                                          QRectF(300.0, 200.0, 800.0, 400.0));
+    srcFallback.setWindowsGlobal({oldIdWin});
+    srcFallback.clearAccumulation();
+    const int fallbackBins = static_cast<int>(srcFallback.surfaces()[1].heights.size());
+    std::vector<float> fallbackHeights(static_cast<size_t>(fallbackBins), 0.0f);
+    for (int b = 10; b < fallbackBins - 10; ++b) {
+        fallbackHeights[static_cast<size_t>(b)] = 6.0f;
+    }
+    srcFallback.syncGpuHeights(1, fallbackHeights.data(), fallbackBins);
+    const SnowConfig fallbackCfg = [] {
+        SnowConfig c;
+        c.accumulationHeightLimit = 40.0f;
+        c.windowSnowEnabled = true;
+        c.windowSlideEnabled = true;
+        c.autoGustsEnabled = false;
+        c.meltRate = 0.0f;
+        c.windStrength = 0.0f;
+        c.flakeDensity = 100;
+        c.cursorAccumulationEnabled = false;
+        c.cursorShoveEnabled = false;
+        c.iciclesEnabled = false;
+        c.reindeerEnabled = false;
+        return c;
+    }();
+    const QJsonObject fallbackState = srcFallback.exportAccumulationState();
+
+    SnowSimulation fallbackDst;
+    fallbackDst.setSeed(2u);
+    fallbackDst.resize(QRectF(0.0, 0.0, 1920.0, 1080.0));
+    fallbackDst.applyConfig(fallbackCfg);
+    const WindowSurfaceInfo newIdWin = makeSurfaceWindows(QStringLiteral("new-id"),
+                                                          QRectF(310.0, 201.0, 800.0, 400.0));
+    fallbackDst.setWindowsGlobal({newIdWin});
+    fallbackDst.clearAccumulation();
+    const int restoredByPos = fallbackDst.importAccumulationState(fallbackState, fallbackCfg);
+    QVERIFY2(restoredByPos >= 2, "Expected localY+width tolerance restore");
+    QVERIFY(fallbackDst.surfaces()[1].hasSnow);
+    QVERIFY(fallbackDst.surfaces()[1].heights[fallbackDst.surfaces()[1].heights.size() / 2] > 5.0f);
+
+    // 3. No-match window is skipped entirely; its mass must not land on the taskbar.
+    SnowSimulation noMatchSrc;
+    noMatchSrc.setSeed(224u);
+    noMatchSrc.resize(QRectF(0.0, 0.0, 1920.0, 1080.0));
+    noMatchSrc.applyConfig(baseCfg);
+    const WindowSurfaceInfo goneWin = makeSurfaceWindows(QStringLiteral("gone-id"),
+                                                         QRectF(300.0, 200.0, 800.0, 400.0));
+    noMatchSrc.setWindowsGlobal({goneWin});
+    noMatchSrc.clearAccumulation();
+    noMatchSrc.syncGpuHeights(0, std::vector<float>(noMatchSrc.surfaces()[0].heights.size(), 0.0f).data(),
+                              static_cast<int>(noMatchSrc.surfaces()[0].heights.size()));
+    const int goneBins = static_cast<int>(noMatchSrc.surfaces()[1].heights.size());
+    std::vector<float> goneHeights(static_cast<size_t>(goneBins), 0.0f);
+    for (int b = 10; b < goneBins - 10; ++b) {
+        goneHeights[static_cast<size_t>(b)] = 9.0f;
+    }
+    noMatchSrc.syncGpuHeights(1, goneHeights.data(), goneBins);
+    const QJsonObject goneState = noMatchSrc.exportAccumulationState();
+
+    SnowSimulation noMatchDst;
+    noMatchDst.setSeed(3u);
+    noMatchDst.resize(QRectF(0.0, 0.0, 1920.0, 1080.0));
+    noMatchDst.applyConfig(baseCfg);
+    const WindowSurfaceInfo unrelatedWin = makeSurfaceWindows(QStringLiteral("unrelated-id"),
+                                                              QRectF(300.0, 650.0, 800.0, 400.0));
+    noMatchDst.setWindowsGlobal({unrelatedWin});
+    noMatchDst.clearAccumulation();
+    const int restoredNoMatch = noMatchDst.importAccumulationState(goneState, baseCfg);
+    QCOMPARE(restoredNoMatch, 1); // bottom only; gone window skipped
+    double unmatchedBottomTotal = 0.0;
+    for (float h : noMatchDst.surfaces()[0].heights) {
+        unmatchedBottomTotal += static_cast<double>(h);
+    }
+    double unrelatedTotal = 0.0;
+    for (float h : noMatchDst.surfaces()[1].heights) {
+        unrelatedTotal += static_cast<double>(h);
+    }
+    QVERIFY2(unmatchedBottomTotal < 1e-4, "Unmatched window mass leaked onto the taskbar");
+    QVERIFY2(unrelatedTotal < 1e-4, "Unrelated window received stored window snow");
+    QVERIFY(noMatchDst.clumps().empty());
+
+    // 4. Restore clamps saved heights to the ACTIVE limits instead of discarding the state.
+    SnowConfig clampCfg = baseCfg;
+    clampCfg.accumulationHeightLimit = 12.0f;
+    clampCfg.windowPileHeightLimit = 10.0f;
+    SnowSimulation clampDst;
+    clampDst.setSeed(4u);
+    clampDst.resize(QRectF(0.0, 0.0, 1920.0, 1080.0));
+    clampDst.applyConfig(clampCfg);
+    clampDst.setWindowsGlobal({storedWin});
+    clampDst.clearAccumulation();
+    // Source bottom has zero heights; add a tall bottom state so clamping is covered too.
+    SnowSimulation tallSrc;
+    tallSrc.setSeed(225u);
+    tallSrc.resize(QRectF(0.0, 0.0, 1920.0, 1080.0));
+    tallSrc.applyConfig(baseCfg);
+    tallSrc.setWindowsGlobal({storedWin});
+    tallSrc.clearAccumulation();
+    const int tallBBins = static_cast<int>(tallSrc.surfaces()[0].heights.size());
+    std::vector<float> tallBottom(static_cast<size_t>(tallBBins), 0.0f);
+    for (int b = 20; b < 120 && b < tallBBins; ++b) {
+        tallBottom[static_cast<size_t>(b)] = 30.0f;
+    }
+    tallSrc.syncGpuHeights(0, tallBottom.data(), tallBBins);
+    const int tallWBins = static_cast<int>(tallSrc.surfaces()[1].heights.size());
+    std::vector<float> tallW(static_cast<size_t>(tallWBins), 0.0f);
+    for (int b = 10; b < tallWBins - 10; ++b) {
+        tallW[static_cast<size_t>(b)] = 35.0f;
+    }
+    tallSrc.syncGpuHeights(1, tallW.data(), tallWBins);
+    const QJsonObject tallState = tallSrc.exportAccumulationState();
+
+    const int restoredClamped = clampDst.importAccumulationState(tallState, clampCfg);
+    QVERIFY2(restoredClamped >= 2, "Expected clamped restore to keep matching surfaces");
+    float maxBottom = 0.0f;
+    for (float h : clampDst.surfaces()[0].heights) {
+        maxBottom = std::max(maxBottom, h);
+    }
+    float maxWindow = 0.0f;
+    for (float h : clampDst.surfaces()[1].heights) {
+        maxWindow = std::max(maxWindow, h);
+    }
+    QVERIFY2(maxBottom <= 12.001f && maxBottom >= 11.5f,
+             qPrintable(QStringLiteral("Restored bottom not clamped to 12: %1").arg(maxBottom, 0, 'f', 3)));
+    QVERIFY2(maxWindow <= 10.001f && maxWindow >= 9.5f,
+             qPrintable(QStringLiteral("Restored window not clamped to 10: %1").arg(maxWindow, 0, 'f', 3)));
+}
+
+void TestLinuxSnow::testPersistedWindowSnowNotFlushedToBottom()
+{
+    SnowConfig cfg;
+    cfg.accumulationHeightLimit = 12.0f;
+    cfg.windowSnowEnabled = true;
+    cfg.windowSlideEnabled = true;
+    cfg.autoGustsEnabled = false;
+    cfg.meltRate = 0.0f;
+    cfg.windStrength = 0.0f;
+    cfg.flakeDensity = 100;
+    cfg.cursorAccumulationEnabled = false;
+    cfg.cursorShoveEnabled = false;
+    cfg.iciclesEnabled = false;
+    cfg.reindeerEnabled = false;
+    cfg.windowShakeAvalanche = false;
+
+    WindowSurfaceInfo win;
+    win.id = QStringLiteral("persisted-close-window");
+    win.rect = QRectF(300.0, 240.0, 800.0, 400.0);
+    win.stackingOrder = 1;
+
+    SnowSimulation src;
+    src.setSeed(333u);
+    src.resize(QRectF(0.0, 0.0, 1920.0, 1080.0));
+    src.applyConfig(cfg);
+    src.setWindowsGlobal({win});
+    src.clearAccumulation();
+    const int bins = static_cast<int>(src.surfaces()[1].heights.size());
+    std::vector<float> windowHeights(static_cast<size_t>(bins), 0.0f);
+    for (int b = 10; b < bins - 10; ++b) {
+        windowHeights[static_cast<size_t>(b)] = 6.0f;
+    }
+    src.syncGpuHeights(1, windowHeights.data(), bins);
+    const QJsonObject saved = src.exportAccumulationState();
+
+    SnowSimulation dst;
+    dst.setSeed(334u);
+    dst.resize(QRectF(0.0, 0.0, 1920.0, 1080.0));
+    dst.applyConfig(cfg);
+    dst.setWindowsGlobal({win});
+    dst.clearAccumulation();
+    QVERIFY(dst.importAccumulationState(saved, cfg) >= 2);
+    QVERIFY(dst.surfaces()[1].hasSnow);
+    QVERIFY(dst.clumps().empty());
+
+    double bottomBefore = 0.0;
+    for (float h : dst.surfaces()[0].heights) {
+        bottomBefore += static_cast<double>(h);
+    }
+    const double windowBefore = static_cast<double>(bins - 20) * 6.0;
+    QVERIFY(windowBefore > 100.0);
+
+    // Closing the window after restore must behave like fresh snow: the window's height
+    // state vanishes with it and is NEVER transferred to the taskbar. Only parked slide
+    // buffers (empty in this restored state) would be flushed.
+    dst.setWindowsGlobal({});
+    QCOMPARE(static_cast<int>(dst.surfaces().size()), 1);
+    QVERIFY2(dst.clumps().empty(), "Restored window heights spawned clumps on close");
+    double bottomAfter = 0.0;
+    for (float h : dst.surfaces()[0].heights) {
+        bottomAfter += static_cast<double>(h);
+    }
+    QVERIFY2(std::abs(bottomAfter - bottomBefore) < 1e-3,
+             qPrintable(QStringLiteral("Closing restored window dumped snow to taskbar: before=%1 after=%2")
+                            .arg(bottomBefore, 0, 'f', 3)
+                            .arg(bottomAfter, 0, 'f', 3)));
 }
 
 void TestLinuxSnow::testWindowGustRetentionConfigRoundtrip()
@@ -6663,6 +7502,9 @@ SnowConfig makeAllNonDefaultConfig()
     cfg.windStrength = 2.1f;
     cfg.windMode = 2;
     cfg.autoGustsEnabled = false;
+    cfg.autoGustStrength = 1.5f;
+    cfg.autoGustCooldownSec = 60.0f;
+    cfg.autoGustDurationSec = 3.2f;
     cfg.parallaxDepth = 1.5f;
 
     // Dynamic weather cycle
@@ -6680,6 +7522,9 @@ SnowConfig makeAllNonDefaultConfig()
 
     // Accumulation & weather interactions
     cfg.accumulationHeightLimit = 48.0f;
+    cfg.accumulationGain = 1.8f;
+    cfg.windowPileHeightLimit = 30.0f;
+    cfg.persistAccumulation = false;
     cfg.taskbarOffset = 72;
     cfg.autoDetectTaskbar = true;
     cfg.meltRate = 0.25f;
@@ -6953,6 +7798,12 @@ void TestLinuxSnow::testCustomPresetOverlaySemantics()
     QCOMPARE(overlaid.scheduleEndMonth, current.scheduleEndMonth);
     QCOMPARE(overlaid.scheduleEndDay, current.scheduleEndDay);
     QCOMPARE(overlaid.snowballArmTimeoutSec, current.snowballArmTimeoutSec);
+    QCOMPARE(overlaid.accumulationGain, current.accumulationGain);
+    QCOMPARE(overlaid.persistAccumulation, current.persistAccumulation);
+    QCOMPARE(overlaid.autoGustStrength, current.autoGustStrength);
+    QCOMPARE(overlaid.autoGustCooldownSec, current.autoGustCooldownSec);
+    QCOMPARE(overlaid.autoGustDurationSec, current.autoGustDurationSec);
+    QCOMPARE(overlaid.windowPileHeightLimit, current.windowPileHeightLimit);
 
     // loadCustomPreset() keeps working for existing callers (defaults for absent keys).
     SnowConfig legacy;
@@ -7140,6 +7991,17 @@ void TestLinuxSnow::testConfigLimitsMatchHistoricalBounds()
     QCOMPARE(config_limits::kCursorShoveForceMin, 0.2f);
     QCOMPARE(config_limits::kCursorShoveForceMax, 2.0f);
 
+    QCOMPARE(config_limits::kAccumulationGainMin, 0.35f);
+    QCOMPARE(config_limits::kAccumulationGainMax, 2.5f);
+    QCOMPARE(config_limits::kAutoGustStrengthMin, 0.25f);
+    QCOMPARE(config_limits::kAutoGustStrengthMax, 2.0f);
+    QCOMPARE(config_limits::kAutoGustCooldownSecMin, 8.0f);
+    QCOMPARE(config_limits::kAutoGustCooldownSecMax, 180.0f);
+    QCOMPARE(config_limits::kAutoGustDurationSecMin, 1.0f);
+    QCOMPARE(config_limits::kAutoGustDurationSecMax, 10.0f);
+    QCOMPARE(config_limits::kWindowPileHeightLimitMin, 0.0f);
+    QCOMPARE(config_limits::kWindowPileHeightLimitMax, 120.0f);
+
     // Modifier bounds keep their historical public values and names.
     QCOMPARE(weather_modifier_bounds::kMinDensityScale, 0.2f);
     QCOMPARE(weather_modifier_bounds::kMaxDensityScale, 3.0f);
@@ -7185,6 +8047,11 @@ void TestLinuxSnow::testConfigLimitsMatchHistoricalBounds()
     cfg.adaptiveQualitySensitivity = config_limits::kAdaptiveQualitySensitivityMin;
     cfg.weatherSyncIntervalMin = config_limits::kWeatherSyncIntervalMinMinutes;
     cfg.weatherInfluence = config_limits::kWeatherInfluenceMin;
+    cfg.accumulationGain = config_limits::kAccumulationGainMin;
+    cfg.autoGustStrength = config_limits::kAutoGustStrengthMin;
+    cfg.autoGustCooldownSec = config_limits::kAutoGustCooldownSecMin;
+    cfg.autoGustDurationSec = config_limits::kAutoGustDurationSecMin;
+    cfg.windowPileHeightLimit = config_limits::kWindowPileHeightLimitMin;
     cfg.clamp();
     QCOMPARE(cfg.weatherCyclePeriodMin, 5);
     QCOMPARE(cfg.weatherIntensityScale, 0.5f);
@@ -7201,6 +8068,11 @@ void TestLinuxSnow::testConfigLimitsMatchHistoricalBounds()
     QCOMPARE(cfg.adaptiveQualitySensitivity, 0.5f);
     QCOMPARE(cfg.weatherSyncIntervalMin, 15);
     QCOMPARE(cfg.weatherInfluence, 0.2f);
+    QCOMPARE(cfg.accumulationGain, 0.35f);
+    QCOMPARE(cfg.autoGustStrength, 0.25f);
+    QCOMPARE(cfg.autoGustCooldownSec, 8.0f);
+    QCOMPARE(cfg.autoGustDurationSec, 1.0f);
+    QCOMPARE(cfg.windowPileHeightLimit, 0.0f);
 
     cfg.weatherCyclePeriodMin = config_limits::kWeatherCyclePeriodMaxMinutes;
     cfg.weatherIntensityScale = config_limits::kWeatherIntensityScaleMax;
@@ -7217,6 +8089,11 @@ void TestLinuxSnow::testConfigLimitsMatchHistoricalBounds()
     cfg.adaptiveQualitySensitivity = config_limits::kAdaptiveQualitySensitivityMax;
     cfg.weatherSyncIntervalMin = config_limits::kWeatherSyncIntervalMaxMinutes;
     cfg.weatherInfluence = config_limits::kWeatherInfluenceMax;
+    cfg.accumulationGain = config_limits::kAccumulationGainMax;
+    cfg.autoGustStrength = config_limits::kAutoGustStrengthMax;
+    cfg.autoGustCooldownSec = config_limits::kAutoGustCooldownSecMax;
+    cfg.autoGustDurationSec = config_limits::kAutoGustDurationSecMax;
+    cfg.windowPileHeightLimit = config_limits::kWindowPileHeightLimitMax;
     cfg.clamp();
     QCOMPARE(cfg.weatherCyclePeriodMin, 60);
     QCOMPARE(cfg.weatherIntensityScale, 2.0f);
@@ -7233,6 +8110,11 @@ void TestLinuxSnow::testConfigLimitsMatchHistoricalBounds()
     QCOMPARE(cfg.adaptiveQualitySensitivity, 2.0f);
     QCOMPARE(cfg.weatherSyncIntervalMin, 180);
     QCOMPARE(cfg.weatherInfluence, 2.0f);
+    QCOMPARE(cfg.accumulationGain, 2.5f);
+    QCOMPARE(cfg.autoGustStrength, 2.0f);
+    QCOMPARE(cfg.autoGustCooldownSec, 180.0f);
+    QCOMPARE(cfg.autoGustDurationSec, 10.0f);
+    QCOMPARE(cfg.windowPileHeightLimit, 120.0f);
 
     // SnowballArmController::setConfig() consumes the same snowball bounds.
     SnowballGestureConfig gesture;

@@ -50,6 +50,17 @@ void SnowConfig::clamp()
                    config_limits::kCursorShoveForceMax);
 
     accumulationHeightLimit = std::clamp(accumulationHeightLimit, 0.0f, 120.0f);
+    accumulationGain = std::clamp(accumulationGain, config_limits::kAccumulationGainMin,
+                                  config_limits::kAccumulationGainMax);
+    windowPileHeightLimit = std::clamp(windowPileHeightLimit,
+                                       config_limits::kWindowPileHeightLimitMin,
+                                       config_limits::kWindowPileHeightLimitMax);
+    autoGustStrength = std::clamp(autoGustStrength, config_limits::kAutoGustStrengthMin,
+                                  config_limits::kAutoGustStrengthMax);
+    autoGustCooldownSec = std::clamp(autoGustCooldownSec, config_limits::kAutoGustCooldownSecMin,
+                                     config_limits::kAutoGustCooldownSecMax);
+    autoGustDurationSec = std::clamp(autoGustDurationSec, config_limits::kAutoGustDurationSecMin,
+                                     config_limits::kAutoGustDurationSecMax);
     taskbarOffset = std::clamp(taskbarOffset, 0, 200);
     meltRate = std::clamp(meltRate, 0.0f, 10.0f);
     windowSnowBoost = std::clamp(windowSnowBoost, config_limits::kWindowSnowBoostMin,
@@ -432,6 +443,15 @@ void applyJsonObjectToConfig(const QJsonObject &obj, SnowConfig &cfg, int defaul
     if (obj.contains("weatherAutoLocate")) cfg.weatherAutoLocate = obj["weatherAutoLocate"].toBool(cfg.weatherAutoLocate);
     if (obj.contains("weatherSyncIntervalMin")) cfg.weatherSyncIntervalMin = obj["weatherSyncIntervalMin"].toInt(cfg.weatherSyncIntervalMin);
     if (obj.contains("weatherInfluence")) cfg.weatherInfluence = static_cast<float>(obj["weatherInfluence"].toDouble(cfg.weatherInfluence));
+
+    // Config v13 feature keys (missing keys on older files fall back to defaults; neutral defaults
+    // reproduce prior behavior except persistAccumulation which enables snow persistence).
+    if (obj.contains("accumulationGain")) cfg.accumulationGain = static_cast<float>(obj["accumulationGain"].toDouble(cfg.accumulationGain));
+    if (obj.contains("persistAccumulation")) cfg.persistAccumulation = obj["persistAccumulation"].toBool(cfg.persistAccumulation);
+    if (obj.contains("autoGustStrength")) cfg.autoGustStrength = static_cast<float>(obj["autoGustStrength"].toDouble(cfg.autoGustStrength));
+    if (obj.contains("autoGustCooldownSec")) cfg.autoGustCooldownSec = static_cast<float>(obj["autoGustCooldownSec"].toDouble(cfg.autoGustCooldownSec));
+    if (obj.contains("autoGustDurationSec")) cfg.autoGustDurationSec = static_cast<float>(obj["autoGustDurationSec"].toDouble(cfg.autoGustDurationSec));
+    if (obj.contains("windowPileHeightLimit")) cfg.windowPileHeightLimit = static_cast<float>(obj["windowPileHeightLimit"].toDouble(cfg.windowPileHeightLimit));
 }
 
 } // namespace
@@ -473,6 +493,9 @@ QJsonObject SnowConfig::toJsonObject() const
     obj["windStrength"] = static_cast<double>(windStrength);
     obj["windMode"] = windMode;
     obj["autoGustsEnabled"] = autoGustsEnabled;
+    obj["autoGustStrength"] = static_cast<double>(autoGustStrength);
+    obj["autoGustCooldownSec"] = static_cast<double>(autoGustCooldownSec);
+    obj["autoGustDurationSec"] = static_cast<double>(autoGustDurationSec);
     obj["parallaxDepth"] = static_cast<double>(parallaxDepth);
 
     obj["weatherCycleEnabled"] = weatherCycleEnabled;
@@ -487,6 +510,9 @@ QJsonObject SnowConfig::toJsonObject() const
     obj["cursorShoveForce"] = static_cast<double>(cursorShoveForce);
 
     obj["accumulationHeightLimit"] = static_cast<double>(accumulationHeightLimit);
+    obj["accumulationGain"] = static_cast<double>(accumulationGain);
+    obj["windowPileHeightLimit"] = static_cast<double>(windowPileHeightLimit);
+    obj["persistAccumulation"] = persistAccumulation;
     obj["taskbarOffset"] = taskbarOffset;
     obj["autoDetectTaskbar"] = autoDetectTaskbar;
     obj["meltRate"] = static_cast<double>(meltRate);

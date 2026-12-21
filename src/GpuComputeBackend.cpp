@@ -97,6 +97,7 @@ bool GpuComputeBackend::initialize(GLuint quadVbo)
     m_frameCounter = 0;
     m_simStepRevision = 0;
     m_lastAccumLimit = -1.0f;
+    m_lastWindowAccumLimit = -1.0f;
     m_lastFlakeScale = 1.0f;
     m_accumDtAccum = 0.0f;
     m_vboSlotSync.fill(VboSlotSync{});
@@ -150,6 +151,7 @@ void GpuComputeBackend::destroy()
     m_frameCounter = 0;
     m_simStepRevision = 0;
     m_lastAccumLimit = -1.0f;
+    m_lastWindowAccumLimit = -1.0f;
     m_lastFlakeScale = 1.0f;
     m_accumDtAccum = 0.0f;
     m_vboSlotSync.fill(VboSlotSync{});
@@ -1030,11 +1032,14 @@ bool GpuComputeBackend::stepAndDraw(float dt,
         invalidateVboSlot(instanceVboSlot);
     }
 
-    if (m_lastAccumLimit >= 0.0f &&
-        std::abs(config.accumulationHeightLimit - m_lastAccumLimit) > 0.01f) {
+    if ((m_lastAccumLimit >= 0.0f &&
+         std::abs(config.accumulationHeightLimit - m_lastAccumLimit) > 0.01f) ||
+        (m_lastWindowAccumLimit >= 0.0f &&
+         std::abs(config.windowPileHeightLimit - m_lastWindowAccumLimit) > 0.01f)) {
         m_forceImageStore = true;
     }
     m_lastAccumLimit = config.accumulationHeightLimit;
+    m_lastWindowAccumLimit = config.windowPileHeightLimit;
 
     if (std::abs(config.flakeScale - m_lastFlakeScale) > 0.001f) {
         m_lastFlakeScale = config.flakeScale;
@@ -1131,6 +1136,7 @@ bool GpuComputeBackend::stepAndDraw(float dt,
             m_simProgram->setUniformValue("uWindStrength", simulation.effectiveWindStrength());
             m_simProgram->setUniformValue("uAccumScale",
                                           simulation.weatherModifiers().accumScale);
+            m_simProgram->setUniformValue("uAccumGain", config.accumulationGain);
             m_simProgram->setUniformValue("uTimeWindBase", timeWindBase);
             m_simProgram->setUniformValue("uParallaxFactor", config.parallaxDepth);
             // Clamp the relaxation factor for explicit-integration stability even if a
@@ -1139,6 +1145,7 @@ bool GpuComputeBackend::stepAndDraw(float dt,
                 "uRelaxFactor",
                 std::clamp(1.0f - std::exp(-3.4f * simSubstepDt), 0.0f, 0.24f));
             m_simProgram->setUniformValue("uAccumLimit", config.accumulationHeightLimit);
+            m_simProgram->setUniformValue("uWindowAccumLimit", config.windowPileHeightLimit);
             m_simProgram->setUniformValue("uWindowSnowEnabled", config.windowSnowEnabled ? 1 : 0);
             setUniformValueUint(*m_simProgram,
                                 "uWindowDepositLayerMask",
@@ -1245,6 +1252,7 @@ bool GpuComputeBackend::stepAndDraw(float dt,
             m_accumProgram->setUniformValue("uWindowGustRetention", config.windowGustRetention);
             m_accumProgram->setUniformValue("uGustFactor", simulation.currentGustFactor());
             m_accumProgram->setUniformValue("uAccumLimit", config.accumulationHeightLimit);
+            m_accumProgram->setUniformValue("uWindowAccumLimit", config.windowPileHeightLimit);
             m_accumProgram->setUniformValue("uCursorActive", warmCursorActive ? 1 : 0);
             m_accumProgram->setUniformValue("uCursorPos", QVector2D(cx, cy));
             m_accumProgram->setUniformValue(

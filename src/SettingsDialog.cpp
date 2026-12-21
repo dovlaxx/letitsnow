@@ -1442,6 +1442,18 @@ void SettingsDialog::syncWidgetsFromConfig()
                                  : gustReason);
         }
     }
+    m_autoGustStrengthSlider->setValue(qRound(m_config.autoGustStrength * 100.0f));
+    m_autoGustStrengthLabel->setText(
+        QString::number(qRound(m_config.autoGustStrength * 100.0f)) + QStringLiteral("%"));
+    m_autoGustCooldownSlider->setValue(qRound(m_config.autoGustCooldownSec));
+    m_autoGustCooldownLabel->setText(
+        QString::number(qRound(m_config.autoGustCooldownSec)) + QStringLiteral(" s"));
+    m_autoGustDurationSlider->setValue(qRound(m_config.autoGustDurationSec * 10.0f));
+    m_autoGustDurationLabel->setText(
+        QString::number(m_config.autoGustDurationSec, 'f', 1) + QStringLiteral(" s"));
+    setFeatureRowEnabled(m_autoGustStrengthRow, m_config.autoGustsEnabled);
+    setFeatureRowEnabled(m_autoGustCooldownRow, m_config.autoGustsEnabled);
+    setFeatureRowEnabled(m_autoGustDurationRow, m_config.autoGustsEnabled);
 
     m_parallaxSlider->setValue(qRound(m_config.parallaxDepth * 100.0f));
     m_parallaxLabel->setText(QString::number(m_config.parallaxDepth, 'f', 2) + QStringLiteral("x"));
@@ -1473,6 +1485,18 @@ void SettingsDialog::syncWidgetsFromConfig()
     m_accumLimitSlider->setValue(qRound(m_config.accumulationHeightLimit));
     m_accumLimitLabel->setText(QString::number(qRound(m_config.accumulationHeightLimit)) + QStringLiteral(" px"));
 
+    m_accumulationGainSlider->setValue(qRound(m_config.accumulationGain * 100.0f));
+    m_accumulationGainLabel->setText(QString::number(m_config.accumulationGain, 'f', 2) +
+                                     QStringLiteral("x"));
+    m_windowPileHeightLimitSlider->setValue(qRound(m_config.windowPileHeightLimit));
+    if (m_config.windowPileHeightLimit > 0.5f) {
+        m_windowPileHeightLimitLabel->setText(
+            QString::number(qRound(m_config.windowPileHeightLimit)) + QStringLiteral(" px"));
+    } else {
+        m_windowPileHeightLimitLabel->setText(QStringLiteral("Follow Max Depth"));
+    }
+    m_persistAccumulationCheck->setChecked(m_config.persistAccumulation);
+
     const bool pilingActive = m_config.accumulationHeightLimit > 0.5f;
     m_windowSnowCheck->setChecked(m_config.windowSnowEnabled);
     if (m_windowSnowRow) {
@@ -1492,6 +1516,7 @@ void SettingsDialog::syncWidgetsFromConfig()
     m_windowSlideScaleSlider->setValue(qRound(m_config.windowSlideScale * 100.0f));
     m_windowSlideScaleLabel->setText(QString::number(m_config.windowSlideScale, 'f', 2) + QStringLiteral("x"));
     const bool windowPilingActive = m_config.windowSnowEnabled && pilingActive;
+    setFeatureRowEnabled(m_windowPileHeightLimitRow, windowPilingActive);
     setFeatureRowEnabled(m_windowSnowBoostRow, windowPilingActive);
     setFeatureRowEnabled(m_windowMeltScaleRow, windowPilingActive);
     setFeatureRowEnabled(m_windowGustRetentionRow, windowPilingActive);
@@ -1903,6 +1928,9 @@ void SettingsDialog::emitUpdatedConfig(bool immediate)
         m_config.windMode = m_windModeCombo->currentData().toInt();
     }
     m_config.autoGustsEnabled = m_autoGustsCheck->isChecked();
+    m_config.autoGustStrength = static_cast<float>(m_autoGustStrengthSlider->value()) / 100.0f;
+    m_config.autoGustCooldownSec = static_cast<float>(m_autoGustCooldownSlider->value());
+    m_config.autoGustDurationSec = static_cast<float>(m_autoGustDurationSlider->value()) / 10.0f;
     m_config.parallaxDepth = static_cast<float>(m_parallaxSlider->value()) / 100.0f;
 
     m_config.weatherCycleEnabled = m_weatherCycleCheck->isChecked();
@@ -1917,6 +1945,9 @@ void SettingsDialog::emitUpdatedConfig(bool immediate)
     m_config.cursorShoveForce = static_cast<float>(m_cursorShoveForceSlider->value()) / 100.0f;
 
     m_config.accumulationHeightLimit = static_cast<float>(m_accumLimitSlider->value());
+    m_config.accumulationGain = static_cast<float>(m_accumulationGainSlider->value()) / 100.0f;
+    m_config.windowPileHeightLimit = static_cast<float>(m_windowPileHeightLimitSlider->value());
+    m_config.persistAccumulation = m_persistAccumulationCheck->isChecked();
     m_config.autoDetectTaskbar = m_autoTaskbarCheck->isChecked();
     m_config.taskbarOffset = m_taskbarOffsetSlider->value();
     m_config.meltRate = static_cast<float>(m_meltRateSlider->value()) / 1000.0f;

@@ -43,6 +43,8 @@ public:
     ~OverlayWindow() override;
 
     QScreen *targetScreen() const { return m_targetScreen.data(); }
+    SnowSimulation &simulation() { return m_simulation; }
+    const SnowSimulation &simulation() const { return m_simulation; }
 
     void setDBusBridge(DBusBridge *bridge);
     void setAudioReactiveMonitor(const AudioReactiveMonitor *monitor);

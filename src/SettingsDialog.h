@@ -235,6 +235,11 @@ private:
     QFrame *m_weatherIntensityScaleRow = nullptr;
     QFrame *m_weatherAllowBlizzardRow = nullptr;
     QFrame *m_cursorShoveForceRow = nullptr;
+    QFrame *m_autoGustStrengthRow = nullptr;
+    QFrame *m_autoGustCooldownRow = nullptr;
+    QFrame *m_autoGustDurationRow = nullptr;
+    QFrame *m_accumulationGainRow = nullptr;
+    QFrame *m_windowPileHeightLimitRow = nullptr;
     QFrame *m_windowSnowBoostRow = nullptr;
     QFrame *m_windowMeltScaleRow = nullptr;
     QFrame *m_windowGustRetentionRow = nullptr;
@@ -267,6 +272,12 @@ private:
     QLabel *m_windLabel = nullptr;
     QComboBox *m_windModeCombo = nullptr;
     QCheckBox *m_autoGustsCheck = nullptr;
+    QSlider *m_autoGustStrengthSlider = nullptr;
+    QLabel *m_autoGustStrengthLabel = nullptr;
+    QSlider *m_autoGustCooldownSlider = nullptr;
+    QLabel *m_autoGustCooldownLabel = nullptr;
+    QSlider *m_autoGustDurationSlider = nullptr;
+    QLabel *m_autoGustDurationLabel = nullptr;
 
     QSlider *m_parallaxSlider = nullptr;
     QLabel *m_parallaxLabel = nullptr;
@@ -294,6 +305,11 @@ private:
     // Category 2: Piling & Icicles
     QSlider *m_accumLimitSlider = nullptr;
     QLabel *m_accumLimitLabel = nullptr;
+    QSlider *m_accumulationGainSlider = nullptr;
+    QLabel *m_accumulationGainLabel = nullptr;
+    QSlider *m_windowPileHeightLimitSlider = nullptr;
+    QLabel *m_windowPileHeightLimitLabel = nullptr;
+    QCheckBox *m_persistAccumulationCheck = nullptr;
 
     QSlider *m_taskbarOffsetSlider = nullptr;
     QLabel *m_taskbarOffsetLabel = nullptr;
