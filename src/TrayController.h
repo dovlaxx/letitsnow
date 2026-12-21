@@ -23,6 +23,9 @@ public:
     void clearError();
     void syncConfig(const SnowConfig &config);
     void setSnowballState(bool enabled, bool armed);
+    // Reflects an active --perf-debug CLI override: the tray action stays visible
+    // but disabled (with an explanatory label) since it cannot change this run.
+    void setCliOverrides(bool perfDebugOverride);
     void reloadCustomPresets();
     static void ensureDesktopIconRegistered();
     static QIcon createSnowflakeTrayIcon();
@@ -56,6 +59,7 @@ private:
     QAction *m_snowballAction = nullptr;
     QAction *m_vsyncAction = nullptr;
     QAction *m_perfDebugAction = nullptr;
+    bool m_cliPerfDebugOverride = false;
     QActionGroup *m_fpsGroup = nullptr;
     QMenu *m_fpsMenu = nullptr;
     QAction *m_fpsCustomAction = nullptr;

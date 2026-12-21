@@ -1046,6 +1046,12 @@ void SettingsDialog::refreshBatteryPresetChoices()
     m_updatingUi = prevUpdating;
 }
 
+void SettingsDialog::setCliOverrides(int computeOverride, bool perfDebugOverride)
+{
+    m_cliComputeOverride = computeOverride;
+    m_cliPerfDebugOverride = perfDebugOverride;
+}
+
 void SettingsDialog::commitConfigImmediately()
 {
     // Direct commit paths (reset buttons, Reset Defaults, custom accent, Match
@@ -1701,9 +1707,27 @@ void SettingsDialog::syncWidgetsFromConfig()
     }
     if (m_computeShaderCheck) {
         m_computeShaderCheck->setChecked(m_config.computeShaderEnabled);
+        const bool computeOverridden = (m_cliComputeOverride != -1);
+        m_computeShaderCheck->setEnabled(!computeOverridden);
+        m_computeShaderCheck->setToolTip(
+            computeOverridden
+                ? QStringLiteral("Overridden by the %1 command-line flag for this run; "
+                                  "the setting applies to future launches.")
+                      .arg(m_cliComputeOverride == 0 ? QStringLiteral("--no-compute")
+                                                    : QStringLiteral("--compute"))
+                : QString());
+        m_computeShaderCheck->setAccessibleDescription(m_computeShaderCheck->toolTip());
     }
     if (m_perfDebugCheck) {
         m_perfDebugCheck->setChecked(m_config.perfDebugEnabled);
+        const bool perfDebugOverridden = m_cliPerfDebugOverride;
+        m_perfDebugCheck->setEnabled(!perfDebugOverridden);
+        m_perfDebugCheck->setToolTip(
+            perfDebugOverridden
+                ? QStringLiteral("Overridden by the --perf-debug command-line flag "
+                                 "for this run; the setting applies to future launches.")
+                : QString());
+        m_perfDebugCheck->setAccessibleDescription(m_perfDebugCheck->toolTip());
     }
     if (m_overlayLayerCombo) {
         const int idx = m_overlayLayerCombo->findData(m_config.behindWindows);

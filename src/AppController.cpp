@@ -413,6 +413,7 @@ void AppController::start(bool startPaused,
         }
     });
     connect(&m_tray, &TrayController::quitRequested, qApp, &QCoreApplication::quit);
+    m_tray.setCliOverrides(m_perfDebugCliOverride);
     m_tray.syncConfig(m_config);
     m_snowballArmClock.start();
     syncSnowballConfigToController();
@@ -1540,6 +1541,7 @@ void AppController::onOpenSettings()
                 &m_weatherService, &WeatherService::refreshNow);
         connect(m_settingsDialog.get(), &SettingsDialog::clearWeatherCacheRequested,
                 &m_weatherService, &WeatherService::clearCache);
+        m_settingsDialog->setCliOverrides(m_computeCliOverride, m_perfDebugCliOverride);
     }
 
     m_settingsDialog->setDiagnosticsProvider([this]() { return buildDiagnosticsReport(); });

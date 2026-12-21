@@ -276,6 +276,13 @@ void TrayController::syncConfig(const SnowConfig &config)
     if (m_perfDebugAction) {
         const QSignalBlocker b(m_perfDebugAction);
         m_perfDebugAction->setChecked(config.perfDebugEnabled);
+        // A --perf-debug CLI override wins for this run; keep the action visible but
+        // disabled with an explanatory tooltip so it cannot silently do nothing.
+        m_perfDebugAction->setEnabled(!m_cliPerfDebugOverride);
+        m_perfDebugAction->setText(m_cliPerfDebugOverride
+                                       ? QStringLiteral("Performance Diagnostics "
+                                                         "(overridden by --perf-debug)")
+                                       : QStringLiteral("Performance Diagnostics"));
     }
     if (m_fpsGroup) {
         const QSignalBlocker b(m_fpsGroup);
@@ -313,6 +320,11 @@ void TrayController::syncConfig(const SnowConfig &config)
             act->setChecked(act->data().toInt() == config.maxFps);
         }
     }
+}
+
+void TrayController::setCliOverrides(bool perfDebugOverride)
+{
+    m_cliPerfDebugOverride = perfDebugOverride;
 }
 
 void TrayController::setSnowballState(bool enabled, bool armed)

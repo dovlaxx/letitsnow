@@ -41,6 +41,10 @@ public:
     void setPerfStatsText(const QString &perfText);
     void setPerfHealthHint(bool hasWarning, const QString &hintText, int recommendedHz);
     void setDiagnosticsProvider(std::function<QString()> provider);
+    // Reflects active CLI overrides (--compute/--no-compute, --perf-debug) so the
+    // Settings controls can show why they cannot change the value this run.
+    // computeOverride: -1 follow config, 0 forced off, 1 forced on.
+    void setCliOverrides(int computeOverride, bool perfDebugOverride);
     // Test seams for preset interaction prompts. The default implementations show
     // QMessageBox dialogs; tests install deterministic handlers instead.
     void setPresetConfirmHandler(std::function<bool(const QString &title, const QString &text)> handler);
@@ -69,6 +73,8 @@ protected:
 
 private:
     std::function<QString()> m_diagnosticsProvider;
+    int m_cliComputeOverride = -1;
+    bool m_cliPerfDebugOverride = false;
     void commitConfigImmediately();
     std::function<bool(const QString &, const QString &)> m_presetConfirmHandler;
     std::function<void(const QString &, const QString &)> m_presetWarningHandler;
