@@ -8,7 +8,11 @@
 #include <limits>
 #include <vector>
 
+#include "TestEnvGuard.h"
+
 namespace {
+
+const TestEnvGuard g_testEnvGuard;
 
 WeatherCycleConfig enabledConfig(float periodMinutes = 5.0f,
                                  bool allowBlizzard = true,

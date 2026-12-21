@@ -8,6 +8,14 @@
 #include "WeatherModifiers.h"
 #include "WlrootsBridge.h"
 
+#include "TestEnvGuard.h"
+
+namespace {
+// Process-wide RAII isolation: XDG state redirects + LINUX_SNOW_TEST_ISOLATION
+// so test runs never touch the developer's real linux-snow config.
+const TestEnvGuard g_testEnvGuard;
+} // namespace
+
 #include <QDate>
 #include <QDir>
 #include <QFile>

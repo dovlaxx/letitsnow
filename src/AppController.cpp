@@ -24,6 +24,16 @@
 
 namespace {
 
+// Test seam: when set (by tests/TestEnvGuard.h or CTest ENVIRONMENT), AppController
+// skips side effects that would escape the test process: D-Bus service
+// registration, KWin script loading, wlroots compositor IPC and weather
+// network fetches. Pure in-process wiring (signals, overlays, timers) is kept
+// so tests exercise the real controller paths.
+bool testIsolationRequested()
+{
+    return qEnvironmentVariableIsSet("LINUX_SNOW_TEST_ISOLATION");
+}
+
 template <typename Callback>
 void readDBusPropertyAsync(QObject *context,
                            const QDBusConnection &bus,
@@ -237,7 +247,9 @@ void AppController::start(bool startPaused,
         return parts.join(QStringLiteral("\n"));
     });
     m_dbusBridge.setDiagnosticsProvider([this]() { return buildDiagnosticsReport(); });
-    m_dbusBridge.registerService();
+    if (!testIsolationRequested()) {
+        m_dbusBridge.registerService();
+    }
 
     connect(&m_dbusBridge, &DBusBridge::cursorMoved, this, [this](const QPointF &pos) {
         m_idleMonitor.reportActivity();
@@ -324,8 +336,8 @@ void AppController::start(bool startPaused,
     m_idleMonitor.configure(m_config.idleThrottleEnabled, m_config.idleTimeoutSec);
 
     setupPowerAndGameModeMonitors();
-    ensureKWinBridgeLoaded();
-    {
+    if (!testIsolationRequested()) {
+        ensureKWinBridgeLoaded();
         QDBusConnection bus = QDBusConnection::sessionBus();
         const bool hasKWin = bus.isConnected() && bus.interface() &&
                              bus.interface()->isServiceRegistered(QStringLiteral("org.kde.KWin"));
@@ -399,7 +411,9 @@ void AppController::start(bool startPaused,
     // strictly opt-in (no network unless weatherSyncEnabled == true; no IP lookup unless
     // weatherAutoLocate == true as well), so startup is never blocked.
     configureWeatherService();
-    m_weatherService.start();
+    if (!testIsolationRequested()) {
+        m_weatherService.start();
+    }
 
     // Idle-zero analytical sleigh scheduling (single-shot wait/finish timer, no 16ms polling)
     m_sleighWaitTimer.setSingleShot(true);

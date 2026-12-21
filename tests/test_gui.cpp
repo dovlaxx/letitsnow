@@ -20,6 +20,14 @@
 #include <utility>
 #include <vector>
 
+#include "TestEnvGuard.h"
+
+namespace {
+// Process-wide RAII isolation: XDG state redirects + LINUX_SNOW_TEST_ISOLATION
+// so GUI tests never touch the developer's real linux-snow config or autostart.
+const TestEnvGuard g_testEnvGuard;
+} // namespace
+
 class TestLinuxSnowGui : public QObject
 {
     Q_OBJECT

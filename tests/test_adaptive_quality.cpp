@@ -6,8 +6,12 @@
 #include <limits>
 #include <vector>
 
+#include "TestEnvGuard.h"
+
 namespace
 {
+const TestEnvGuard g_testEnvGuard;
+
 void feedFrames(AdaptiveQualityController &controller,
                 int frames,
                 float frameMs,

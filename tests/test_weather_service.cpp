@@ -21,7 +21,11 @@
 #include <cstring>
 #include <limits>
 
+#include "TestEnvGuard.h"
+
 namespace {
+
+const TestEnvGuard g_testEnvGuard;
 
 bool near(float actual, float expected, float epsilon = 1e-4f)
 {

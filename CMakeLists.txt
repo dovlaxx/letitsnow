@@ -213,6 +213,7 @@ if(BUILD_TESTING)
         -Wpedantic
     )
     add_test(NAME linux-snow-tests COMMAND linux-snow-tests)
+    set_tests_properties(linux-snow-tests PROPERTIES ENVIRONMENT "LINUX_SNOW_TEST_ISOLATION=1")
 
     qt_add_executable(linux-snow-density-tests tests/test_density.cpp)
     target_link_libraries(linux-snow-density-tests PRIVATE
@@ -225,6 +226,7 @@ if(BUILD_TESTING)
         -Wpedantic
     )
     add_test(NAME linux-snow-density-tests COMMAND linux-snow-density-tests)
+    set_tests_properties(linux-snow-density-tests PROPERTIES ENVIRONMENT "LINUX_SNOW_TEST_ISOLATION=1")
 
     qt_add_executable(linux-snow-platform-tests tests/test_platform.cpp)
     target_link_libraries(linux-snow-platform-tests PRIVATE
@@ -237,6 +239,7 @@ if(BUILD_TESTING)
         -Wpedantic
     )
     add_test(NAME linux-snow-platform-tests COMMAND linux-snow-platform-tests)
+    set_tests_properties(linux-snow-platform-tests PROPERTIES ENVIRONMENT "LINUX_SNOW_TEST_ISOLATION=1")
 
     qt_add_executable(linux-snow-gui-tests
         tests/test_gui.cpp
@@ -255,7 +258,8 @@ if(BUILD_TESTING)
         -Wpedantic
     )
     add_test(NAME linux-snow-gui-tests COMMAND linux-snow-gui-tests)
-    set_tests_properties(linux-snow-gui-tests PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
+    set_tests_properties(linux-snow-gui-tests PROPERTIES
+        ENVIRONMENT "QT_QPA_PLATFORM=offscreen;LINUX_SNOW_TEST_ISOLATION=1")
 
     # Standalone units (3.2 / 3.3 / 3.1). They deliberately do NOT link linux_snow_core so
     # their targets stay buildable while other lanes are mid-edit on core sources.
@@ -276,6 +280,7 @@ if(BUILD_TESTING)
         -Wpedantic
     )
     add_test(NAME adaptive_quality COMMAND linux-snow-adaptive-quality-tests)
+    set_tests_properties(adaptive_quality PROPERTIES ENVIRONMENT "LINUX_SNOW_TEST_ISOLATION=1")
 
     qt_add_executable(linux-snow-weather-service-tests
         tests/test_weather_service.cpp
@@ -295,6 +300,7 @@ if(BUILD_TESTING)
         -Wpedantic
     )
     add_test(NAME weather_service COMMAND linux-snow-weather-service-tests)
+    set_tests_properties(weather_service PROPERTIES ENVIRONMENT "LINUX_SNOW_TEST_ISOLATION=1")
 
     qt_add_executable(linux-snow-weather-cycle-tests
         tests/test_weather_cycle.cpp
@@ -313,6 +319,7 @@ if(BUILD_TESTING)
         -Wpedantic
     )
     add_test(NAME weather_cycle COMMAND linux-snow-weather-cycle-tests)
+    set_tests_properties(weather_cycle PROPERTIES ENVIRONMENT "LINUX_SNOW_TEST_ISOLATION=1")
 
     qt_add_executable(linux-snow-app-tests
         tests/test_app_controller.cpp
@@ -365,6 +372,12 @@ if(BUILD_TESTING)
     target_compile_definitions(linux-snow-app-tests PRIVATE
         LINUX_SNOW_HAS_WAYLAND_IDLE=${LINUX_SNOW_HAS_WAYLAND_IDLE}
     )
+    # App tests must compile the same layer-shell API branch as the production binary.
+    if(LayerShellQt_VERSION VERSION_GREATER_EQUAL "6.6.0")
+        target_compile_definitions(linux-snow-app-tests PRIVATE LINUX_SNOW_LAYERSHELL_6_6=1)
+    else()
+        target_compile_definitions(linux-snow-app-tests PRIVATE LINUX_SNOW_LAYERSHELL_6_6=0)
+    endif()
     if(LINUX_SNOW_HAS_WAYLAND_IDLE)
         target_include_directories(linux-snow-app-tests PRIVATE "${CMAKE_CURRENT_BINARY_DIR}")
         target_link_libraries(linux-snow-app-tests PRIVATE PkgConfig::WAYLAND_CLIENT)
@@ -378,5 +391,6 @@ if(BUILD_TESTING)
         -Wpedantic
     )
     add_test(NAME app_controller COMMAND linux-snow-app-tests)
-    set_tests_properties(app_controller PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
+    set_tests_properties(app_controller PROPERTIES
+        ENVIRONMENT "QT_QPA_PLATFORM=offscreen;LINUX_SNOW_TEST_ISOLATION=1")
 endif()

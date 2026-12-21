@@ -4,6 +4,12 @@
 #include <QtTest/QtTest>
 #include <cmath>
 
+#include "TestEnvGuard.h"
+
+namespace {
+const TestEnvGuard g_testEnvGuard;
+} // namespace
+
 namespace {
 const QRectF k1080p(0.0, 0.0, 1920.0, 1080.0);
 const QRectF k4K(0.0, 0.0, 3840.0, 2160.0);

@@ -12,6 +12,14 @@
 #include <QSystemTrayIcon>
 #include <QtTest>
 
+#include "TestEnvGuard.h"
+
+namespace {
+// Process-wide RAII isolation: XDG state redirects + LINUX_SNOW_TEST_ISOLATION
+// so AppController tests never touch the real config, D-Bus, KWin or weather.
+const TestEnvGuard g_testEnvGuard;
+} // namespace
+
 class TestAppController : public QObject
 {
     Q_OBJECT

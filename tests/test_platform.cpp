@@ -2,6 +2,12 @@
 
 #include <QtTest/QtTest>
 
+#include "TestEnvGuard.h"
+
+namespace {
+const TestEnvGuard g_testEnvGuard;
+} // namespace
+
 class TestPlatformSupport : public QObject {
     Q_OBJECT
 
