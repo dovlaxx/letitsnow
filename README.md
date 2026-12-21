@@ -11,8 +11,8 @@ A native C++20 / OpenGL 3.3 Core / Qt6 desktop application for **Arch Linux (KDE
 - **120Hz+ Frame Pacing:** Driven by `QOpenGLWindow::frameSwapped` (Wayland frame callback VSync) with `QElapsedTimer` delta-time (`dt`) physics and an optional FPS cap (`Screen Refresh Rate`, `240`, `144`, `120`, `90`, `60`).
 - **Vendor-Agnostic OpenGL 3.3 Core + Optional 4.3 Compute:** Uses reliable OpenGL 3.3 Core (`QOpenGLFunctions_3_3_Core`) instanced rendering with fast CPU physics (`~0.1 ms/frame`) by default so AMD/Intel Mesa and NVIDIA laptops stay smooth with zero driver stalls, plus an optional OpenGL 4.3 compute shader pipeline (`--compute`).
 - **Realistic Snow, Wind & Weather FX:** 4 parallax depth layers, wind direction modes (*Auto Swirl*, *Left -> Right*, *Right -> Left*, *Calm Drift*) + manual/timed clearing gusts, individual flake flutter/rotation, hanging crystal icicles on screen tops & visible window bottoms, window-shake avalanches, rounded-corner accumulation fitting, and frosted screen corners.
-- **KWin 6 Wayland Bridge (`kwin-bridge/`):** Lightweight KWin 6 JS script auto-loaded via `org.kde.KWin /Scripting` forwarding cursor position, panel/taskbar, a single active/fullscreen window rect (`updateActiveWindowRect`), and `8 ms` throttled dragged window geometries over Session D-Bus (`org.linuxsnow.Overlay` / `/Bridge`). `AppController` derives per-monitor fullscreen suppression by intersecting that rect with each screen's geometry.
-- **Configurable Lights & Holiday Extras:** Independently toggleable 4-edge string lights with 5 color themes (*Classic Colors*, *Warm White*, *Ice Blue & Silver*, *Candy Cane*, *Accent Color*) & 4 animation patterns (*Twinkle*, *Chase Wave*, *Steady Glow*, *Audio Pulse*), optional PipeWire audio-reactive lights (see [Audio-Reactive Lights](#11-audio-reactive-lights-pipewire)), corner Christmas tree, wind-reactive companion snowman (with optional primary-display-only decor mode), and Santa sleigh flights with falling wrapped gifts (clickable while falling or landed, with a settings toggle).
+- **KWin 6 Wayland Bridge (`kwin-bridge/`):** Lightweight KWin 6 JS script (persistent package or automatically loaded runtime fallback) forwarding cursor position, panel/taskbar rects, a 10-field compact window payload (`updateWindowsCompact`: `id`, `class`, `x`, `y`, `w`, `h`, `stack`, `active`, `titlebarMask`, `fullscreen`), and `8 ms` throttled dragged window geometries over Session D-Bus (`org.linuxsnow.Overlay` / `/Bridge`). Fullscreen windows suppress overlays per monitor when they cover at least 50% of that monitor's area. Experimental Hyprland/Sway wlroots IPC support is also available (see [Experimental wlroots Compositors](#12-experimental-wlroots-compositors-hyprland--sway)).
+- **Configurable Lights & Holiday Extras:** Independently toggleable 4-edge string lights with 5 color themes (*Classic Colors*, *Warm White*, *Ice Blue & Silver*, *Candy Cane*, *Accent Color*) & 4 animation patterns (*Twinkle*, *Chase Wave*, *Steady Glow*, *Audio Pulse*), optional PipeWire audio-reactive lights (see [Audio-Reactive Lights](#11-audio-reactive-lights-pipewire)), corner Christmas tree, wind-reactive companion snowman (with optional primary-screen-only decor mode for lights, tree, snowman, and corner frost via `decorPrimaryOnly`), and Santa sleigh flights with falling wrapped gifts (clickable while falling or landed, with a settings toggle).
 - **KDE Plasma Sync, Custom Presets & Live Settings:** Night Light brightness adaptation (`org.kde.KWin.NightLight`), Plasma or custom accent color sync, built-in & custom presets (`~/.config/linux-snow/presets/*.json`), per-display toggles, JSON import/export, GPU compute toggle, per-setting restore-to-default (`↺`) controls, and native `StatusNotifierItem` tray integration.
 
 ---
@@ -31,10 +31,14 @@ sudo pacman -S --needed \
   qt6-wayland \
   layer-shell-qt \
   mesa \
-  egl-wayland
+  egl-wayland \
+  wayland-protocols
+
+# Optional: audio-reactive lights (PipeWire capture)
+sudo pacman -S --needed pipewire
 ```
 
-> **Note:** `qt6-base` includes `Qt6::Widgets`, `Qt6::OpenGL`, and `Qt6::DBus`. On hybrid AMD + NVIDIA laptops, ensure `nvidia-utils` and `egl-wayland` are installed if offloading/running on NVIDIA.
+> **Note:** CMake requires Qt 6.5 or newer and LayerShellQt 6.5 or newer (older versions fail configuration with a clear error because layer-shell support on them is unreliable). `qt6-base` includes `Qt6::Widgets`, `Qt6::OpenGL`, and `Qt6::DBus`. `wayland-protocols` is required to generate the `ext-idle-notify-v1` bindings; `pipewire` is optional and enables `LINUX_SNOW_HAS_PIPEWIRE=1`. On hybrid AMD + NVIDIA laptops, ensure `nvidia-utils` and `egl-wayland` are installed if offloading/running on NVIDIA. For the KWin 6 bridge, `kwin` is optional at runtime, and installing the persistent bridge (`./kwin-bridge/install.sh` or the Settings button) uses `kpackagetool6` (kpackage), `kwriteconfig6` (kconfig), and `qdbus6` (qt6-tools); when `qdbus6` is missing, `install.sh` falls back to `busctl --user` from systemd.
 
 ---
 
@@ -55,11 +59,14 @@ cd packaging
 makepkg -si
 ```
 
-Once installed via `makepkg` (or `sudo cmake --install build --prefix /usr`), you can also manage it as a systemd user service:
+The `PKGBUILD` currently builds from a pinned upstream git commit (`e9e94e7…`, with `sha256sums=('SKIP')`) because no release tag exists yet; switch it to a tagged release tarball before AUR submission. Once installed via `makepkg` (or `sudo cmake --install build --prefix /usr`), you can also manage it as a systemd user service:
 
 ```bash
+systemctl --user daemon-reload
 systemctl --user enable --now linux-snow.service
 ```
+
+The unit starts only when `WAYLAND_DISPLAY` is set (`ConditionEnvironment=WAYLAND_DISPLAY`) and does not restart on exit status `1` (`RestartPreventExitStatus=1`, used for unsupported platforms) to avoid restart loops. Run `systemctl --user daemon-reload` again after reinstalling or changing the unit.
 
 ### Option B: Manual System Install
 
@@ -73,7 +80,7 @@ sudo cmake --install build --prefix /usr/local
 
 Because Wayland isolates surfaces from global pointer coordinates and other windows' positions, Linux Snow uses a companion KWin 6 script to enable mouse swirl repulsion and snow piling onto window titlebars. There are two ways to run it:
 
-- **Embedded runtime auto-load (temporary, automatic):** On startup, `AppController::ensureKWinBridgeLoaded()` checks whether KWin's D-Bus service (`org.kde.KWin`) is available. If so, it writes the embedded `:/kwin-bridge/main.js` script to `~/.config/linux-snow/kwin-bridge/main.js`, loads it through `org.kde.KWin /Scripting` as runtime plugin `linux-snow-runtime`, and starts it for the lifetime of the `linux-snow` process. On clean exit the runtime script is unloaded. No `kpackagetool6` installation is required. Previously loaded `linux-snow-bridge` / `linux-snow-runtime` instances are unloaded first to avoid duplicate bridges.
+- **Embedded runtime fallback (temporary, automatic):** On startup, `AppController::ensureKWinBridgeLoaded()` queries `org.kde.KWin /Scripting` with `isScriptLoaded("linux-snow-bridge")`. If the persistent package is already loaded, it is reused and no runtime script is written. Otherwise it writes the embedded `:/kwin-bridge/main.js` to `QStandardPaths::CacheLocation` (`<cache>/linux-snow/kwin-bridge/main.js`), unloads any stale `linux-snow-runtime`, calls the explicit two-string `loadScript(path, "linux-snow-runtime")` (with up to two 150 ms retries if KWin returns `-1` while the old plugin name settles), and runs it through `org.kde.kwin.Script`. On clean exit the runtime script is unloaded and the cached script file plus empty directories are removed. No `kpackagetool6` installation is required. A `QDBusServiceWatcher` reloads the runtime bridge after KWin restarts and its D-Bus service re-registers (with a short delay so KWin can finish loading configured scripts).
 - **Persistent KWin package (recommended for permanent installs):** Installs the bundled script as the persistent KWin package `linux-snow-bridge`, enabled automatically with KWin and manageable under System Settings → Window Management → KWin Scripts. Use this if you want the bridge installed independently of a running `linux-snow` process. The **Install / Reload KWin 6 Bridge** button in Settings invokes the same persistent installer.
 
 To install or upgrade the persistent package:
@@ -85,13 +92,25 @@ To install or upgrade the persistent package:
 What this script does:
 1. Installs `kwin-bridge/` via `kpackagetool6 -t KWin/Script` as `linux-snow-bridge`.
 2. Enables `linux-snow-bridgeEnabled=true` in `~/.config/kwinrc` via `kwriteconfig6`.
-3. Reloads KWin scripting via `qdbus6 org.kde.KWin /KWin reconfigure`.
+3. Reloads KWin scripting via `qdbus6 org.kde.KWin /KWin reconfigure` (or `busctl --user call org.kde.KWin /KWin org.kde.KWin reconfigure` when `qdbus6` is unavailable).
 
 To disable and remove the persistent KWin script and its package later:
 
 ```bash
 ./kwin-bridge/install.sh --uninstall
 ```
+
+### Window Payload & Fullscreen Suppression
+
+The in-tree KWin bridge calls `updateWindowsCompact(QString)` with one tab-separated line per visible normal window and up to 10 fields:
+
+`id \t class \t x \t y \t w \t h \t stack \t active \t titlebarMask \t fullscreen`
+
+- `id` and `class` are strings (at most 128 characters each); `x`/`y` are global logical coordinates; `w`/`h` must be at least `40×20` px.
+- `stack` is an integer stacking order (`0..100000`); `active` is a boolean; `titlebarMask` is `-1` (unknown) or `0..255` (bit 0 SSD, bit 1 close, bit 2 minimize, bit 3 maximize, bit 4 CSD, bit 5 help); `fullscreen` is a boolean.
+- The first six fields are required; trailing fields are optional for compatibility. Unparseable or out-of-range entries are rejected/skipped individually, and a payload whose non-empty lines are all invalid is dropped.
+- Entries with `fullscreen=true` are tracked as fullscreen rects instead of normal windows. Each monitor is suppressed independently when a fullscreen window covers at least 50% of that monitor's area (`AppController::isFullscreenCoveredForScreen()`), so a fullscreen video on one monitor does not hide snow on other monitors.
+- Every valid `/Bridge` update refreshes a **90 s heartbeat** (`kBridgeHeartbeatTimeoutMs`). The KWin script also sends a 30 s keepalive (`forceResync`); if no valid traffic arrives for 90 s, the bridge is marked disconnected and stale cursor, window, dock, active-window, and fullscreen state is cleared.
 
 ### D-Bus Input Limits
 
@@ -103,10 +122,16 @@ Session-bus inputs accepted by the `/Bridge` object (`org.linuxsnow.Overlay`) ar
 | Windows per update | 128 (`kMaxWindowCount`) |
 | Docks JSON payload | 16 KiB (`16,384` characters; `kMaxDocksPayloadChars`) |
 | Docks per update | 32 (`kMaxDockCount`) |
+| Window coordinates (`x`, `y`) | Finite, `abs <= 100000` (`kMaxCoordinateAbs`) |
+| Window dimensions (`w`, `h`) | Finite, `0..50000` (`kMaxDimension`); compact entries also require `w >= 40`, `h >= 20` |
+| Stacking order (`stack`) | `0..100000` (`kMaxStackingOrder`) |
+| Window `id` / `class` | At most 128 characters each (`kMaxWindowIdChars`, `kMaxResourceClassChars`) |
+| Preset name (`applyPreset`) | At most 64 characters (`kMaxPresetNameChars`) |
 | Cursor coordinate string | 64 characters (`kMaxCursorChars`) |
-| Cursor coordinates | Must be finite (non-finite values such as `NaN`/`Inf` are rejected) |
+| Cursor coordinates | Finite, `abs <= 1,000,000` (`kMaxCursorAbs`); non-finite values such as `NaN`/`Inf` are rejected |
+| Bridge heartbeat | 90 s without valid traffic (`kBridgeHeartbeatTimeoutMs`) marks the bridge disconnected and clears stale state |
 
-Payloads over the character limits are dropped, excess window/dock entries are truncated to the count limits, and invalid cursor coordinates are ignored. Violations are logged with rate-limited warnings (at most once every 5 seconds).
+Payloads over the character limits are dropped, excess window/dock entries are truncated to the count limits, entries with invalid or out-of-range fields are rejected/skipped, and invalid cursor coordinates are ignored. `applyPreset(name)` returns an empty string on success or a human-readable error string (also surfaced by the CLI as exit code `2` for empty/oversized/unknown names). Violations are logged with rate-limited warnings (at most once every 5 seconds).
 
 ---
 
@@ -151,6 +176,8 @@ See [assets/README.txt](assets/README.txt) for exact details. After dropping in 
 
    `--compute`, `--no-compute`, and `--perf-debug` are startup-only: they apply only when launching a new instance. If an instance is already running, an invocation containing any of them is refused with an explanatory message on stderr and a non-zero exit status (`2`); quit the running instance and start it again with the flag. The other control flags forward to the running instance.
 
+   **Exit codes:** `0` success (help/version, headless reports, normal run, or a forwarded command), `1` startup/platform failure (for example an unsupported Wayland platform), `2` usage/precondition error (conflicting `--compute`/`--no-compute`, startup-only flags with a running instance, or an empty/oversized/unknown `--preset` name), and `3` forwarding failure (the D-Bus call to an already-running instance failed). `--help`/`--help-all` takes precedence over headless flags (for example `linux-snow --benchmark --help`) and works without a display. Forward-only control flags (`--toggle`, `--clear`, `--reindeer`, `--gust`) apply only to an already-running instance; when no instance is running they start a fresh overlay and print an informational notice that they were ignored.
+
 2. **Verify click-through & focus:**
    - Click and type inside underlying windows (Konsole, Dolphin, browser) — snow overlays them cleanly without intercepting input or stealing focus.
 
@@ -189,10 +216,10 @@ See [assets/README.txt](assets/README.txt) for exact details. After dropping in 
 5. **Settings, Presets, Power/App Awareness & Hot-Reload:**
    - Use **Presets** (*Light Flurry*, *Classic Snowfall*, *Blizzard*, *Cozy Cabin*, or your saved **Custom Presets**), **Fly Reindeer Now**, or **Blow Wind Gust Now** from the tray menu, or adjust sliders/combos in **Open Settings...** (with per-setting `↺` restore-to-default buttons and separate **Save Preset...** and **Delete Preset...** buttons).
    - Toggle **Start automatically on login (Autostart)** in Settings to manage `~/.config/autostart/linux-snow.desktop`.
-   - **Power, Media & KDE Integration:** Automatically throttles density & frame rate (60 FPS) on battery / `power-saver` (`UPower` / `PowerProfiles`), dims gently during KDE Night Light, syncs accent colors, and pauses per-monitor over fullscreen apps or globally on `GameMode` / excluded window classes (`mpv, vlc, kodi, steam_app_*`).
+   - **Power, Media & KDE Integration:** Automatically scales density and caps frame rate (60 FPS) on battery / `power-saver` (`UPower` / `PowerProfiles`), dims gently during KDE Night Light, syncs accent colors, and pauses per-monitor over fullscreen apps or globally on `GameMode` / excluded window classes (`mpv, vlc, kodi, steam_app_*`). Idle throttling only caps FPS to `idleFpsCap`; it does not scale snow density.
    - **Live Hot-Reload:** Editing `~/.config/linux-snow/config.json` or replacing PNGs in `assets/` reloads automatically via `QFileSystemWatcher`.
    - **Seasonal Schedule:** Configure an optional date window in Settings → **Performance & System** → **Seasonal Schedule**; outside the window the overlay pauses automatically (disabled by default, November 1 → January 31 defaults). See [Seasonal Schedule](#8-seasonal-schedule).
-   - **Area-Scaled Snow Density:** `flakeDensity` is a base count at `1920×1080`; each monitor scales it by its pixel area (4K ≈ 4×) with an 8000-flake effective cap. See [Resolution-Aware Snow Density](#7-resolution-aware-snow-density).
+   - **Area-Scaled Snow Density:** `flakeDensity` is a base count at `1920×1080` logical pixels; each monitor scales it by its logical-pixel area (a logical 4K desktop ≈ 4×) with an 8000-flake effective cap. See [Resolution-Aware Snow Density](#7-resolution-aware-snow-density).
    - **GPU & Copy Diagnostics:** Open Settings to verify the active `GL_RENDERER` (`OpenGL Renderer: ...`) on hybrid AMD + NVIDIA laptops, or use **Copy Diagnostics** to copy a plain-text bug-report summary (GPU, bridges, power, assets, config version, and per-overlay telemetry) to the clipboard. See [Copy Diagnostics](#9-copy-diagnostics).
 
 ---
@@ -208,7 +235,7 @@ Linux Snow renders through Wayland layer-shell (`LayerShellQt`) and targets KDE 
 | `LINUX_SNOW_ALLOW_UNSUPPORTED_PLATFORM=1` | Bypasses the Wayland-only startup guard (for development/testing). |
 | `LINUX_SNOW_NO_DIALOG=1` | Suppresses the unsupported-platform message box for scripting/CI; the error is still logged and startup still exits with status `1` unless the override above is set. |
 
-The headless `offscreen` platform used for tests is accepted by the guard, and headless platforms (`minimal`, `offscreen`, `vnc`) never show the message box. Compile-time feature macros (`LINUX_SNOW_HAS_PIPEWIRE`, `LINUX_SNOW_HAS_WAYLAND_IDLE`, `LINUX_SNOW_LAYERSHELL_6_6`) are set by CMake based on detected optional dependencies and the LayerShellQt version.
+The headless `offscreen` platform used for tests is accepted by the guard, and headless platforms (`minimal`, `offscreen`, `vnc`) never show the message box. Compile-time feature macros (`LINUX_SNOW_HAS_PIPEWIRE`, `LINUX_SNOW_HAS_WAYLAND_IDLE`, `LINUX_SNOW_LAYERSHELL_6_6`) are set by CMake based on detected optional dependencies and the LayerShellQt version. CMake requires Qt 6.5+ and LayerShellQt 6.5+ at configure time. The application version string is single-sourced from the CMake `project(... VERSION ...)` field into a generated `Version.h` header.
 
 ### OpenGL Failure Handling
 
@@ -227,7 +254,7 @@ The **Snowflakes** setting (`flakeDensity`, still clamped to `100–4000`) is a 
 - `areaFactor = clamp((width × height) / 2,073,600, 0.25, 4.0)`
 - `effectiveFlakeCount = clamp(round(flakeDensity × densityScale × areaFactor), 50, 8000)`
 
-`densityScale` combines the existing power/idle throttle multiplier (for example, battery or power-saver reductions) with weather modifiers from the dynamic weather cycle, real weather sync, and adaptive quality, so all of these affect the effective flake count. At the same setting, a 4K (`3840×2160`) monitor therefore renders about 4× the base flake count (600 → ~2400), a 1080p monitor renders the base count, and small displays are floored at an area factor of `0.25`. The effective count is always capped at **8000** flakes per overlay and never drops below 50. When a monitor resize changes the effective count, the particle pool is rebuilt for the new count. No new configuration key or `configVersion` change is required; the **Snowflakes** help text in Settings explains the area scaling and 8000 cap.
+`densityScale` combines power-profile density reductions (for example, battery or power-saver scaling; density scaling is power-profile based) with weather modifiers from the dynamic weather cycle, real weather sync, and adaptive quality, so all of these affect the effective flake count. Idle throttling only caps FPS (`idleFpsCap`) and does not scale flake density. Because `areaFactor` uses Qt logical pixels rather than physical pixels, at a logical `3840×2160` desktop (e.g. a 4K monitor at 100% scale) a monitor renders about 4× the base flake count (600 → ~2400), a logical 1080p monitor renders the base count, and small displays are floored at an area factor of `0.25`; a HiDPI monitor with a larger logical scale factor has a smaller logical area factor. The effective count is always capped at **8000** flakes per overlay and never drops below 50. When a monitor resize changes the effective count, the particle pool is rebuilt for the new count. The **Snowflakes** help text in Settings explains the area scaling and 8000 cap.
 
 ---
 
@@ -310,9 +337,9 @@ If no diagnostics provider is wired (for example when the Settings dialog is use
 | Snow piling | `persistAccumulation` | `true` (on) | bool | switch "Remember snow between restarts" |
 | Window piling | `windowPileHeightLimit` | `0` (inherit) | `0–120` px; `0` = Follow Max Depth | slider "Window pile limit", indented under Window snow |
 
-Snow piling & persistence: `accumulationGain` scales the deposit gain of every flake (heavier or lighter snow) identically on the CPU and OpenGL compute paths, while `windowPileHeightLimit` caps snow height on open window tops independently of the taskbar's Max Depth (`0` follows Max Depth). Auto-gust strength, cooldown and duration tune the periodic clearing gusts without changing their default 26–38 s schedule. When `persistAccumulation` is on, accumulated surface heights, parked slide buffers and falling clumps are saved atomically to `$XDG_STATE_HOME/linux-snow/accumulation.json` on exit and periodically, then restored on the next start with heights clamped to the active limits and missing windows skipped.
+Snow piling & persistence: `accumulationGain` scales the deposit gain of every flake (heavier or lighter snow) identically on the CPU and OpenGL compute paths, while `windowPileHeightLimit` caps snow height on open window tops independently of the taskbar's Max Depth (`0` follows Max Depth). Auto-gust strength, cooldown and duration tune the periodic clearing gusts without changing their default 26–38 s schedule. When `persistAccumulation` is on (**Remember snow between restarts**), accumulated surface heights, parked slide buffers and falling clumps are saved atomically to `$XDG_STATE_HOME/linux-snow/accumulation.json` (falling back to `~/.local/state/linux-snow/accumulation.json` when `XDG_STATE_HOME` is unset) on clean exit and every 5 minutes, then restored on the next start with heights clamped to the active limits and missing windows skipped.
 
-The Real Weather section also includes a read-only **Weather status** line for last fetch time, conditions, and cache state. Every config-backed row has `isModified`, a per-row reset (`↺`) binding, search keywords, and parent-toggle enable/disable linkage.
+The Real Weather section also includes a read-only **Weather status** line for last fetch time, conditions, and cache state. The **Weather actions** row provides **Refresh Now** (starts an immediate asynchronous fetch; a no-op when Sync with real weather is disabled or a request is already in flight) and **Clear Cache** (deletes the cached reading and returns to neutral conditions). Real-weather sync is strictly opt-in: no requests are made unless **Sync with real weather** is enabled, and it contacts `api.open-meteo.com` for conditions/snowfall/wind and, only when **Auto-locate (IP lookup)** is enabled, `get.geojs.io` for IP-based coordinates. Open-Meteo snowfall is normalized to millimetres internally (`1 cm = 10 mm`, inches ×25.4) and shown in the friendlier `cm/h` unit in the conditions text (for example `snowfall 0.5 cm/h`); the on-disk cache (`weather.json` under the Qt cache location) has a 30-minute TTL. Every config-backed row has `isModified`, a per-row reset (`↺`) binding, search keywords, and parent-toggle enable/disable linkage.
 
 ---
 
@@ -325,3 +352,14 @@ When built with PipeWire (`libpipewire-0.3` detected by CMake; `LINUX_SNOW_HAS_P
 | `audioReactiveLightsEnabled` | `false` (off) | bool | switch **Audio-Reactive Lights (PipeWire)**; captures desktop audio output via PipeWire only while lights are active and the overlay is not paused, with zero background overhead when disabled. Disabled in Settings if the build lacks PipeWire. |
 | `audioReactiveSensitivity` | `1.0` | `0.25–2.5` | slider **Audio Sensitivity** (`0.25x–2.50x`), enabled when audio-reactive lights are on. |
 | `lightsPattern` | `0` | `0–3`: `0` Twinkle, `1` Chase Wave, `2` Steady Glow, `3` Audio Pulse | **Theme & Motion** pattern combo; `Audio Pulse` drives bulb brightness and halo bloom directly from the audio envelope/bass. Audio-reactive lighting also modulates the other patterns when enabled. |
+
+---
+
+## 12. Experimental wlroots Compositors (Hyprland & Sway)
+
+When the KWin bridge is unavailable, `WlrootsBridge` can read window, dock, and cursor state directly from **Hyprland** (`HYPRLAND_INSTANCE_SIGNATURE`) or **Sway** (`SWAYSOCK`) IPC sockets. This support is experimental:
+
+- **Off-thread polling:** Compositor IPC queries run on a worker thread so socket latency never blocks the GUI/render thread. Polling is paused while the overlay is effectively paused (manual pause, fullscreen suppression, seasonal schedule, and similar) and resumes with an immediate poll.
+- **Failure handling:** After 10 consecutive IPC failures the bridge reports disconnected and backs off from 1 s up to 8 s (`1, 2, 4, 8 s`), probing again until the compositor recovers. A compositor restart (socket path/inode change or Hyprland event-socket EOF) also drops the stale connection and re-probes.
+- **Hyprland:** Layer surfaces at background/bottom/top levels are inspected; both horizontal and vertical edge panels are accepted as docks. Overlay-level layers and notification namespaces (`notification`, `notify`, `dunst`, `mako`, `swaync`, `osd`, `avizo`, `wob`, and `linux-snow*`) are ignored.
+- **Sway:** Dockareas are collected only from visible workspaces on active outputs. Floating windows receive a stacking bonus so they stack above tiled windows. Sway has no cursor-position IPC, so cursor swirl/shovel interaction is unavailable there.
