@@ -73,6 +73,8 @@ private Q_SLOTS:
     void onReloadAssets();
     void onReloadConfigFromDisk();
     void onConfigChanged(const SnowConfig &newConfig);
+    void scheduleConfigSave();
+    void saveConfigNow();
     void onStartSleighFlight();
     void onFinishSleighFlight();
     void setSnowballArmed(bool armed);
@@ -163,6 +165,8 @@ private:
     QTimer m_configReloadDebounce;
     QTimer m_scheduleTimer;
     QElapsedTimer m_lastSelfSaveTimer;
+    QTimer m_configSaveTimer;
+    bool m_configSaveFailedNotified = false;
     bool m_dynamicallyLoadedKWinScript = false;
     int m_loadedKWinScriptId = -1;
     QString m_runtimeKWinScriptPath;

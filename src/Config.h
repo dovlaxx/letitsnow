@@ -149,9 +149,16 @@ struct SnowConfig {
 
     static QString configFilePath();
     static QString customPresetsDir();
-    static SnowConfig load();
+    static SnowConfig load(bool *ok = nullptr);
     static SnowConfig fromJsonObject(const QJsonObject &obj);
+    // Parses a JSON object with the CURRENT schema when configVersion is absent
+    // (Settings Import semantics, matching the custom-preset overlay path) instead
+    // of the legacy v1 fallback, which silently dropped every v2+ key.
+    static SnowConfig fromJsonObjectCurrentSchema(const QJsonObject &obj);
     QJsonObject toJsonObject() const;
+
+    // Current config schema version; bumped when keys are added.
+    static constexpr int kConfigVersion = 12;
     bool save() const;
     static QStringList builtInPresetNames();
 

@@ -887,13 +887,21 @@ void SettingsDialog::buildPerfSystemPage(QVBoxLayout *catPerfSystem)
                                                    QStringLiteral("Could not open the selected file."));
                               return;
                           }
+                          // Reject implausibly large files before parsing.
+                          if (file.size() > 1024 * 1024) {
+                              QMessageBox::warning(this, QStringLiteral("Import Failed"),
+                                                   QStringLiteral("The selected file is too large to be a configuration."));
+                              return;
+                          }
                           const QJsonDocument doc = QJsonDocument::fromJson(file.readAll());
                           if (!doc.isObject()) {
                               QMessageBox::warning(this, QStringLiteral("Invalid Configuration"),
                                                    QStringLiteral("The selected file does not contain a valid JSON object."));
                               return;
                           }
-                          m_config = SnowConfig::fromJsonObject(doc.object());
+                          // Version-less imports parse with the current schema instead of
+                          // legacy v1 semantics, which silently dropped every v2+ key.
+                          m_config = SnowConfig::fromJsonObjectCurrentSchema(doc.object());
                           syncWidgetsFromConfig();
                           Q_EMIT configChanged(m_config);
                       });

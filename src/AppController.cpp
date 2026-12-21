@@ -95,6 +95,10 @@ AppController::AppController(QObject *parent)
     connect(&m_snowballDisarmTimer, &QTimer::timeout, this, [this]() {
         setSnowballArmed(false);
     });
+    // Debounced config persistence: Settings emits configChanged on every slider
+    // tick; coalesce rapid changes into one disk write shortly after the last edit.
+    m_configSaveTimer.setSingleShot(true);
+    connect(&m_configSaveTimer, &QTimer::timeout, this, [this]() { saveConfigNow(); });
 }
 
 void AppController::syncSnowballConfigToController()
@@ -206,6 +210,10 @@ void AppController::applyRealWeatherToOverlays()
 
 AppController::~AppController()
 {
+    // Flush any debounced config save so a pending edit is never lost on exit.
+    if (m_configSaveTimer.isActive()) {
+        saveConfigNow();
+    }
     unloadDynamicKWinBridge();
     m_overlays.clear();
 }
@@ -1672,7 +1680,14 @@ void AppController::onReloadAssets()
 void AppController::onReloadConfigFromDisk()
 {
     reloadKWinButtonLayout();
-    const SnowConfig diskCfg = SnowConfig::load();
+    bool diskCfgOk = true;
+    const SnowConfig diskCfg = SnowConfig::load(&diskCfgOk);
+    if (!diskCfgOk) {
+        // Corrupt or half-written hot-reload read: keep the live config instead of
+        // replacing it with defaults (load() already backed the corrupt file up).
+        qWarning() << "[linux-snow] ignoring invalid config reload from disk";
+        return;
+    }
     if (diskCfg == m_config) {
         return;
     }
@@ -1710,6 +1725,29 @@ void AppController::onReloadConfigFromDisk()
     updateAudioMonitorState();
 }
 
+void AppController::scheduleConfigSave()
+{
+    // Debounce disk writes: Settings emits configChanged on every slider tick, and
+    // each save triggers the config-file watcher pipeline.
+    m_configSaveTimer.start(250);
+}
+
+void AppController::saveConfigNow()
+{
+    m_lastSelfSaveTimer.start();
+    if (m_config.save()) {
+        m_configSaveFailedNotified = false;
+        return;
+    }
+    if (!m_configSaveFailedNotified) {
+        m_configSaveFailedNotified = true;
+        m_tray.showErrorNotification(
+            QStringLiteral("Linux Snow — Config Not Saved"),
+            QStringLiteral("Could not write the configuration file; check that the "
+                           "config directory is writable."));
+    }
+}
+
 void AppController::onConfigChanged(const SnowConfig &newConfig)
 {
     const bool prevReindeer = m_config.reindeerEnabled;
@@ -1723,8 +1761,7 @@ void AppController::onConfigChanged(const SnowConfig &newConfig)
     syncSnowballConfigToController();
     syncScheduleTimer();
 
-    m_lastSelfSaveTimer.start();
-    m_config.save();
+    scheduleConfigSave();
     configureWeatherService();
 
     const SnowConfig eff = effectiveOverlayConfig();

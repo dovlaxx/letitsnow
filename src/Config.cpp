@@ -3,6 +3,7 @@
 #include "ConfigLimits.h"
 
 #include <QColor>
+#include <QDateTime>
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
@@ -447,10 +448,24 @@ SnowConfig SnowConfig::fromJsonObject(const QJsonObject &obj)
     return cfg;
 }
 
+SnowConfig SnowConfig::fromJsonObjectCurrentSchema(const QJsonObject &obj)
+{
+    SnowConfig cfg;
+    // A missing configVersion means "current schema" for imports (matching the
+    // custom-preset overlay semantics); fromJsonObject's v1 fallback silently
+    // ignored every v2+ key in such files.
+    applyJsonObjectToConfig(obj, cfg, kConfigVersion);
+    if (!obj.contains("sleighScale") && obj.contains("treeScale")) {
+        cfg.sleighScale = cfg.treeScale;
+    }
+    cfg.clamp();
+    return cfg;
+}
+
 QJsonObject SnowConfig::toJsonObject() const
 {
     QJsonObject obj;
-    obj["configVersion"] = 12;
+    obj["configVersion"] = kConfigVersion;
     obj["flakeDensity"] = flakeDensity;
     obj["flakeScale"] = static_cast<double>(flakeScale);
     obj["snowflakeStyle"] = snowflakeStyle;
@@ -571,17 +586,44 @@ QJsonObject SnowConfig::toJsonObject() const
     return obj;
 }
 
-SnowConfig SnowConfig::load()
+SnowConfig SnowConfig::load(bool *ok)
 {
+    if (ok) {
+        *ok = true;
+    }
     SnowConfig cfg;
     QFile file(configFilePath());
     if (!file.open(QIODevice::ReadOnly)) {
+        // No config file yet (fresh install) is not an error.
         cfg.clamp();
         return cfg;
     }
 
     const QJsonDocument doc = QJsonDocument::fromJson(file.readAll());
     if (!doc.isObject()) {
+        // Corrupt config: keep a timestamped backup before falling back to defaults so
+        // the user can recover their settings, and prune old backups (keep the newest).
+        const QString corruptPath = configFilePath();
+        const QString backupPath =
+            corruptPath + QStringLiteral(".bak-") +
+            QDateTime::currentDateTime().toString(QStringLiteral("yyyyMMdd-hhmmss"));
+        if (QFile::copy(corruptPath, backupPath)) {
+            qWarning() << "[linux-snow] config file is corrupt; backed up to" << backupPath;
+            const QFileInfo corruptInfo(corruptPath);
+            QStringList backups =
+                QDir(corruptInfo.absolutePath())
+                    .entryList({QStringLiteral("config.json.bak-*")}, QDir::Files, QDir::Name);
+            while (backups.size() > 2) {
+                QDir(corruptInfo.absolutePath()).remove(backups.front());
+                backups.pop_front();
+            }
+        } else {
+            qWarning() << "[linux-snow] config file is corrupt; backup attempt failed at"
+                       << backupPath;
+        }
+        if (ok) {
+            *ok = false;
+        }
         cfg.clamp();
         return cfg;
     }
@@ -797,7 +839,7 @@ SnowConfig SnowConfig::overlayCustomPresetJson(const SnowConfig &current, const 
     SnowConfig merged = current;
     // A preset without a configVersion is parsed with the current schema so
     // every explicitly present key is applied without legacy migrations.
-    applyJsonObjectToConfig(json, merged, 12);
+    applyJsonObjectToConfig(json, merged, kConfigVersion);
     merged.clamp();
     return merged;
 }
