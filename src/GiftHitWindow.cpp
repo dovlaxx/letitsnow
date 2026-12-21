@@ -34,9 +34,32 @@ GiftHitWindow::GiftHitWindow(QScreen *screen, std::function<void(const QPointF &
 
 void GiftHitWindow::setLayerBottom(bool bottom)
 {
+    if (m_layerBottom == bottom) {
+        return;
+    }
+    m_layerBottom = bottom;
+    if (!handle()) {
+        // Not created yet: configureShell() will apply m_layerBottom on creation.
+        configureShell();
+        return;
+    }
+    // Layer-shell only honours set_layer before the initial surface commit, so recreate the
+    // native surface when the layer changes at runtime.
+    const bool wasVisible = isVisible();
+    if (wasVisible) {
+        hide();
+    }
+    destroy();
+    configureShell();
+    create();
     if (auto *layerWin = LayerShellQt::Window::get(this)) {
-        layerWin->setLayer(bottom ? LayerShellQt::Window::LayerBottom
-                                  : LayerShellQt::Window::LayerOverlay);
+        layerWin->setDesiredSize(kFixedSize);
+    }
+    setMask(QRegion());
+    m_lastRect = QRect();
+    if (wasVisible) {
+        show();
+        update();
     }
 }
 
@@ -120,7 +143,8 @@ void GiftHitWindow::configureShell()
     if (!layerWin) {
         return;
     }
-    layerWin->setLayer(LayerShellQt::Window::LayerOverlay);
+    layerWin->setLayer(m_layerBottom ? LayerShellQt::Window::LayerBottom
+                                     : LayerShellQt::Window::LayerOverlay);
     layerWin->setAnchors(LayerShellQt::Window::Anchors(LayerShellQt::Window::AnchorTop) |
                          LayerShellQt::Window::AnchorLeft);
     layerWin->setExclusiveZone(-1);

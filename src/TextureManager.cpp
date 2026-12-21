@@ -1,13 +1,63 @@
 #include "TextureManager.h"
 
 #include <QCoreApplication>
+#include <QDebug>
 #include <QDir>
 #include <QFileInfo>
+#include <QImageReader>
 #include <QPainter>
 #include <QPainterPath>
 #include <QRadialGradient>
 #include <QRegularExpression>
 #include <algorithm>
+
+namespace {
+
+// Hard caps for user-supplied asset PNGs. Dimensions are validated from the PNG header
+// via QImageReader before any pixel allocation so a hostile/corrupt oversized image cannot
+// exhaust memory.
+constexpr int kMaxTextureDimension = 4096;
+constexpr qint64 kMaxTexturePixels = 32LL * 1024LL * 1024LL;
+
+QImage loadBoundedRgbaImage(const QString &path)
+{
+    QImageReader reader(path);
+    reader.setDecideFormatFromContent(true);
+    if (!reader.canRead()) {
+        return {};
+    }
+    const QSize declared = reader.size();
+    if (!declared.isValid() || declared.width() <= 0 || declared.height() <= 0) {
+        qWarning().noquote() << "[linux-snow] Ignoring texture with invalid dimensions:" << path;
+        return {};
+    }
+    if (declared.width() > kMaxTextureDimension ||
+        declared.height() > kMaxTextureDimension ||
+        static_cast<qint64>(declared.width()) * static_cast<qint64>(declared.height()) >
+            kMaxTexturePixels) {
+        qWarning().noquote()
+            << "[linux-snow] Ignoring oversized texture:" << path
+            << QStringLiteral("(%1x%2 exceeds %3px side or %4M pixel limit)")
+                   .arg(declared.width())
+                   .arg(declared.height())
+                   .arg(kMaxTextureDimension)
+                   .arg(kMaxTexturePixels / (1024LL * 1024LL));
+        return {};
+    }
+    QImage img = reader.read();
+    if (img.isNull()) {
+        return {};
+    }
+    if (img.width() > kMaxTextureDimension || img.height() > kMaxTextureDimension ||
+        static_cast<qint64>(img.width()) * static_cast<qint64>(img.height()) > kMaxTexturePixels) {
+        qWarning().noquote()
+            << "[linux-snow] Ignoring decoded texture that exceeds size limits:" << path;
+        return {};
+    }
+    return img.convertToFormat(QImage::Format_RGBA8888);
+}
+
+} // namespace
 
 TextureManager::TextureManager()
 {
@@ -49,9 +99,9 @@ QImage TextureManager::loadRgbaPng(const QString &filename) const
     for (const QString &dir : candidateAssetDirs()) {
         const QString path = QDir(dir).filePath(filename);
         if (QFileInfo::exists(path)) {
-            QImage img(path);
+            QImage img = loadBoundedRgbaImage(path);
             if (!img.isNull()) {
-                return img.convertToFormat(QImage::Format_RGBA8888);
+                return img;
             }
         }
     }
@@ -101,9 +151,9 @@ void TextureManager::reload()
                 if (cols < 1 || rows < 1 || cols > 16 || rows > 16 || cols * rows > 64) {
                     continue;
                 }
-                QImage img(dir.filePath(fn));
+                QImage img = loadBoundedRgbaImage(dir.filePath(fn));
                 if (!img.isNull() && img.width() >= cols && img.height() >= rows) {
-                    m_snowflakesImage = img.convertToFormat(QImage::Format_RGBA8888);
+                    m_snowflakesImage = img;
                     m_snowflakeCols = cols;
                     m_snowflakeRows = rows;
                     break;

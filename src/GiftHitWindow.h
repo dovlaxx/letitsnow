@@ -30,5 +30,6 @@ private:
 
     QPointer<QScreen> m_targetScreen;
     QRect m_lastRect;
+    bool m_layerBottom = false;
     std::function<void(const QPointF &)> m_onClick;
 };

@@ -229,9 +229,11 @@ void OverlayWindow::bindScreenSignals(QScreen *scr)
 
 void OverlayWindow::updateAccentFlag()
 {
-    m_useCustomAccent =
-        m_config.accentColorSync ||
-        m_config.customAccentColor.compare(QStringLiteral("#3daee9"), Qt::CaseInsensitive) != 0;
+    // Custom accent is in use whenever Plasma accent sync is on or the configured custom
+    // color is valid. Comparing against the fallback hex (#3daee9) treated an explicitly
+    // chosen #3daee9 as "no accent" even though currentAccentColor() returns it.
+    const QColor custom(m_config.customAccentColor);
+    m_useCustomAccent = m_config.accentColorSync || custom.isValid();
 }
 
 void OverlayWindow::setDBusBridge(DBusBridge *bridge)
@@ -252,6 +254,9 @@ void OverlayWindow::setKWinButtonLayout(const KWinButtonLayout &layout)
     }
 }
 
+// Must only be called before the platform window/surface exists (constructor or after
+// QWindow::destroy() in recreateLayerSurfaceForLayerChange): layer-shell only accepts
+// set_layer before the initial surface commit.
 void OverlayWindow::configureLayerShell()
 {
     LayerShellQt::Window *layerWin = LayerShellQt::Window::get(this);
@@ -284,6 +289,53 @@ void OverlayWindow::configureLayerShell()
 #endif
 }
 
+void OverlayWindow::recreateLayerSurfaceForLayerChange()
+{
+    if (!handle()) {
+        // Not created yet: just store the new layer/shell properties; they are applied when
+        // the platform window is created.
+        configureLayerShell();
+        return;
+    }
+
+    const bool wasVisible = isVisible();
+    // Reconcile GPU compute simulation state back to the CPU before the native surface is
+    // recreated. The compute backend is rebuilt lazily by paintGL (m_computeDirty) against
+    // the replacement surface.
+    if (m_useComputePath && m_computeBackend) {
+        if (context() && context()->isValid()) {
+            if (QOpenGLContext::currentContext() != context()) {
+                makeCurrent();
+            }
+            if (QOpenGLContext::currentContext() == context()) {
+                abandonComputeBackend(true);
+                m_computeDirty = true;
+            }
+        } else {
+            m_computeBackend.reset();
+            m_useComputePath = false;
+            m_simulation.setComputeMode(false);
+            m_computeDirty = true;
+        }
+    }
+    if (wasVisible) {
+        hide();
+    }
+    // Destroying the platform window emits SurfaceAboutToBeDestroyed so LayerShellQt drops
+    // the old zwlr_layer_surface; properties are set before create() so the replacement
+    // layer surface is born on the new layer.
+    destroy();
+    configureLayerShell();
+    create();
+    setMask(QRegion());
+    if (wasVisible) {
+        show();
+        if (!m_paused && !m_suppressed) {
+            requestUpdate();
+        }
+    }
+}
+
 void OverlayWindow::onScreenGeometryChanged(const QRect &geometry)
 {
     setGeometry(geometry);
@@ -298,6 +350,8 @@ void OverlayWindow::onScreenGeometryChanged(const QRect &geometry)
 
 void OverlayWindow::applyConfig(const SnowConfig &config)
 {
+    m_lastEffectiveConfig = config;
+    m_hasLastEffectiveConfig = true;
     const bool accentChanged = (m_config.accentColorSync != config.accentColorSync ||
                                 m_config.customAccentColor != config.customAccentColor);
     const bool prevBehind = effectiveBehindWindows();
@@ -348,14 +402,10 @@ void OverlayWindow::applyConfig(const SnowConfig &config)
     }
     if (layerChanged) {
         const bool behind = effectiveBehindWindows();
-        if (auto *layerWin = LayerShellQt::Window::get(this)) {
-            layerWin->setLayer(behind
-                                   ? LayerShellQt::Window::LayerBottom
-                                   : LayerShellQt::Window::LayerOverlay);
-        }
         if (m_giftHitWindow) {
             m_giftHitWindow->setLayerBottom(behind);
         }
+        recreateLayerSurfaceForLayerChange();
     }
     if (computeChanged) {
         m_computeDirty = true;
@@ -368,7 +418,7 @@ void OverlayWindow::applyConfig(const SnowConfig &config)
     }
     updateSnowballCatcher();
     if (accentChanged && m_glInitialized) {
-        m_staticBaked = false;
+        invalidateStaticBake();
     }
     if ((computeChanged || layerChanged || decorChanged || accentChanged) && !m_suppressed && isVisible()) {
         update();
@@ -389,6 +439,15 @@ void OverlayWindow::applyConfig(const SnowConfig &config)
     if (m_paused && !m_suppressed && isVisible()) {
         update();
     }
+}
+
+bool OverlayWindow::applyEffectiveConfig(const SnowConfig &config)
+{
+    if (m_hasLastEffectiveConfig && m_lastEffectiveConfig == config) {
+        return false;
+    }
+    applyConfig(config);
+    return true;
 }
 
 void OverlayWindow::setPowerProfile(float densityScale, int fpsCap)
@@ -515,7 +574,7 @@ void OverlayWindow::setAccentColor(const QColor &color)
                             static_cast<float>(color.greenF()),
                             static_cast<float>(color.blueF()));
     if ((nextRgb - m_accentRgb).lengthSquared() > 1e-4f && m_glInitialized) {
-        m_staticBaked = false;
+        invalidateStaticBake();
     }
     m_accentRgb = nextRgb;
     if (m_paused && !m_suppressed && isVisible()) {
@@ -663,6 +722,15 @@ void OverlayWindow::setSnowballArmed(bool armed)
     updateSnowballCatcher();
 }
 
+void OverlayWindow::setSnowballPointerPresent(bool present)
+{
+    if (m_snowballPointerPresent == present) {
+        return;
+    }
+    m_snowballPointerPresent = present;
+    updateSnowballCatcher();
+}
+
 void OverlayWindow::throwSnowball(const SnowballLaunch &launch)
 {
     if (!m_config.snowballEnabled || m_paused || m_suppressed) {
@@ -688,7 +756,9 @@ bool OverlayWindow::event(QEvent *e)
 void OverlayWindow::showEvent(QShowEvent *event)
 {
     QOpenGLWindow::showEvent(event);
-    configureLayerShell();
+    // Layer-shell properties are configured before create()/surface creation; configuring
+    // them again from showEvent would send set_layer on an already-mapped surface, which the
+    // protocol only permits before the initial commit.
     bindScreenSignals(activeScreen());
     setMask(QRegion());
     // GiftHitWindow is created lazily on first hover in updateGiftHitWindow().
@@ -857,6 +927,13 @@ void OverlayWindow::initializeGL()
         return;
     }
 
+    // Hook context destruction as soon as the context is current so any partially created
+    // programs/buffers/textures are released on every failure path and on context teardown.
+    disconnect(m_glContextDestroyConn);
+    m_glContextDestroyConn =
+        connect(context(), &QOpenGLContext::aboutToBeDestroyed,
+                this, &OverlayWindow::destroyGLResources, Qt::DirectConnection);
+
     const QSurfaceFormat actualFormat = context()->format();
     if (actualFormat.majorVersion() > 0 &&
         (actualFormat.majorVersion() < 3 ||
@@ -864,13 +941,16 @@ void OverlayWindow::initializeGL()
         reportGlFailure(QStringLiteral("OpenGL 3.3 Core is required, but the context is %1.%2")
                             .arg(actualFormat.majorVersion())
                             .arg(actualFormat.minorVersion()));
+        destroyGLResources();
         return;
     }
 
     if (!initializeOpenGLFunctions()) {
         reportGlFailure(QStringLiteral("Failed to resolve OpenGL 3.3 Core functions"));
+        destroyGLResources();
         return;
     }
+    m_glFunctionsReady = true;
 
     m_snowProgram = compileProgram(":/shaders/snow.vert", ":/shaders/snow.frag");
     m_accumProgram = compileProgram(":/shaders/accumulation.vert", ":/shaders/accumulation.frag");
@@ -909,6 +989,7 @@ void OverlayWindow::initializeGL()
     if (!failedShaders.isEmpty()) {
         reportGlFailure(QStringLiteral("Required shader compilation failed: %1")
                             .arg(failedShaders.join(QStringLiteral(", "))));
+        destroyGLResources();
         return;
     }
 
@@ -1008,11 +1089,13 @@ void OverlayWindow::initializeGL()
     uploadTextures();
     bakeStaticOverlayTextures();
     m_glInitialized = true;
+}
 
-    if (context()) {
-        connect(context(), &QOpenGLContext::aboutToBeDestroyed,
-                this, &OverlayWindow::destroyGLResources, Qt::DirectConnection);
-    }
+void OverlayWindow::invalidateStaticBake()
+{
+    m_treeBaked = false;
+    m_lightsWireBaked = false;
+    m_staticBakeAttempted = false;
 }
 
 void OverlayWindow::bakeStaticOverlayTextures()
@@ -1020,6 +1103,9 @@ void OverlayWindow::bakeStaticOverlayTextures()
     if (!m_treeProgram || !m_lightsProgram || m_simpleVao == 0) {
         return;
     }
+    m_staticBakeAttempted = true;
+    m_treeBaked = false;
+    m_lightsWireBaked = false;
 
     GLint prevFbo = 0;
     GLint prevViewport[4] = {0, 0, 1, 1};
@@ -1082,6 +1168,10 @@ void OverlayWindow::bakeStaticOverlayTextures()
         glDrawArrays(GL_TRIANGLES, 0, 6);
         glBindVertexArray(0);
         m_treeProgram->release();
+        m_treeBaked = true;
+    } else {
+        glDeleteTextures(1, &m_treeBakeTex);
+        m_treeBakeTex = 0;
     }
 
     // 2. Bake seamless festoon wire + bulb sockets (one 108x26 period at 2x supersampling)
@@ -1223,7 +1313,10 @@ void OverlayWindow::bakeStaticOverlayTextures()
         glDrawArrays(GL_TRIANGLES, 0, 6);
         glBindVertexArray(0);
         m_lightsProgram->release();
-        m_staticBaked = true;
+        m_lightsWireBaked = true;
+    } else {
+        glDeleteTextures(1, &m_lightsWireTex);
+        m_lightsWireTex = 0;
     }
 
     glBindFramebuffer(GL_FRAMEBUFFER, static_cast<GLuint>(prevFbo));
@@ -1553,11 +1646,24 @@ void OverlayWindow::drawCpuInstances(const std::vector<SnowInstanceData> &instan
         m_lastDrawnRingIdx = drawSlot;
     }
 
-    drawSnowInstancedPass(viewW, viewH,
-                          m_uploadedCounts[static_cast<size_t>(drawSlot)],
-                          m_snowVaos[static_cast<size_t>(drawSlot)],
-                          minDepth,
-                          maxDepth);
+    const int drawCount = m_uploadedCounts[static_cast<size_t>(drawSlot)];
+    const GLuint drawVao = m_snowVaos[static_cast<size_t>(drawSlot)];
+    // Draw back-to-front in depth bands so alpha blending follows parallax depth order
+    // instead of particle index order. Shader uDepthRange culls each band's instances.
+    static constexpr std::array<std::pair<float, float>, 4> kDepthBands = {{
+        {-10.0f, -0.5f},  // sparkles / confetti composite depths
+        {-0.5f, 0.30f},   // far background layer
+        {0.30f, 0.62f},   // mid layers
+        {0.62f, 10.0f},   // near foreground layers
+    }};
+    for (const auto &[bandMin, bandMax] : kDepthBands) {
+        const float lo = std::max(minDepth, bandMin);
+        const float hi = std::min(maxDepth, bandMax);
+        if (lo >= hi) {
+            continue;
+        }
+        drawSnowInstancedPass(viewW, viewH, drawCount, drawVao, lo, hi);
+    }
 }
 
 void OverlayWindow::drawAccumulationPass(float viewW, float viewH, int surfCount, GLuint heightTex, int heightTexWidth)
@@ -1644,6 +1750,7 @@ void OverlayWindow::drawAccumulationPass(float viewW, float viewH, int surfCount
 
     glBindVertexArray(m_accumVao);
     glDrawArraysInstanced(GL_TRIANGLES, 0, 6, static_cast<GLsizei>(activeCount));
+    glBindTexture(GL_TEXTURE_2D, 0);
     glBindVertexArray(0);
     m_accumProgram->release();
 }
@@ -1721,6 +1828,7 @@ void OverlayWindow::drawSleighPass(float viewW, float viewH)
 
     glBindVertexArray(m_simpleVao);
     glDrawArrays(GL_TRIANGLES, 0, 6);
+    glBindTexture(GL_TEXTURE_2D, 0);
     glBindVertexArray(0);
     m_spriteProgram->release();
 }
@@ -1754,20 +1862,21 @@ void OverlayWindow::drawTreePass(float viewW, float viewH, float windBias)
     m_treeProgram->setUniformValue("uSize", QVector2D(baseW, baseH));
     m_treeProgram->setUniformValue("uFlipX", 1.0f);
     m_treeProgram->setUniformValue("uHasTreeTex", hasTex ? 1 : 0);
-    m_treeProgram->setUniformValue("uRenderPass", (!hasTex && m_staticBaked && m_treeBakeTex) ? 2 : 0);
+    m_treeProgram->setUniformValue("uRenderPass", (!hasTex && m_treeBaked && m_treeBakeTex) ? 2 : 0);
     m_treeProgram->setUniformValue("uWindBias", m_config.treeWindEnabled ? windBias : 0.0f);
 
     if (hasTex) {
         glActiveTexture(GL_TEXTURE0);
         glBindTexture(GL_TEXTURE_2D, m_treeTex);
         m_treeProgram->setUniformValue("uTreeTex", 0);
-    } else if (m_staticBaked && m_treeBakeTex) {
+    } else if (m_treeBaked && m_treeBakeTex) {
         glActiveTexture(GL_TEXTURE0);
         glBindTexture(GL_TEXTURE_2D, m_treeBakeTex);
         m_treeProgram->setUniformValue("uTreeTex", 0);
     }
 
     glDrawArrays(GL_TRIANGLES, 0, 6);
+    glBindTexture(GL_TEXTURE_2D, 0);
 }
 
 void OverlayWindow::drawSnowmanPass(float viewW, float viewH, float windBias)
@@ -2042,27 +2151,57 @@ int OverlayWindow::updateGiftHitWindow()
     return hoveredIdx;
 }
 
+float OverlayWindow::snowballWindXAt(float localY) const
+{
+    // Mirrors SnowSimulation::updateSnowballs(): windX = sampleWindAt(y, timeWindBase) * 0.85.
+    const float t = m_simulation.shaderTime();
+    const float timeWindBase = m_simulation.currentTimeWindBase();
+    const float verticalWave = 11.0f * std::sin(t * 0.28f + localY * 0.0038f);
+    return (timeWindBase + verticalWave) * m_simulation.effectiveWindStrength() * 0.85f;
+}
+
 void OverlayWindow::ensureSnowballCatcher()
 {
     if (!m_snowballCatcher) {
         m_snowballCatcher = std::make_unique<SnowballCatcherWindow>(
             activeScreen(),
             [this](const QPointF &pos) {
+                if (m_snowballCatcher) {
+                    m_snowballCatcher->setWindSpeed(
+                        snowballWindXAt(static_cast<float>(pos.y())));
+                }
                 Q_EMIT snowballGesturePressed(pos, QSizeF(width(), height()));
             },
-            [this](const QPointF &pos) { Q_EMIT snowballGestureMoved(pos); },
+            [this](const QPointF &pos) {
+                if (m_snowballCatcher) {
+                    m_snowballCatcher->setWindSpeed(
+                        snowballWindXAt(static_cast<float>(pos.y())));
+                }
+                Q_EMIT snowballGestureMoved(pos);
+            },
             [this](const QPointF &pos) { Q_EMIT snowballGestureReleased(pos); },
-            [this]() { Q_EMIT snowballGestureRightClicked(); });
+            [this]() { Q_EMIT snowballGestureRightClicked(); },
+            [this]() { Q_EMIT snowballGestureCancelled(); });
     }
     m_snowballCatcher->setThrowSpeed(m_config.snowballThrowSpeed);
+    m_snowballCatcher->setSnowballScale(m_config.snowballScale);
+    m_snowballCatcher->setWindSpeed(snowballWindXAt(static_cast<float>(height()) * 0.6f));
 }
 
 void OverlayWindow::updateSnowballCatcher()
 {
+    // Keep preview parameters in sync with the live launcher even while the catcher is
+    // hidden, so config edits applied while armed take effect immediately.
+    if (m_snowballCatcher) {
+        m_snowballCatcher->setThrowSpeed(m_config.snowballThrowSpeed);
+        m_snowballCatcher->setSnowballScale(m_config.snowballScale);
+        m_snowballCatcher->setWindSpeed(snowballWindXAt(static_cast<float>(height()) * 0.6f));
+    }
     static const bool kIsOffscreen =
         QGuiApplication::platformName().contains(QStringLiteral("offscreen"));
     const bool active = m_snowballArmed && m_config.snowballEnabled && !m_paused &&
-                        !m_suppressed && isVisible() && !kIsOffscreen;
+                        !m_suppressed && isVisible() && !kIsOffscreen &&
+                        m_snowballPointerPresent;
     if (!active) {
         if (m_snowballCatcher) {
             m_snowballCatcher->setActive(false);
@@ -2100,7 +2239,7 @@ void OverlayWindow::drawAllLightsEdges(float viewW, float viewH, bool drawMonito
     m_lightsProgram->setUniformValue("uViewportSize", QVector2D(viewW, viewH));
     m_lightsProgram->setUniformValue("uFlipX", 1.0f);
     m_lightsProgram->setUniformValue("uHasLightsTex", hasTex ? 1 : 0);
-    m_lightsProgram->setUniformValue("uRenderPass", (!hasTex && m_staticBaked && m_lightsWireTex) ? 2 : 0);
+    m_lightsProgram->setUniformValue("uRenderPass", (!hasTex && m_lightsWireBaked && m_lightsWireTex) ? 2 : 0);
     m_lightsProgram->setUniformValue("uTileWidth", tileW);
     m_lightsProgram->setUniformValue("uOriginPx", 0.0f);
     m_lightsProgram->setUniformValue("uGarlandClip", QVector4D(0.0f, 0.0f, 0.0f, 0.0f));
@@ -2118,7 +2257,7 @@ void OverlayWindow::drawAllLightsEdges(float viewW, float viewH, bool drawMonito
         glActiveTexture(GL_TEXTURE0);
         glBindTexture(GL_TEXTURE_2D, m_lightsTex);
         m_lightsProgram->setUniformValue("uLightsTex", 0);
-    } else if (m_staticBaked && m_lightsWireTex) {
+    } else if (m_lightsWireBaked && m_lightsWireTex) {
         glActiveTexture(GL_TEXTURE0);
         glBindTexture(GL_TEXTURE_2D, m_lightsWireTex);
         m_lightsProgram->setUniformValue("uLightsTex", 0);
@@ -2246,6 +2385,7 @@ void OverlayWindow::drawAllLightsEdges(float viewW, float viewH, bool drawMonito
         }
     }
 
+    glBindTexture(GL_TEXTURE_2D, 0);
     glBindVertexArray(0);
     m_lightsProgram->release();
 }
@@ -2284,6 +2424,15 @@ void OverlayWindow::paintGL()
 
     if (!m_glInitialized || !isValid()) {
         return;
+    }
+
+    // Cheap viewport guard: compositor scale changes can occur without resizeGL(), so set
+    // it from the current logical size and device pixel ratio on every paint.
+    {
+        const qreal dpr = devicePixelRatio();
+        const int fbW = std::max(1, qRound(static_cast<qreal>(width()) * dpr));
+        const int fbH = std::max(1, qRound(static_cast<qreal>(height()) * dpr));
+        glViewport(0, 0, fbW, fbH);
     }
 
     const bool perfDbg = m_config.perfDebugEnabled;
@@ -2422,8 +2571,7 @@ void OverlayWindow::paintGL()
     const float decorationDetail =
         std::clamp(m_weatherModifiers.decorationDetailScale, 0.1f, 1.0f);
     const bool allowActiveWinLights =
-        m_config.activeWindowLightsEnabled && (effectiveMonitorOverride().decorationsMode != 2) &&
-        decorationDetail >= 0.75f;
+        m_config.activeWindowLightsEnabled && drawDecorHere && decorationDetail >= 0.75f;
     bool hasVisibleActiveWin = false;
     if (allowActiveWinLights) {
         const float stripH = 38.0f * std::clamp(m_config.lightsScale, 0.5f, 2.0f);
@@ -2446,16 +2594,18 @@ void OverlayWindow::paintGL()
     } else if (m_paused || dt <= 0.0f) {
         m_activeLightsFade = targetLightsFade;
     }
-    if ((drawDecorHere || allowActiveWinLights) && !m_staticBaked) {
+    if (!m_staticBakeAttempted && (drawDecorHere || allowActiveWinLights)) {
         const bool needTreeBake =
             drawDecorHere &&
             m_config.treeEnabled &&
-            !(m_treeTex != 0 && m_textureManager && m_textureManager->hasTreeImage());
+            !(m_treeTex != 0 && m_textureManager && m_textureManager->hasTreeImage()) &&
+            !m_treeBaked;
         const bool needLightsBake =
             ((drawDecorHere &&
               (m_config.lightsTop || m_config.lightsBottom || m_config.lightsLeft || m_config.lightsRight)) ||
              allowActiveWinLights) &&
-            !(m_lightsTex != 0 && m_textureManager && m_textureManager->hasLightsImage());
+            !(m_lightsTex != 0 && m_textureManager && m_textureManager->hasLightsImage()) &&
+            !m_lightsWireBaked;
         if (needTreeBake || needLightsBake) {
             bakeStaticOverlayTextures();
         }
@@ -3063,83 +3213,126 @@ void OverlayWindow::paintGL()
 
 void OverlayWindow::destroyGLResources()
 {
-    if (!m_glInitialized || !context() || !context()->isValid()) {
+    if (!m_glInitialized && !m_glFunctionsReady) {
         return;
+    }
+    const bool hasContext = context() && context()->isValid();
+    const bool wasCurrent = hasContext && QOpenGLContext::currentContext() == context();
+    bool current = false;
+    if (hasContext) {
+        if (!wasCurrent) {
+            makeCurrent();
+        }
+        current = (QOpenGLContext::currentContext() == context());
+    }
+    const bool canDelete = current && m_glFunctionsReady;
+
+    if (canDelete) {
+        if (m_snowTex) { glDeleteTextures(1, &m_snowTex); m_snowTex = 0; }
+        m_snowLayerCount = 0;
+        if (m_lightsTex) { glDeleteTextures(1, &m_lightsTex); m_lightsTex = 0; }
+        if (m_sleighTex) { glDeleteTextures(1, &m_sleighTex); m_sleighTex = 0; }
+        if (m_treeTex) { glDeleteTextures(1, &m_treeTex); m_treeTex = 0; }
+        if (m_treeBakeTex) { glDeleteTextures(1, &m_treeBakeTex); m_treeBakeTex = 0; }
+        if (m_lightsWireTex) { glDeleteTextures(1, &m_lightsWireTex); m_lightsWireTex = 0; }
+        if (m_heightTex) {
+            glDeleteTextures(1, &m_heightTex);
+            m_heightTex = 0;
+        }
+        if (m_computeHeightTex) {
+            glDeleteTextures(1, &m_computeHeightTex);
+            m_computeHeightTex = 0;
+        }
+        if (m_computeBackend) {
+            m_computeBackend->readbackToSimulation(m_simulation);
+            m_computeBackend->destroy();
+            m_computeBackend.reset();
+        }
+        for (int i = 0; i < kVboRingSize; ++i) {
+            const size_t idx = static_cast<size_t>(i);
+            if (m_instanceVbos[idx]) { glDeleteBuffers(1, &m_instanceVbos[idx]); m_instanceVbos[idx] = 0; }
+            if (m_snowVaos[idx]) { glDeleteVertexArrays(1, &m_snowVaos[idx]); m_snowVaos[idx] = 0; }
+        }
+        if (m_quadVbo) { glDeleteBuffers(1, &m_quadVbo); m_quadVbo = 0; }
+        if (m_clumpVbo) { glDeleteBuffers(1, &m_clumpVbo); m_clumpVbo = 0; }
+        if (m_clumpVao) { glDeleteVertexArrays(1, &m_clumpVao); m_clumpVao = 0; }
+        if (m_accumInstanceVbo) { glDeleteBuffers(1, &m_accumInstanceVbo); m_accumInstanceVbo = 0; }
+        if (m_accumVao) { glDeleteVertexArrays(1, &m_accumVao); m_accumVao = 0; }
+        if (m_simpleVao) { glDeleteVertexArrays(1, &m_simpleVao); m_simpleVao = 0; }
+        if (m_gpuQueries[0] != 0) {
+            glDeleteQueries(kGpuQueryRingSize, m_gpuQueries.data());
+            m_gpuQueries.fill(0);
+        }
+        m_snowProgram.reset();
+        m_accumProgram.reset();
+        m_spriteProgram.reset();
+        m_lightsProgram.reset();
+        m_treeProgram.reset();
+        m_frostProgram.reset();
+        m_iciclesProgram.reset();
+        m_giftProgram.reset();
+    } else {
+        // No usable context/functions (failed init or destroyed context): drop C++ wrappers
+        // and zero the handles without issuing GL calls.
+        m_snowTex = 0;
+        m_lightsTex = 0;
+        m_sleighTex = 0;
+        m_treeTex = 0;
+        m_treeBakeTex = 0;
+        m_lightsWireTex = 0;
+        m_heightTex = 0;
+        m_computeHeightTex = 0;
+        m_quadVbo = 0;
+        m_clumpVbo = 0;
+        m_clumpVao = 0;
+        m_accumInstanceVbo = 0;
+        m_accumVao = 0;
+        m_simpleVao = 0;
+        m_snowVaos.fill(0);
+        m_instanceVbos.fill(0);
+        m_gpuQueries.fill(0);
+        m_computeBackend.reset();
+        m_snowProgram.reset();
+        m_accumProgram.reset();
+        m_spriteProgram.reset();
+        m_lightsProgram.reset();
+        m_treeProgram.reset();
+        m_frostProgram.reset();
+        m_iciclesProgram.reset();
+        m_giftProgram.reset();
     }
 
-    makeCurrent();
-    if (QOpenGLContext::currentContext() != context()) {
-        m_glInitialized = false;
-        return;
-    }
-    if (m_snowTex) { glDeleteTextures(1, &m_snowTex); m_snowTex = 0; }
     m_snowLayerCount = 0;
-    if (m_lightsTex) { glDeleteTextures(1, &m_lightsTex); m_lightsTex = 0; }
-    if (m_sleighTex) { glDeleteTextures(1, &m_sleighTex); m_sleighTex = 0; }
-    if (m_treeTex) { glDeleteTextures(1, &m_treeTex); m_treeTex = 0; }
-    if (m_treeBakeTex) { glDeleteTextures(1, &m_treeBakeTex); m_treeBakeTex = 0; }
-    if (m_lightsWireTex) { glDeleteTextures(1, &m_lightsWireTex); m_lightsWireTex = 0; }
-    m_staticBaked = false;
+    m_treeBaked = false;
+    m_lightsWireBaked = false;
+    m_staticBakeAttempted = false;
     m_shadersWarmedUp = false;
-    if (m_heightTex) {
-        glDeleteTextures(1, &m_heightTex);
-        m_heightTex = 0;
-    }
-    if (m_computeHeightTex) {
-        glDeleteTextures(1, &m_computeHeightTex);
-        m_computeHeightTex = 0;
-    }
     m_computeHeightTexWidth = 0;
     m_heightTexWidth = 0;
     m_lastSurfaceLayoutRevision = 0;
     m_lastVisibilityRevision = 0;
     m_uploadedRowRevisions.fill(0);
     m_lastAccumSurfCount = 0;
-
-    if (m_computeBackend) {
-        m_computeBackend->readbackToSimulation(m_simulation);
-        m_computeBackend->destroy();
-        m_computeBackend.reset();
-    }
-    m_useComputePath = false;
-    m_simulation.setComputeMode(false);
-
     for (int i = 0; i < kVboRingSize; ++i) {
         const size_t idx = static_cast<size_t>(i);
-        if (m_instanceVbos[idx]) { glDeleteBuffers(1, &m_instanceVbos[idx]); m_instanceVbos[idx] = 0; }
-        if (m_snowVaos[idx]) { glDeleteVertexArrays(1, &m_snowVaos[idx]); m_snowVaos[idx] = 0; }
         m_instanceVboCapacities[idx] = 0;
         m_uploadedCounts[idx] = 0;
     }
-    if (m_quadVbo) { glDeleteBuffers(1, &m_quadVbo); m_quadVbo = 0; }
-    if (m_clumpVbo) { glDeleteBuffers(1, &m_clumpVbo); m_clumpVbo = 0; }
-    if (m_clumpVao) { glDeleteVertexArrays(1, &m_clumpVao); m_clumpVao = 0; }
-    if (m_accumInstanceVbo) { glDeleteBuffers(1, &m_accumInstanceVbo); m_accumInstanceVbo = 0; }
     m_accumInstanceVboCap = 0;
-    if (m_accumVao) { glDeleteVertexArrays(1, &m_accumVao); m_accumVao = 0; }
-    if (m_simpleVao) { glDeleteVertexArrays(1, &m_simpleVao); m_simpleVao = 0; }
-    if (m_gpuQueries[0] != 0) {
-        glDeleteQueries(kGpuQueryRingSize, m_gpuQueries.data());
-        m_gpuQueries.fill(0);
-    }
+    m_useComputePath = false;
+    m_simulation.setComputeMode(false);
     m_gpuQueryActive.fill(false);
     m_gpuQueryWriteIdx = 0;
     m_gpuTimerChecked = false;
     m_gpuTimerSupported = false;
     m_lastCpuWorkMs = 0.0f;
     m_lastGpuWorkMs = 0.0f;
-
-    m_snowProgram.reset();
-    m_accumProgram.reset();
-    m_spriteProgram.reset();
-    m_lightsProgram.reset();
-    m_treeProgram.reset();
-    m_frostProgram.reset();
-    m_iciclesProgram.reset();
-    m_giftProgram.reset();
-
-    doneCurrent();
     m_glInitialized = false;
+    m_glFunctionsReady = false;
+
+    if (current && !wasCurrent) {
+        doneCurrent();
+    }
 }
 
 void OverlayWindow::abandonComputeBackend(bool readbackSimulation)

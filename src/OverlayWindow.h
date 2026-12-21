@@ -48,6 +48,10 @@ public:
     void setAudioReactiveMonitor(const AudioReactiveMonitor *monitor);
     void setKWinButtonLayout(const KWinButtonLayout &layout);
     void applyConfig(const SnowConfig &config);
+    // Applies the effective config only when it differs from the last one applied to this
+    // overlay (returns false on a cache hit). Used by AppController to avoid duplicate
+    // applyConfig work on config changes and monitor hotplug.
+    bool applyEffectiveConfig(const SnowConfig &config);
     void setPowerProfile(float densityScale, int fpsCap);
     void setIdleThrottleActive(bool active);
     void setRealWeatherModifiers(const WeatherModifiers &modifiers);
@@ -66,6 +70,9 @@ public:
     void clearAccumulation();
     void reloadTextures();
     void setSnowballArmed(bool armed);
+    // Multi-monitor catcher targeting: only the overlay whose screen contains the pointer
+    // activates its input-blocking catcher while snowball mode is armed.
+    void setSnowballPointerPresent(bool present);
     void throwSnowball(const SnowballLaunch &launch);
 
 Q_SIGNALS:
@@ -79,6 +86,7 @@ Q_SIGNALS:
     void snowballGesturePressed(const QPointF &localPos, const QSizeF &viewSize);
     void snowballGestureMoved(const QPointF &localPos);
     void snowballGestureReleased(const QPointF &localPos);
+    void snowballGestureCancelled();
     void snowballGestureRightClicked();
 
 protected:
@@ -104,9 +112,12 @@ private:
     void updateAccentFlag();
     void scheduleNextFrameInternal(qint64 nowNs, bool fromSwap);
     void configureLayerShell();
+    void recreateLayerSurfaceForLayerChange();
     void ensureGiftHitWindow();
     void ensureSnowballCatcher();
     void updateSnowballCatcher();
+    float snowballWindXAt(float localY) const;
+    void invalidateStaticBake();
     void bakeStaticOverlayTextures();
     void uploadTextures();
     void uploadAccumulationTexture();
@@ -175,11 +186,15 @@ private:
     bool m_suppressed = false;
     bool m_inPaintGL = false;
     bool m_glInitialized = false;
+    bool m_glFunctionsReady = false;
     bool m_glContextFailed = false;
     bool m_glFailureReported = false;
+    QMetaObject::Connection m_glContextDestroyConn;
     bool m_texturesDirty = true;
     bool m_firstPaintLogged = false;
     bool m_useCustomAccent = false;
+    bool m_hasLastEffectiveConfig = false;
+    SnowConfig m_lastEffectiveConfig;
     int m_targetFpsCap = 0; // 0 = native refresh rate
     FpsCapRamp m_fpsCapRamp;
     float m_nightBrightness = 1.0f;
@@ -224,6 +239,7 @@ private:
     std::unique_ptr<GiftHitWindow> m_giftHitWindow;
     std::unique_ptr<SnowballCatcherWindow> m_snowballCatcher;
     bool m_snowballArmed = false;
+    bool m_snowballPointerPresent = true;
     // Compute path owns its immutable height texture separately from the CPU streaming texture.
     GLuint m_computeHeightTex = 0;
     int m_computeHeightTexWidth = 0;
@@ -268,7 +284,9 @@ private:
     GLuint m_treeTex = 0;
     GLuint m_treeBakeTex = 0;
     GLuint m_lightsWireTex = 0;
-    bool m_staticBaked = false;
+    bool m_treeBaked = false;
+    bool m_lightsWireBaked = false;
+    bool m_staticBakeAttempted = false;
     bool m_shadersWarmedUp = false;
     GLuint m_heightTex = 0;
     int m_heightTexWidth = 0;
