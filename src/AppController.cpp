@@ -4,10 +4,12 @@
 #include <QApplication>
 #include <QDBusConnection>
 #include <QDBusConnectionInterface>
+#include <QDBusInterface>
 #include <QDBusMessage>
 #include <QDBusPendingCall>
 #include <QDBusPendingCallWatcher>
 #include <QDBusPendingReply>
+#include <QDBusServiceWatcher>
 #include <QDBusVariant>
 #include <QCoreApplication>
 #include <QDebug>
@@ -17,6 +19,7 @@
 #include <QSaveFile>
 #include <QGuiApplication>
 #include <QRegularExpression>
+#include <QStandardPaths>
 #include <QStringList>
 #include <algorithm>
 #include <chrono>
@@ -247,8 +250,16 @@ void AppController::start(bool startPaused,
         return parts.join(QStringLiteral("\n"));
     });
     m_dbusBridge.setDiagnosticsProvider([this]() { return buildDiagnosticsReport(); });
-    if (!testIsolationRequested()) {
-        m_dbusBridge.registerService();
+    m_dbusBridge.setPresetHandler([this](const QString &name) { return applyPresetByName(name); });
+    if (!testIsolationRequested() || m_registerServiceOverride) {
+        m_registerServiceAttempted = true;
+        const bool registered =
+            m_registerServiceOverride ? m_registerServiceOverride() : m_dbusBridge.registerService();
+        m_dbusServiceRegistered = registered;
+        if (!registered) {
+            qWarning().noquote()
+                << "[linux-snow] D-Bus service registration failed; continuing without D-Bus control/KWin telemetry bridge.";
+        }
     }
 
     connect(&m_dbusBridge, &DBusBridge::cursorMoved, this, [this](const QPointF &pos) {
@@ -272,6 +283,8 @@ void AppController::start(bool startPaused,
 
     connect(&m_dbusBridge, &DBusBridge::activeWindowRectChanged,
             this, &AppController::onActiveWindowRectChanged);
+    connect(&m_dbusBridge, &DBusBridge::fullscreenWindowsChanged,
+            this, &AppController::onFullscreenWindowsChanged);
 
     connect(&m_dbusBridge, &DBusBridge::bridgeConnectedChanged, this, [this](bool connected) {
         if (m_settingsDialog) {
@@ -337,6 +350,7 @@ void AppController::start(bool startPaused,
 
     setupPowerAndGameModeMonitors();
     if (!testIsolationRequested()) {
+        setupKWinServiceWatcher();
         ensureKWinBridgeLoaded();
         QDBusConnection bus = QDBusConnection::sessionBus();
         const bool hasKWin = bus.isConnected() && bus.interface() &&
@@ -444,6 +458,47 @@ void AppController::start(bool startPaused,
     });
 }
 
+void AppController::setupKWinServiceWatcher()
+{
+    if (m_kwinServiceWatcher) {
+        return;
+    }
+    QDBusConnection bus = QDBusConnection::sessionBus();
+    if (!bus.isConnected()) {
+        return;
+    }
+    m_kwinServiceWatcher = new QDBusServiceWatcher(
+        QStringLiteral("org.kde.KWin"),
+        bus,
+        QDBusServiceWatcher::WatchForRegistration | QDBusServiceWatcher::WatchForUnregistration,
+        this);
+    connect(m_kwinServiceWatcher, &QDBusServiceWatcher::serviceRegistered, this,
+            [this](const QString &service) {
+                if (service != QStringLiteral("org.kde.KWin") || testIsolationRequested()) {
+                    return;
+                }
+                qInfo() << "[linux-snow] KWin D-Bus service registered; re-checking KWin 6 bridge.";
+                // KWin can publish the service name slightly before its rendering
+                // loop finishes loading configured persistent scripts.
+                QTimer::singleShot(250, this, [this]() {
+                    if (!testIsolationRequested()) {
+                        ensureKWinBridgeLoaded();
+                    }
+                });
+            });
+    connect(m_kwinServiceWatcher, &QDBusServiceWatcher::serviceUnregistered, this,
+            [this](const QString &service) {
+                if (service != QStringLiteral("org.kde.KWin")) {
+                    return;
+                }
+                qInfo() << "[linux-snow] KWin D-Bus service unregistered; runtime KWin bridge will reload when KWin returns.";
+                m_dynamicallyLoadedKWinScript = false;
+                m_loadedKWinScriptId = -1;
+                m_kwinBridgeLoadInFlight = false;
+                m_kwinLoadAttempt = 0;
+            });
+}
+
 void AppController::ensureKWinBridgeLoaded()
 {
     QDBusConnection bus = QDBusConnection::sessionBus();
@@ -451,143 +506,215 @@ void AppController::ensureKWinBridgeLoaded()
         !bus.interface()->isServiceRegistered(QStringLiteral("org.kde.KWin"))) {
         return;
     }
-
-    QFile resFile(QStringLiteral(":/kwin-bridge/main.js"));
-    if (!resFile.open(QIODevice::ReadOnly)) {
-        return;
-    }
-    const QByteArray scriptBytes = resFile.readAll();
-
-    const QString scriptDir = QFileInfo(SnowConfig::configFilePath()).absolutePath() +
-                              QStringLiteral("/kwin-bridge");
-    QDir().mkpath(scriptDir);
-    const QString scriptPath = scriptDir + QStringLiteral("/main.js");
-
-    QSaveFile out(scriptPath);
-    if (!out.open(QIODevice::WriteOnly)) {
-        return;
-    }
-    out.write(scriptBytes);
-    if (!out.commit()) {
+    if (m_kwinBridgeLoadInFlight || testIsolationRequested()) {
         return;
     }
 
-    const QString runtimePluginId = QStringLiteral("linux-snow-runtime");
-    auto unloadById = [&bus](const QString &id) {
-        QDBusMessage unloadMsg = QDBusMessage::createMethodCall(
+    if (!m_kwinScriptingInterface || !m_kwinScriptingInterface->isValid()) {
+        if (m_kwinScriptingInterface) {
+            m_kwinScriptingInterface->deleteLater();
+            m_kwinScriptingInterface = nullptr;
+        }
+        m_kwinScriptingInterface = new QDBusInterface(
             QStringLiteral("org.kde.KWin"),
             QStringLiteral("/Scripting"),
             QStringLiteral("org.kde.kwin.Scripting"),
-            QStringLiteral("unloadScript"));
-        unloadMsg << id;
-        bus.call(unloadMsg, QDBus::NoBlock);
-    };
-    unloadById(QStringLiteral("linux-snow-bridge"));
-    unloadById(runtimePluginId);
+            bus,
+            this);
+        if (!m_kwinScriptingInterface->isValid()) {
+            qWarning() << "[linux-snow] KWin org.kde.kwin.Scripting D-Bus interface unavailable.";
+            m_kwinScriptingInterface->deleteLater();
+            m_kwinScriptingInterface = nullptr;
+            return;
+        }
+    }
 
-    auto startLoadedScript = [this, bus, scriptPath](int scriptId) mutable {
-        m_dynamicallyLoadedKWinScript = true;
-        m_loadedKWinScriptId = scriptId;
-        const QString scriptObjPath = QStringLiteral("/Scripting/Script%1").arg(scriptId);
-        QDBusMessage runMsg = QDBusMessage::createMethodCall(
-            QStringLiteral("org.kde.KWin"),
-            scriptObjPath,
-            QStringLiteral("org.kde.kwin.Script"),
-            QStringLiteral("run"));
-        QDBusPendingCall runPending = bus.asyncCall(runMsg, 500);
-        auto *runWatcher = new QDBusPendingCallWatcher(runPending, this);
-        connect(runWatcher, &QDBusPendingCallWatcher::finished, this,
-                [bus, scriptObjPath, scriptPath](QDBusPendingCallWatcher *w) {
-                    w->deleteLater();
-                    if (w->reply().type() == QDBusMessage::ErrorMessage) {
-                        qWarning() << "[linux-snow] KWin Script.run() error on" << scriptObjPath << ":"
-                                   << w->reply().errorMessage();
-                        QDBusMessage startMsg = QDBusMessage::createMethodCall(
-                            QStringLiteral("org.kde.KWin"),
-                            QStringLiteral("/Scripting"),
-                            QStringLiteral("org.kde.kwin.Scripting"),
-                            QStringLiteral("start"));
-                        QDBusConnection copyBus = bus;
-                        copyBus.call(startMsg, QDBus::NoBlock);
-                    } else {
-                        qInfo() << "[linux-snow] Auto-loaded and started KWin 6 bridge script:"
-                                << scriptObjPath << scriptPath;
-                    }
-                });
-    };
-
-    QDBusMessage loadMsg = QDBusMessage::createMethodCall(
-        QStringLiteral("org.kde.KWin"),
-        QStringLiteral("/Scripting"),
-        QStringLiteral("org.kde.kwin.Scripting"),
-        QStringLiteral("loadScript"));
-    loadMsg << scriptPath << runtimePluginId;
-    QDBusPendingCall loadPending = bus.asyncCall(loadMsg, 500);
-    auto *loadWatcher = new QDBusPendingCallWatcher(loadPending, this);
-    connect(loadWatcher, &QDBusPendingCallWatcher::finished, this,
-            [this, bus, scriptPath, startLoadedScript](QDBusPendingCallWatcher *w) mutable {
+    m_kwinBridgeLoadInFlight = true;
+    const QString persistentId = QStringLiteral("linux-snow-bridge");
+    QDBusPendingCall checkCall = m_kwinScriptingInterface->asyncCall(
+        QStringLiteral("isScriptLoaded"), persistentId);
+    auto *checkWatcher = new QDBusPendingCallWatcher(checkCall, this);
+    connect(checkWatcher, &QDBusPendingCallWatcher::finished, this,
+            [this](QDBusPendingCallWatcher *w) {
                 w->deleteLater();
-                const QDBusMessage reply = w->reply();
-                const int scriptId = (reply.type() == QDBusMessage::ReplyMessage && !reply.arguments().isEmpty())
-                                         ? reply.arguments().at(0).toInt()
-                                         : -1;
-                if (scriptId >= 0) {
-                    startLoadedScript(scriptId);
+                if (!m_kwinScriptingInterface) {
+                    m_kwinBridgeLoadInFlight = false;
+                    return;
+                }
+                QDBusPendingReply<bool> reply = *w;
+                if (reply.isError()) {
+                    qWarning() << "[linux-snow] KWin Scripting.isScriptLoaded failed:"
+                               << reply.error().message();
+                }
+                const bool persistentLoaded = !reply.isError() && reply.value();
+                if (persistentLoaded) {
+                    m_kwinBridgeLoadInFlight = false;
+                    m_kwinLoadAttempt = 0;
+                    qInfo() << "[linux-snow] Reusing loaded persistent KWin 6 bridge 'linux-snow-bridge'; skipping runtime script load.";
                     return;
                 }
 
-                QDBusMessage fallbackLoad = QDBusMessage::createMethodCall(
-                    QStringLiteral("org.kde.KWin"),
-                    QStringLiteral("/Scripting"),
-                    QStringLiteral("org.kde.kwin.Scripting"),
-                    QStringLiteral("loadScript"));
-                fallbackLoad << scriptPath;
-                QDBusPendingCall fbPending = bus.asyncCall(fallbackLoad, 500);
-                auto *fbWatcher = new QDBusPendingCallWatcher(fbPending, this);
-                connect(fbWatcher, &QDBusPendingCallWatcher::finished, this,
-                        [startLoadedScript](QDBusPendingCallWatcher *fw) mutable {
-                            fw->deleteLater();
-                            const QDBusMessage fbReply = fw->reply();
-                            const int fbId = (fbReply.type() == QDBusMessage::ReplyMessage && !fbReply.arguments().isEmpty())
-                                                 ? fbReply.arguments().at(0).toInt()
-                                                 : -1;
-                            if (fbId >= 0) {
-                                startLoadedScript(fbId);
-                            } else {
-                                qWarning() << "[linux-snow] Failed to auto-load KWin 6 bridge via D-Bus:"
-                                           << fbReply.errorMessage();
+                QFile resFile(QStringLiteral(":/kwin-bridge/main.js"));
+                if (!resFile.open(QIODevice::ReadOnly)) {
+                    qWarning() << "[linux-snow] Failed to open embedded :/kwin-bridge/main.js.";
+                    m_kwinBridgeLoadInFlight = false;
+                    return;
+                }
+                const QByteArray scriptBytes = resFile.readAll();
+
+                const QString cacheBase =
+                    QStandardPaths::writableLocation(QStandardPaths::CacheLocation);
+                const QString scriptDir = cacheBase + QStringLiteral("/linux-snow/kwin-bridge");
+                if (!QDir().mkpath(scriptDir)) {
+                    qWarning() << "[linux-snow] Failed to create runtime KWin bridge cache directory:"
+                               << scriptDir;
+                    m_kwinBridgeLoadInFlight = false;
+                    return;
+                }
+                const QString scriptPath = scriptDir + QStringLiteral("/main.js");
+                QSaveFile out(scriptPath);
+                if (!out.open(QIODevice::WriteOnly) ||
+                    out.write(scriptBytes) != scriptBytes.size() ||
+                    !out.commit()) {
+                    qWarning() << "[linux-snow] Failed to write runtime KWin bridge script:"
+                               << scriptPath;
+                    m_kwinBridgeLoadInFlight = false;
+                    return;
+                }
+                m_runtimeKWinScriptPath = scriptPath;
+
+                const QString runtimeId = QStringLiteral("linux-snow-runtime");
+                QDBusPendingCall unloadCall = m_kwinScriptingInterface->asyncCall(
+                    QStringLiteral("unloadScript"), runtimeId);
+                auto *unloadWatcher = new QDBusPendingCallWatcher(unloadCall, this);
+                connect(unloadWatcher, &QDBusPendingCallWatcher::finished, this,
+                        [this](QDBusPendingCallWatcher *uw) {
+                            uw->deleteLater();
+                            if (!m_kwinScriptingInterface) {
+                                m_kwinBridgeLoadInFlight = false;
+                                return;
                             }
+                            const QDBusMessage unloadReply = uw->reply();
+                            if (unloadReply.type() == QDBusMessage::ErrorMessage) {
+                                qWarning() << "[linux-snow] KWin Scripting.unloadScript('linux-snow-runtime') failed:"
+                                           << unloadReply.errorMessage()
+                                           << "- retrying loadScript if the name is still settling.";
+                            }
+                            // Wait for the unload reply before loading so the plugin
+                            // name is free; loadRuntimeKWinScriptAttempt() further
+                            // retries when loadScript still returns -1.
+                            m_kwinLoadAttempt = 0;
+                            loadRuntimeKWinScriptAttempt();
                         });
+            });
+}
+
+void AppController::loadRuntimeKWinScriptAttempt()
+{
+    if (!m_kwinScriptingInterface) {
+        m_kwinBridgeLoadInFlight = false;
+        m_kwinLoadAttempt = 0;
+        return;
+    }
+    const QString runtimeId = QStringLiteral("linux-snow-runtime");
+    // Two QString arguments produce the explicit "ss" D-Bus signature expected by
+    // org.kde.kwin.Scripting.loadScript(QString path, QString pluginName).
+    QDBusPendingCall loadCall = m_kwinScriptingInterface->asyncCall(
+        QStringLiteral("loadScript"), m_runtimeKWinScriptPath, runtimeId);
+    auto *loadWatcher = new QDBusPendingCallWatcher(loadCall, this);
+    connect(loadWatcher, &QDBusPendingCallWatcher::finished, this,
+            [this](QDBusPendingCallWatcher *w) {
+                w->deleteLater();
+                QDBusPendingReply<int> reply = *w;
+                const int scriptId = reply.isError() ? -1 : reply.value();
+                if (scriptId >= 0) {
+                    m_dynamicallyLoadedKWinScript = true;
+                    m_loadedKWinScriptId = scriptId;
+                    m_kwinBridgeLoadInFlight = false;
+                    m_kwinLoadAttempt = 0;
+                    startLoadedKWinScript(scriptId);
+                    return;
+                }
+                if (m_kwinLoadAttempt < 2) {
+                    ++m_kwinLoadAttempt;
+                    qInfo() << "[linux-snow] KWin loadScript returned -1 after unload; retrying ("
+                            << m_kwinLoadAttempt << "/2).";
+                    QTimer::singleShot(150, this, [this]() { loadRuntimeKWinScriptAttempt(); });
+                    return;
+                }
+                qWarning() << "[linux-snow] Failed to auto-load KWin 6 bridge via D-Bus:"
+                           << (reply.isError() ? reply.error().message()
+                                               : QStringLiteral("loadScript returned -1"));
+                m_kwinBridgeLoadInFlight = false;
+                m_kwinLoadAttempt = 0;
+            });
+}
+
+void AppController::startLoadedKWinScript(int scriptId)
+{
+    const QString scriptObjPath = QStringLiteral("/Scripting/Script%1").arg(scriptId);
+    QDBusConnection bus = QDBusConnection::sessionBus();
+    QDBusMessage runMsg = QDBusMessage::createMethodCall(
+        QStringLiteral("org.kde.KWin"),
+        scriptObjPath,
+        QStringLiteral("org.kde.kwin.Script"),
+        QStringLiteral("run"));
+    QDBusPendingCall runPending = bus.asyncCall(runMsg, 500);
+    auto *runWatcher = new QDBusPendingCallWatcher(runPending, this);
+    connect(runWatcher, &QDBusPendingCallWatcher::finished, this,
+            [this, bus, scriptObjPath](QDBusPendingCallWatcher *w) {
+                w->deleteLater();
+                if (w->reply().type() == QDBusMessage::ErrorMessage) {
+                    qWarning() << "[linux-snow] KWin Script.run() error on" << scriptObjPath << ":"
+                               << w->reply().errorMessage();
+                    QDBusMessage startMsg = QDBusMessage::createMethodCall(
+                        QStringLiteral("org.kde.KWin"),
+                        QStringLiteral("/Scripting"),
+                        QStringLiteral("org.kde.kwin.Scripting"),
+                        QStringLiteral("start"));
+                    QDBusConnection copyBus = bus;
+                    copyBus.call(startMsg, QDBus::NoBlock);
+                } else {
+                    qInfo() << "[linux-snow] Auto-loaded and started KWin 6 bridge script:"
+                            << scriptObjPath << m_runtimeKWinScriptPath;
+                }
             });
 }
 
 void AppController::unloadDynamicKWinBridge()
 {
-    if (!m_dynamicallyLoadedKWinScript) {
-        return;
-    }
-    m_dynamicallyLoadedKWinScript = false;
+    const bool wasDynamic = m_dynamicallyLoadedKWinScript;
     const int scriptId = m_loadedKWinScriptId;
+    m_dynamicallyLoadedKWinScript = false;
     m_loadedKWinScriptId = -1;
-    QDBusConnection bus = QDBusConnection::sessionBus();
-    if (!bus.isConnected()) {
-        return;
+    if (wasDynamic) {
+        QDBusConnection bus = QDBusConnection::sessionBus();
+        if (bus.isConnected()) {
+            if (scriptId >= 0) {
+                QDBusMessage stopMsg = QDBusMessage::createMethodCall(
+                    QStringLiteral("org.kde.KWin"),
+                    QStringLiteral("/Scripting/Script%1").arg(scriptId),
+                    QStringLiteral("org.kde.kwin.Script"),
+                    QStringLiteral("stop"));
+                bus.call(stopMsg, QDBus::BlockWithGui, 500);
+            }
+            QDBusMessage unloadMsg = QDBusMessage::createMethodCall(
+                QStringLiteral("org.kde.KWin"),
+                QStringLiteral("/Scripting"),
+                QStringLiteral("org.kde.kwin.Scripting"),
+                QStringLiteral("unloadScript"));
+            unloadMsg << QStringLiteral("linux-snow-runtime");
+            bus.call(unloadMsg, QDBus::BlockWithGui, 500);
+        }
     }
-    if (scriptId >= 0) {
-        QDBusMessage stopMsg = QDBusMessage::createMethodCall(
-            QStringLiteral("org.kde.KWin"),
-            QStringLiteral("/Scripting/Script%1").arg(scriptId),
-            QStringLiteral("org.kde.kwin.Script"),
-            QStringLiteral("stop"));
-        bus.call(stopMsg, QDBus::NoBlock);
+    if (!m_runtimeKWinScriptPath.isEmpty()) {
+        QFile::remove(m_runtimeKWinScriptPath);
+        const QString scriptDir = QFileInfo(m_runtimeKWinScriptPath).absolutePath();
+        const QString parentDir = QFileInfo(scriptDir).absolutePath();
+        QDir().rmdir(scriptDir);
+        QDir().rmdir(parentDir);
+        m_runtimeKWinScriptPath.clear();
     }
-    QDBusMessage unloadMsg = QDBusMessage::createMethodCall(
-        QStringLiteral("org.kde.KWin"),
-        QStringLiteral("/Scripting"),
-        QStringLiteral("org.kde.kwin.Scripting"),
-        QStringLiteral("unloadScript"));
-    unloadMsg << QStringLiteral("linux-snow-runtime");
-    bus.call(unloadMsg, QDBus::NoBlock);
 }
 
 void AppController::setupFileWatchers()
@@ -863,7 +990,17 @@ void AppController::onActiveWindowRectChanged(const QString &resourceClass, bool
         m_idleMonitor.reportActivity();
         evaluateMediaAutoPause();
         updateActiveWindowDimming();
+        updateEffectivePauseState();
     }
+}
+
+void AppController::onFullscreenWindowsChanged(const QVector<QRectF> &rects)
+{
+    if (m_fullscreenWindowRects == rects) {
+        return;
+    }
+    m_fullscreenWindowRects = rects;
+    updateEffectivePauseState();
 }
 
 void AppController::rebuildExcludedRegexCache()
@@ -946,6 +1083,38 @@ void AppController::syncScheduleTimer()
     }
 }
 
+bool AppController::isFullscreenCoveredForScreen(const QRectF &screenGeo) const
+{
+    if (!m_config.autoPauseOnMedia || !screenGeo.isValid() || screenGeo.isEmpty()) {
+        return false;
+    }
+    const qreal screenArea = screenGeo.width() * screenGeo.height();
+    if (screenArea <= 0.0) {
+        return false;
+    }
+    auto coversAtLeastHalf = [&screenGeo, screenArea](const QRectF &fsRect) {
+        if (!fsRect.isValid() || fsRect.isEmpty()) {
+            return false;
+        }
+        const QRectF hit = screenGeo.intersected(fsRect);
+        if (hit.isEmpty()) {
+            return false;
+        }
+        return (hit.width() * hit.height()) >= screenArea * 0.5;
+    };
+    for (const QRectF &fsRect : m_fullscreenWindowRects) {
+        if (coversAtLeastHalf(fsRect)) {
+            return true;
+        }
+    }
+    // Legacy bridge compat: older payloads reported fullscreen only through the
+    // active-window channel, so treat that rect as a candidate fullscreen rect.
+    if (m_activeWindowFullScreen && coversAtLeastHalf(m_activeWindowRect)) {
+        return true;
+    }
+    return false;
+}
+
 bool AppController::isOverlaySuppressed(const OverlayWindow *overlay) const
 {
     if (overlay && overlay->targetScreen()) {
@@ -962,17 +1131,31 @@ bool AppController::isOverlaySuppressed(const OverlayWindow *overlay) const
     if (m_config.pauseOnScreenLock && m_screenLocked) {
         return true;
     }
-    if (!m_autoPausedByMedia) {
+    if (!m_config.autoPauseOnMedia) {
         return false;
     }
-    if (m_gameModeActive || !m_activeWindowRect.isValid() || m_activeWindowRect.isEmpty() ||
-        !overlay || !overlay->targetScreen()) {
+    if (m_gameModeActive) {
         return true;
     }
+    if (!overlay || !overlay->targetScreen()) {
+        return m_autoPausedByMedia;
+    }
     const QRectF scrGeo(overlay->targetScreen()->geometry());
-    const QRectF hit = scrGeo.intersected(m_activeWindowRect);
-    const qreal area = scrGeo.width() * scrGeo.height();
-    return area > 0.0 && (hit.width() * hit.height()) >= area * 0.25;
+    // A monitor is suppressed by fullscreen windows independently of which
+    // window is focused, so a fullscreen video on monitor B never replaces or
+    // suppresses the real active window reported for monitor A.
+    if (isFullscreenCoveredForScreen(scrGeo)) {
+        return true;
+    }
+    if (isClassExcluded(m_activeWindowClass)) {
+        if (!m_activeWindowRect.isValid() || m_activeWindowRect.isEmpty()) {
+            return true;
+        }
+        const QRectF hit = scrGeo.intersected(m_activeWindowRect);
+        const qreal area = scrGeo.width() * scrGeo.height();
+        return area > 0.0 && (hit.width() * hit.height()) >= area * 0.25;
+    }
+    return false;
 }
 
 void AppController::evaluateMediaAutoPause()
@@ -1404,25 +1587,42 @@ void AppController::applyWeatherPresetMerged(const SnowConfig &preset)
     onConfigChanged(merged);
 }
 
-void AppController::onPresetRequested(const QString &name)
+QString AppController::applyPresetByName(const QString &name)
 {
+    const QString trimmed = name.trimmed();
+    if (trimmed.isEmpty()) {
+        return QStringLiteral("Preset name is empty.");
+    }
+    if (name.size() > DBusBridge::kMaxPresetNameChars) {
+        return QStringLiteral("Preset name is too long (max 64 characters).");
+    }
     SnowConfig loaded;
     bool isBuiltIn = false;
-    if (!SnowConfig::resolvePreset(name, loaded, &isBuiltIn)) {
-        return;
+    if (!SnowConfig::resolvePreset(trimmed, loaded, &isBuiltIn)) {
+        return QStringLiteral("Unknown preset '%1'.").arg(trimmed);
     }
     if (isBuiltIn) {
         applyWeatherPresetMerged(loaded);
     } else {
         QJsonObject presetJson;
-        if (!SnowConfig::loadCustomPresetJson(name, &presetJson)) {
-            return;
+        if (!SnowConfig::loadCustomPresetJson(trimmed, &presetJson)) {
+            qWarning().noquote() << "[linux-snow] Failed to load custom preset:" << trimmed;
+            return QStringLiteral("Unknown preset '%1'.").arg(trimmed);
         }
         loaded = SnowConfig::overlayCustomPresetJson(m_config, presetJson);
         if (m_settingsDialog) {
             m_settingsDialog->setConfig(loaded);
         }
         onConfigChanged(loaded);
+    }
+    return {};
+}
+
+void AppController::onPresetRequested(const QString &name)
+{
+    const QString error = applyPresetByName(name);
+    if (!error.isEmpty()) {
+        qWarning().noquote() << "[linux-snow] Preset request rejected:" << error;
     }
 }
 
