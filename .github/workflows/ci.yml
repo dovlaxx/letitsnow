@@ -6,6 +6,9 @@ on:
   pull_request:
     branches: [ main, master ]
 
+permissions:
+  contents: read
+
 jobs:
   build-and-test:
     runs-on: ubuntu-latest
@@ -18,7 +21,8 @@ jobs:
           pacman -Syu --noconfirm --needed \
             base-devel cmake ninja pkgconf git \
             qt6-base qt6-wayland layer-shell-qt \
-            mesa egl-wayland wayland-protocols \
+            mesa egl-wayland wayland-protocols pipewire \
+            nodejs glslang \
             python desktop-file-utils appstream
 
       - uses: actions/checkout@v4
@@ -30,6 +34,11 @@ jobs:
 
       - name: Run unit tests and benchmark
         run: |
+          glslangValidator -S comp resources/shaders/snow_sim.comp
+          glslangValidator -S comp resources/shaders/snow_accum.comp
+          for f in resources/shaders/*.vert; do glslangValidator -S vert "$f"; done
+          for f in resources/shaders/*.frag; do glslangValidator -S frag "$f"; done
+          node --check kwin-bridge/contents/code/main.js
           ctest --test-dir build --output-on-failure
           ./build/linux-snow --benchmark
 
@@ -54,7 +63,43 @@ jobs:
           python3 -m json.tool kwin-bridge/metadata.json >/dev/null
           bash -n kwin-bridge/install.sh
           bash -n packaging/PKGBUILD
-          diff -u <(cd packaging && makepkg --printsrcinfo) packaging/.SRCINFO
-          desktop-file-validate resources/linux-snow.desktop
+          useradd -m builder
+          rm -rf /tmp/packaging-src
+          cp -a packaging /tmp/packaging-src
+          chown -R builder:builder /tmp/packaging-src
+          diff -u <(su builder -c 'cd /tmp/packaging-src && makepkg --printsrcinfo') packaging/.SRCINFO
+          desktop-file-validate resources/io.github.linuxsnow.Overlay.desktop
           appstreamcli validate --no-net resources/io.github.linuxsnow.Overlay.metainfo.xml
+          rm -rf /tmp/stage
           DESTDIR=/tmp/stage cmake --install build --prefix /usr
+          grep -q "ExecStart=/usr/bin/linux-snow" /tmp/stage/lib/systemd/user/linux-snow.service
+          test -f /tmp/stage/usr/share/applications/io.github.linuxsnow.Overlay.desktop
+          test -f /tmp/stage/usr/share/metainfo/io.github.linuxsnow.Overlay.metainfo.xml
+
+  asan-ubsan:
+    runs-on: ubuntu-latest
+    container:
+      image: quay.io/archlinux/archlinux:latest
+    steps:
+      - name: Install dependencies
+        run: |
+          pacman -Syu --noconfirm --needed \
+            base-devel cmake ninja pkgconf git \
+            qt6-base qt6-wayland layer-shell-qt \
+            mesa egl-wayland wayland-protocols \
+            nodejs clang
+
+      - uses: actions/checkout@v4
+
+      - name: Configure (Clang + ASan/UBSan)
+        run: |
+          CXX=clang++ cmake -B build-asan -S . -G Ninja \
+            -DCMAKE_BUILD_TYPE=Debug \
+            -DCMAKE_CXX_FLAGS="-fsanitize=address,undefined -fno-omit-frame-pointer" \
+            -DCMAKE_EXE_LINKER_FLAGS="-fsanitize=address,undefined"
+
+      - name: Build
+        run: cmake --build build-asan
+
+      - name: Run tests
+        run: ctest --test-dir build-asan --output-on-failure
