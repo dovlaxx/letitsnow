@@ -36,8 +36,16 @@ AdaptiveQualityController::AdaptiveQualityController(const AdaptiveQualityConfig
 
 void AdaptiveQualityController::setConfig(const AdaptiveQualityConfig &config)
 {
+    // Only reset timers/accumulators when a relevant limit actually changes. The overlay
+    // calls applyConfig() for unrelated edits (density, lights, etc.); treating those as
+    // config changes used to wipe accumulated evidence every time, delaying adaptation.
+    const AdaptiveQualityConfig sanitized = sanitizeConfig(config);
+    if (sanitized.minScale == m_config.minScale &&
+        sanitized.sensitivity == m_config.sensitivity) {
+        return;
+    }
     const int currentLevel = m_state.level;
-    m_config = sanitizeConfig(config);
+    m_config = sanitized;
     rebuildLadder();
     const int clampedLevel = std::clamp(currentLevel, 0, maxLevel());
     m_state = m_ladder[static_cast<size_t>(clampedLevel)];
@@ -100,6 +108,13 @@ AdaptiveQualityState AdaptiveQualityController::update(float frameMs,
                                 : (frameMs * 0.001f);
     const float scaledDtSec = wallDtSec * m_config.sensitivity;
 
+    // Advance the post-step-up dwell in wall-clock time regardless of frame classification.
+    const bool cooldownActiveThisFrame = m_stepUpCooldownRemaining > 0.0f;
+    if (cooldownActiveThisFrame) {
+        m_stepUpCooldownRemaining =
+            std::max(0.0f, m_stepUpCooldownRemaining - wallDtSec);
+    }
+
     if (frameMs > targetFrameMs * kOverBudgetFactor) {
         m_overBudgetSec += scaledDtSec;
         m_headroomSec = 0.0f;
@@ -110,12 +125,19 @@ AdaptiveQualityState AdaptiveQualityController::update(float frameMs,
             }
         }
     } else if (frameMs < targetFrameMs * kHeadroomFactor) {
-        m_headroomSec += scaledDtSec;
         m_overBudgetSec = 0.0f;
-        if (m_headroomSec >= kStepUpSeconds) {
+        if (cooldownActiveThisFrame || m_stepUpCooldownRemaining > 0.0f) {
+            // Do not bank headroom during the dwell: a full kStepUpSeconds window is
+            // required after the cooldown expires.
             m_headroomSec = 0.0f;
-            if (m_state.level > 0) {
-                m_state = m_ladder[static_cast<size_t>(m_state.level - 1)];
+        } else {
+            m_headroomSec += scaledDtSec;
+            if (m_headroomSec >= kStepUpSeconds) {
+                m_headroomSec = 0.0f;
+                if (m_state.level > 0) {
+                    m_state = m_ladder[static_cast<size_t>(m_state.level - 1)];
+                    m_stepUpCooldownRemaining = kStepUpCooldownSeconds;
+                }
             }
         }
     } else {
@@ -132,6 +154,7 @@ void AdaptiveQualityController::reset()
 {
     m_overBudgetSec = 0.0f;
     m_headroomSec = 0.0f;
+    m_stepUpCooldownRemaining = 0.0f;
     if (m_ladder.empty()) {
         m_state = AdaptiveQualityState{};
     } else {

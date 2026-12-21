@@ -99,6 +99,12 @@ void verifyFullAscent(AdaptiveQualityController &controller,
 
     AdaptiveQualityState previous = controller.state();
     for (int level = bottom - 1; level >= 0; --level) {
+        if (level < bottom - 1) {
+            // Post-step-up dwell: 12 s of wall time at 5 ms/frame (2400 frames) must elapse
+            // before recovery can continue; headroom during the dwell does not accumulate.
+            feedFrames(controller, 2400, kHeadroomFrameMs, kTargetMs);
+            QCOMPARE(controller.state().level, level + 1);
+        }
         // 4.5 s of headroom at 5 ms/frame (900 frames) is not enough to step up.
         feedFrames(controller, 900, kHeadroomFrameMs, kTargetMs);
         QCOMPARE(controller.state().level, level + 1);
@@ -139,6 +145,8 @@ private Q_SLOTS:
     void setConfigClampsLevelAndConfig();
     void invalidInputsAndSingleLargeFrame();
     void vsyncRecoveryWithWorkTime();
+    void configChangeOnlyResetsWhenLimitsChange();
+    void stepUpCooldownPreventsOscillationAtBoundary();
     void sharedConfigLimitsMatchHistoricalBounds();
 };
 
@@ -196,17 +204,25 @@ void TestAdaptiveQuality::stableStepUpRequiresFiveSecondsHeadroom()
     QCOMPARE(controller.state().level, 2);
     QCOMPARE(controller.state().densityScale, 0.6f);
 
-    // Continue past 5 s: one rung up to level 1 (total 6.0 s of headroom).
-    feedFrames(controller, 150, 10.0f, kTargetMs);
+    // Continue past 5 s: one rung up to level 1, stopping on the exact step-up frame.
+    const int upFrames = feedUntilLevelChanges(controller, 150, 10.0f, kTargetMs);
+    QVERIFY(upFrames > 0 && upFrames <= 150);
     QCOMPARE(controller.state().level, 1);
     QCOMPARE(controller.state().densityScale, 0.8f);
+    QCOMPARE(controller.stepUpCooldownRemaining(),
+             AdaptiveQualityController::kStepUpCooldownSeconds);
 
     // Immediately afterwards a short burst of headroom must not climb further.
     feedFrames(controller, 100, 10.0f, kTargetMs); // 1.0 s
     QCOMPARE(controller.state().level, 1);
 
-    // Full 5 s later (including the residual from the previous step) it steps to level 0.
-    feedFrames(controller, 450, 10.0f, kTargetMs); // 4.5 s + 1.0 s > 5 s
+    // Post-step-up dwell: a full 12 s wall-clock cooldown must elapse, and headroom
+    // accumulated during it is discarded, so a fresh 5 s headroom window is required.
+    feedFrames(controller, 1100, 10.0f, kTargetMs); // reaches 12.0 s since the step-up
+    QCOMPARE(controller.state().level, 1);
+    feedFrames(controller, 450, 10.0f, kTargetMs); // 4.5 s fresh headroom
+    QCOMPARE(controller.state().level, 1);
+    feedFrames(controller, 100, 10.0f, kTargetMs); // +1.0 s crosses the 5 s window
     QCOMPARE(controller.state().level, 0);
     QCOMPARE(controller.state().densityScale, 1.0f);
     QCOMPARE(controller.state().decorationDetailScale, 1.0f);
@@ -435,12 +451,21 @@ void TestAdaptiveQuality::setConfigClampsLevelAndConfig()
     QCOMPARE(ladder.state().densityScale, 1.0f);
     QCOMPARE(ladder.state().decorationDetailScale, 0.25f);
 
-    // setConfig clears accumulators: 0.8 s over budget does not immediately step down.
+    // setConfig with unchanged limits keeps the accumulated over-budget evidence:
+    // 0.8 s then +0.4 s crosses 1 s and steps down. Changing a limit resets it instead.
     AdaptiveQualityController accum;
     feedFrames(accum, 40, 20.0f, 10.0f); // 0.8 s
     accum.setConfig(AdaptiveQualityConfig{0.45f, 1.0f});
-    feedFrames(accum, 40, 20.0f, 10.0f); // another 0.8 s, but fresh after setConfig
-    QCOMPARE(accum.state().level, 0);
+    feedFrames(accum, 40, 20.0f, 10.0f); // +0.8 s -> 1.6 s total, crosses 1 s
+    QCOMPARE(accum.state().level, 1);
+
+    AdaptiveQualityController limitChanged;
+    feedFrames(limitChanged, 40, 20.0f, 10.0f); // 0.8 s
+    limitChanged.setConfig(AdaptiveQualityConfig{0.6f, 1.0f}); // minScale changed
+    feedFrames(limitChanged, 40, 20.0f, 10.0f); // 0.8 s fresh, must not step down yet
+    QCOMPARE(limitChanged.state().level, 0);
+    feedFrames(limitChanged, 20, 20.0f, 10.0f); // +0.4 s crosses 1 s
+    QCOMPARE(limitChanged.state().level, 1);
 }
 
 void TestAdaptiveQuality::invalidInputsAndSingleLargeFrame()
@@ -492,13 +517,130 @@ void TestAdaptiveQuality::vsyncRecoveryWithWorkTime()
 
     // Returning to steady 60 Hz VSync with light work (1.0 ms < 0.85 * 16.67 ms)
     // must recover all the way back to full detail using real elapsed wall dt.
-    const int maxRecoveryFrames = 60 * (controller.state().level * 5 + 5);
+    const float cooldownSec = AdaptiveQualityController::kStepUpCooldownSeconds;
+    const int maxRecoveryFrames =
+        static_cast<int>(60.0f * (controller.state().level * (5.0f + cooldownSec) + 5.0f));
     for (int i = 0; i < maxRecoveryFrames && controller.state().level > 0; ++i) {
         controller.update(kFastWorkMs, kTargetMs, false, kWallDtSec);
     }
     QCOMPARE(controller.state().level, 0);
     QVERIFY(controller.state().decorationDetailScale >= 0.75f);
     QCOMPARE(controller.state().decorationDetailScale, 1.0f);
+}
+
+void TestAdaptiveQuality::configChangeOnlyResetsWhenLimitsChange()
+{
+    // Unrelated config churn (same sanitized limits) must not clear over-budget evidence.
+    AdaptiveQualityController controller;
+    constexpr float kTargetMs = 10.0f;
+    feedFrames(controller, 40, 20.0f, kTargetMs); // 0.8 s over budget
+    QCOMPARE(controller.state().level, 0);
+    controller.setConfig(AdaptiveQualityConfig{0.45f, 1.0f});
+    controller.setConfig(AdaptiveQualityConfig{0.45f, 1.0f});
+    feedFrames(controller, 20, 20.0f, kTargetMs); // +0.4 s => crosses 1 s
+    QCOMPARE(controller.state().level, 1);
+
+    // Headroom evidence is likewise preserved across unchanged config updates.
+    AdaptiveQualityController headroom;
+    headroom.setConfig(AdaptiveQualityConfig{0.45f, 1.0f});
+    // Step down once first so there is a rung to recover into.
+    feedFrames(headroom, 60, 20.0f, kTargetMs); // 1.2 s -> level 1
+    QCOMPARE(headroom.state().level, 1);
+    feedFrames(headroom, 800, 5.0f, kTargetMs); // 4.0 s headroom
+    headroom.setConfig(AdaptiveQualityConfig{0.45f, 1.0f});
+    feedFrames(headroom, 400, 5.0f, kTargetMs); // +2.0 s => crosses 5 s
+    QCOMPARE(headroom.state().level, 0);
+
+    // Out-of-range values that sanitize to the already-applied limits are not a change.
+    AdaptiveQualityController clampedSame;
+    feedFrames(clampedSame, 40, 20.0f, kTargetMs); // 0.8 s
+    clampedSame.setConfig(AdaptiveQualityConfig{0.29f, -4.0f}); // clamps to {0.3, 0.5}, differs
+    QCOMPARE(clampedSame.config().minScale, 0.3f);
+    // Sanitizing to the same limits again must be a no-op and preserve fresh accumulation.
+    feedFrames(clampedSame, 20, 20.0f, kTargetMs); // 0.4 s wall * 0.5 sensitivity = 0.2 s
+    QCOMPARE(clampedSame.state().level, 0);
+    clampedSame.setConfig(AdaptiveQualityConfig{0.3f, 0.5f});
+    feedFrames(clampedSame, 160, 20.0f, kTargetMs); // 3.2 s wall * 0.5 = 1.6 s + 0.2 > 1 s
+    QCOMPARE(clampedSame.state().level, 1);
+
+    // Changing minScale actually resets accumulators (existing ladder clamp behavior).
+    AdaptiveQualityController changed;
+    feedFrames(changed, 40, 20.0f, kTargetMs); // 0.8 s
+    changed.setConfig(AdaptiveQualityConfig{0.6f, 1.0f});
+    feedFrames(changed, 40, 20.0f, kTargetMs); // 0.8 s fresh, must not step down yet
+    QCOMPARE(changed.state().level, 0);
+    feedFrames(changed, 20, 20.0f, kTargetMs); // +0.4 s crosses 1 s
+    QCOMPARE(changed.state().level, 1);
+    QCOMPARE(changed.state().densityScale, 0.8f);
+}
+
+void TestAdaptiveQuality::stepUpCooldownPreventsOscillationAtBoundary()
+{
+    constexpr float kTargetMs = 10.0f;
+    constexpr float kOverFrameMs = 20.0f;
+    constexpr float kHeadroomFrameMs = 5.0f;
+
+    AdaptiveQualityController controller;
+    // Descend to level 2 so both directions are available.
+    feedFrames(controller, 60, kOverFrameMs, kTargetMs); // 1.2 s -> level 1
+    QCOMPARE(controller.state().level, 1);
+    feedFrames(controller, 60, kOverFrameMs, kTargetMs); // -> level 2
+    QCOMPARE(controller.state().level, 2);
+    QCOMPARE(controller.stepUpCooldownRemaining(), 0.0f);
+
+    // First recovery does not need a cooldown and uses a full 5 s headroom window.
+    const int firstUp = feedUntilLevelChanges(controller, 1100, kHeadroomFrameMs, kTargetMs);
+    QVERIFY(firstUp > 0);
+    QCOMPARE(controller.state().level, 1);
+    QCOMPARE(controller.stepUpCooldownRemaining(),
+             AdaptiveQualityController::kStepUpCooldownSeconds);
+
+    // 11.5 s of headroom inside the 12 s cooldown must not step up and must not bank
+    // headroom for after the cooldown.
+    feedFrames(controller, 2300, kHeadroomFrameMs, kTargetMs); // 11.5 s
+    QCOMPARE(controller.state().level, 1);
+    QVERIFY(controller.stepUpCooldownRemaining() > 0.0f);
+
+    // Crossing the end of the cooldown still requires a fresh full 5 s headroom window.
+    feedFrames(controller, 100, kHeadroomFrameMs, kTargetMs); // 0.5 s -> cooldown ends
+    QCOMPARE(controller.state().level, 1);
+    feedFrames(controller, 900, kHeadroomFrameMs, kTargetMs); // 4.5 s fresh headroom
+    QCOMPARE(controller.state().level, 1);
+    QVERIFY(feedUntilLevelChanges(controller, 120, kHeadroomFrameMs, kTargetMs) > 0);
+    QCOMPARE(controller.state().level, 0);
+    QCOMPARE(controller.stepUpCooldownRemaining(),
+             AdaptiveQualityController::kStepUpCooldownSeconds);
+
+    // Step-down remains unaffected while the post-step-up cooldown is active.
+    feedFrames(controller, 60, kOverFrameMs, kTargetMs); // 1.2 s over budget -> level 1
+    QCOMPARE(controller.state().level, 1);
+    QVERIFY(controller.stepUpCooldownRemaining() > 0.0f);
+
+    // Oscillation at the boundary: even with heavy headroom during cooldown, no step-up
+    // happens until cooldown expires plus a full fresh 5 s headroom window.
+    feedFrames(controller, 2000, kHeadroomFrameMs, kTargetMs); // 10 s, still inside cooldown
+    QCOMPARE(controller.state().level, 1);
+    feedFrames(controller, 200, kHeadroomFrameMs, kTargetMs); // 1 s -> cooldown expired
+    QCOMPARE(controller.state().level, 1);
+    feedFrames(controller, 900, kHeadroomFrameMs, kTargetMs); // 4.5 s fresh headroom
+    QCOMPARE(controller.state().level, 1);
+    feedFrames(controller, 120, kHeadroomFrameMs, kTargetMs); // crosses 5 s
+    QCOMPARE(controller.state().level, 0);
+
+    // Idle throttle pauses the dwell timer rather than consuming it.
+    AdaptiveQualityController idle;
+    feedFrames(idle, 60, kOverFrameMs, kTargetMs); // level 1
+    QVERIFY(feedUntilLevelChanges(idle, 1100, kHeadroomFrameMs, kTargetMs) > 0);
+    QCOMPARE(idle.state().level, 0);
+    const float beforeIdle = idle.stepUpCooldownRemaining();
+    QVERIFY(beforeIdle > 0.0f);
+    feedFrames(idle, 100, kHeadroomFrameMs, kTargetMs, true); // idle-throttled frames
+    QCOMPARE(idle.stepUpCooldownRemaining(), beforeIdle);
+
+    // reset() clears the dwell timer as well.
+    idle.reset();
+    QCOMPARE(idle.stepUpCooldownRemaining(), 0.0f);
+    QCOMPARE(idle.state().level, 0);
 }
 
 void TestAdaptiveQuality::sharedConfigLimitsMatchHistoricalBounds()

@@ -24,6 +24,10 @@ public:
     // effective thresholds are kStepDownSeconds / sensitivity and kStepUpSeconds / sensitivity.
     static constexpr float kStepDownSeconds = 1.0f;
     static constexpr float kStepUpSeconds = 5.0f;
+    // Dwell time (wall-clock seconds) after a step-up during which another step-up cannot
+    // repeat, and during which headroom is not accumulated. Prevents oscillation at a boundary
+    // where the extra headroom from stepping down immediately triggers a step-up again.
+    static constexpr float kStepUpCooldownSeconds = 12.0f;
 
     // Hysteresis band around targetFrameMs. Frames above kOverBudgetFactor * target count as
     // over budget; frames below kHeadroomFactor * target count as headroom; frames in between
@@ -51,6 +55,8 @@ public:
     AdaptiveQualityState state() const { return m_state; }
     int maxLevel() const { return static_cast<int>(m_ladder.size()) - 1; }
     void reset();
+    // Test seam
+    float stepUpCooldownRemaining() const { return m_stepUpCooldownRemaining; }
 
 private:
     void rebuildLadder();
@@ -60,4 +66,5 @@ private:
     std::vector<AdaptiveQualityState> m_ladder;
     float m_overBudgetSec = 0.0f; // effective (sensitivity-scaled) seconds over budget
     float m_headroomSec = 0.0f;   // effective (sensitivity-scaled) seconds of headroom
+    float m_stepUpCooldownRemaining = 0.0f; // wall-clock seconds of post-step-up dwell
 };
