@@ -8,6 +8,7 @@ pkgbase = linux-snow
 	makedepends = cmake
 	makedepends = ninja
 	makedepends = pkgconf
+	makedepends = git
 	makedepends = wayland-protocols
 	makedepends = pipewire
 	depends = qt6-base
@@ -17,5 +18,7 @@ pkgbase = linux-snow
 	depends = egl-wayland
 	depends = pipewire
 	optdepends = kwin: KDE Plasma 6 window & cursor D-Bus bridge support
+	source = linux-snow::git+https://github.com/dovlaxx/letitsnow.git#commit=e9e94e7346bad8b6b64d1f78407ade70aea21791
+	sha256sums = SKIP
 
 pkgname = linux-snow

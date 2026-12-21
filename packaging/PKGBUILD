@@ -1,6 +1,7 @@
 # Maintainer: Linux Snow Contributors
-# AUR submission note: source=() and checksums require a real release tarball;
-# this PKGBUILD currently builds from the local source tree (../).
+# AUR submission note: no upstream release tag exists yet, so this PKGBUILD builds
+# from a pinned git commit. Before submitting to the AUR, create a tagged release
+# and switch source=()/sha256sums=() to the release tarball.
 pkgname=linux-snow
 pkgver=1.0.0
 pkgrel=1
@@ -20,15 +21,19 @@ makedepends=(
     'cmake'
     'ninja'
     'pkgconf'
+    'git'
     'wayland-protocols'
     'pipewire'
 )
 optdepends=(
     'kwin: KDE Plasma 6 window & cursor D-Bus bridge support'
 )
+_commit=e9e94e7346bad8b6b64d1f78407ade70aea21791
+source=("${pkgname}::git+${url}.git#commit=${_commit}")
+sha256sums=('SKIP')
 
 build() {
-    cmake -B "$srcdir/build" -S "$startdir/.." \
+    cmake -B "$srcdir/build" -S "$srcdir/$pkgname" \
         -G Ninja \
         -DCMAKE_BUILD_TYPE=Release \
         -DCMAKE_INSTALL_PREFIX=/usr
@@ -41,5 +46,5 @@ check() {
 
 package() {
     DESTDIR="$pkgdir" cmake --install "$srcdir/build"
-    install -Dm644 "$startdir/../LICENSE" "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
+    install -Dm644 "$srcdir/$pkgname/LICENSE" "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
 }
