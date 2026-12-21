@@ -30,7 +30,9 @@ const TestEnvGuard g_testEnvGuard;
 #include <QTemporaryDir>
 #include <QtTest/QtTest>
 #include <algorithm>
+#include <array>
 #include <cmath>
+#include <limits>
 #include <vector>
 
 namespace {
@@ -342,6 +344,8 @@ private Q_SLOTS:
     void testSnowballComputeAndHorizontalDragParity();
     void testConfigLimitsMatchHistoricalBounds();
     void testSnowballSharedLaunchMath();
+    void testSnowballPointerCancelStateMachine();
+    void testSnowballPreviewArcParityAndWind();
     void testComputeUpwardDragScoop();
     void testWindowResizeWideningAndShrinkConservation();
     void testWindowDragShedSlideDisabledToTaskbar();
@@ -10352,6 +10356,152 @@ void TestLinuxSnow::testComputeModeIcicleGateTreatsWindowAsSnowy()
     cpuSim->stepGpuAux(0.05f, sleigh);
     QVERIFY2(cpuSim->surfaces()[1].icicleGrowth <= 1e-6f,
              "CPU-mode icicle gate must remain dependent on hasSnow");
+}
+
+void TestLinuxSnow::testSnowballPointerCancelStateMachine()
+{
+    SnowballArmController controller;
+    SnowballGestureConfig cfg;
+    cfg.enabled = true;
+    cfg.snowballScale = 1.25f;
+    cfg.throwSpeed = 1.4f;
+    cfg.cooldownMs = 500.0f;
+    cfg.armTimeoutSec = 20.0f;
+    controller.setConfig(cfg);
+    QVERIFY(controller.arm());
+
+    // Cancel clears the pressed state without disarming, launching or consuming cooldown.
+    QVERIFY(controller.pointerPress(300.0f, 300.0f, 1920.0f, 1080.0f));
+    QVERIFY(controller.isPressed());
+    controller.pointerCancel();
+    QVERIFY(!controller.isPressed());
+    QVERIFY(controller.isArmed());
+    QVERIFY(controller.acceptsInput());
+    QCOMPARE(controller.launchCount(), 0);
+    QCOMPARE(controller.cooldownRemaining(), 0.0f);
+
+    // Post-cancel moves and releases are rejected and cannot resurrect a launch.
+    QVERIFY(!controller.pointerMove(360.0f, 280.0f));
+    SnowballLaunch cancelledLaunch;
+    QVERIFY(!controller.pointerRelease(420.0f, 260.0f, &cancelledLaunch));
+    QVERIFY(!cancelledLaunch.valid);
+    QCOMPARE(controller.launchCount(), 0);
+
+    // Cancelling when nothing is pressed is a harmless no-op.
+    controller.pointerCancel();
+    QVERIFY(!controller.isPressed());
+    QVERIFY(controller.isArmed());
+
+    // A fresh gesture after cancel launches normally.
+    QVERIFY(controller.pointerPress(300.0f, 300.0f, 1920.0f, 1080.0f));
+    QVERIFY(controller.pointerMove(400.0f, 250.0f));
+    SnowballLaunch launch;
+    QVERIFY(controller.pointerRelease(460.0f, 220.0f, &launch));
+    QVERIFY(launch.valid);
+    QCOMPARE(controller.launchCount(), 1);
+    QVERIFY(controller.cooldownRemaining() > 0.0f);
+
+    // Cancel during cooldown clears pressed state but leaves the cooldown intact.
+    const float cooldownBefore = controller.cooldownRemaining();
+    QVERIFY(controller.pointerPress(500.0f, 500.0f, 1920.0f, 1080.0f));
+    controller.pointerCancel();
+    QVERIFY(!controller.isPressed());
+    QCOMPARE(controller.cooldownRemaining(), cooldownBefore);
+    QCOMPARE(controller.launchCount(), 1);
+}
+
+void TestLinuxSnow::testSnowballPreviewArcParityAndWind()
+{
+    // Preview helper must use the exact same SnowballPhysics::integrate step (with wind) as
+    // live snowballs, and carry the launch radius through every sample.
+    constexpr float kStartX = 120.0f;
+    constexpr float kStartY = 300.0f;
+    constexpr float kVx = 520.0f;
+    constexpr float kVy = -640.0f;
+    constexpr float kRadius = 18.0f;
+    constexpr float kWindX = 210.0f;
+    constexpr int kSamples = 6;
+    constexpr float kIntervalSec = 0.042f;
+
+    std::array<SnowballPhysics::SnowballPreviewPoint, kSamples> points{};
+    const int written = SnowballPhysics::simulatePreviewArc(
+        kStartX, kStartY, kVx, kVy, kRadius, kWindX, kSamples, kIntervalSec, points.data());
+    QCOMPARE(written, kSamples);
+
+    Snowball reference;
+    reference.x = kStartX;
+    reference.y = kStartY;
+    reference.vx = kVx;
+    reference.vy = kVy;
+    reference.radius = kRadius;
+    constexpr float kSubstep = 1.0f / 240.0f;
+    float simulated = 0.0f;
+    for (int i = 0; i < kSamples; ++i) {
+        const float target = static_cast<float>(i + 1) * kIntervalSec;
+        while (simulated < target - 1e-6f) {
+            const float step = std::min(kSubstep, target - simulated);
+            SnowballPhysics::integrate(reference, step, kWindX);
+            simulated += step;
+        }
+        QVERIFY(std::abs(points[static_cast<size_t>(i)].x - reference.x) < 1e-3f);
+        QVERIFY(std::abs(points[static_cast<size_t>(i)].y - reference.y) < 1e-3f);
+        QCOMPARE(points[static_cast<size_t>(i)].radius, kRadius);
+    }
+
+    // Wind changes the horizontal arc and couples through the integrator.
+    std::array<SnowballPhysics::SnowballPreviewPoint, kSamples> windFree{};
+    QCOMPARE(SnowballPhysics::simulatePreviewArc(
+                 kStartX, kStartY, kVx, kVy, kRadius, 0.0f, kSamples, kIntervalSec,
+                 windFree.data()),
+             kSamples);
+    const auto &lastWind = points[kSamples - 1];
+    const auto &lastCalm = windFree[kSamples - 1];
+    QVERIFY2(lastWind.x > lastCalm.x + 1.0f,
+             "positive wind must push the preview arc right of the wind-free arc");
+    QVERIFY2(std::abs(lastWind.y - lastCalm.y) < 1e-3f,
+             "horizontal wind must not alter vertical ballistic motion");
+    // Compare against a second manual integration with different radius: trajectory is
+    // independent of radius while the radius field is preserved.
+    std::array<SnowballPhysics::SnowballPreviewPoint, kSamples> bigRadius{};
+    QCOMPARE(SnowballPhysics::simulatePreviewArc(
+                 kStartX, kStartY, kVx, kVy, kRadius * 2.0f, kWindX, kSamples, kIntervalSec,
+                 bigRadius.data()),
+             kSamples);
+    for (int i = 0; i < kSamples; ++i) {
+        QVERIFY(std::abs(bigRadius[static_cast<size_t>(i)].x -
+                         points[static_cast<size_t>(i)].x) < 1e-4f);
+        QVERIFY(std::abs(bigRadius[static_cast<size_t>(i)].y -
+                         points[static_cast<size_t>(i)].y) < 1e-4f);
+        QCOMPARE(bigRadius[static_cast<size_t>(i)].radius, kRadius * 2.0f);
+    }
+
+    // Non-positive sample interval falls back to the documented 42 ms default.
+    std::array<SnowballPhysics::SnowballPreviewPoint, kSamples> fallback{};
+    QCOMPARE(SnowballPhysics::simulatePreviewArc(kStartX, kStartY, kVx, kVy, kRadius, kWindX,
+                                                 kSamples, 0.0f, fallback.data()),
+             kSamples);
+    for (int i = 0; i < kSamples; ++i) {
+        QVERIFY(std::abs(fallback[static_cast<size_t>(i)].x -
+                         points[static_cast<size_t>(i)].x) < 1e-4f);
+        QVERIFY(std::abs(fallback[static_cast<size_t>(i)].y -
+                         points[static_cast<size_t>(i)].y) < 1e-4f);
+    }
+
+    // Invalid inputs are rejected without writing samples.
+    QCOMPARE(SnowballPhysics::simulatePreviewArc(kStartX, kStartY, kVx, kVy, kRadius, kWindX,
+                                                 kSamples, kIntervalSec, nullptr),
+             0);
+    QCOMPARE(SnowballPhysics::simulatePreviewArc(kStartX, kStartY, kVx, kVy, kRadius, kWindX,
+                                                 0, kIntervalSec, points.data()),
+             0);
+    QCOMPARE(SnowballPhysics::simulatePreviewArc(
+                 std::numeric_limits<float>::quiet_NaN(), kStartY, kVx, kVy, kRadius, kWindX,
+                 kSamples, kIntervalSec, points.data()),
+             0);
+    QCOMPARE(SnowballPhysics::simulatePreviewArc(kStartX, kStartY, kVx, kVy, kRadius,
+                                                 std::numeric_limits<float>::infinity(),
+                                                 kSamples, kIntervalSec, points.data()),
+             0);
 }
 
 int main(int argc, char **argv)

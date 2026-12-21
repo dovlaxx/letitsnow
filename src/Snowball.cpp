@@ -56,6 +56,50 @@ void integrate(Snowball &ball, float dt, float windX)
     ball.age += dt;
 }
 
+int simulatePreviewArc(float startX,
+                       float startY,
+                       float vx,
+                       float vy,
+                       float radius,
+                       float windX,
+                       int sampleCount,
+                       float sampleIntervalSec,
+                       SnowballPreviewPoint *outPoints)
+{
+    if (!outPoints || sampleCount <= 0) {
+        return 0;
+    }
+    if (!std::isfinite(startX) || !std::isfinite(startY) || !std::isfinite(vx) ||
+        !std::isfinite(vy) || !std::isfinite(radius) || !std::isfinite(windX)) {
+        return 0;
+    }
+    if (!std::isfinite(sampleIntervalSec) || sampleIntervalSec <= 0.0f) {
+        sampleIntervalSec = 0.042f;
+    }
+    sampleCount = std::min(sampleCount, 64);
+
+    Snowball ball;
+    ball.x = startX;
+    ball.y = startY;
+    ball.vx = vx;
+    ball.vy = vy;
+    ball.radius = radius;
+
+    constexpr float kPreviewSubstepSec = 1.0f / 240.0f;
+    float simulatedSec = 0.0f;
+    int written = 0;
+    for (int i = 0; i < sampleCount; ++i) {
+        const float targetSec = static_cast<float>(i + 1) * sampleIntervalSec;
+        while (simulatedSec < targetSec - 1e-6f) {
+            const float step = std::min(kPreviewSubstepSec, targetSec - simulatedSec);
+            integrate(ball, step, windX);
+            simulatedSec += step;
+        }
+        outPoints[written++] = SnowballPreviewPoint{ball.x, ball.y, ball.radius};
+    }
+    return written;
+}
+
 SnowballCraterResult carveCrater(float *heights,
                                  const float *visibility,
                                  int binCount,
@@ -243,6 +287,11 @@ bool SnowballArmController::pointerRelease(float x, float y, SnowballLaunch *out
         outLaunch->radius = radius;
     }
     return true;
+}
+
+void SnowballArmController::pointerCancel()
+{
+    m_pressed = false;
 }
 
 bool SnowballArmController::rightClick()

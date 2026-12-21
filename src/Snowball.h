@@ -55,6 +55,12 @@ struct SnowballVec2 {
     float y = 0.0f;
 };
 
+struct SnowballPreviewPoint {
+    float x = 0.0f;
+    float y = 0.0f;
+    float radius = 0.0f;
+};
+
 // Clamps the velocity magnitude to kMaxLaunchSpeed without changing its direction.
 void clampLaunchSpeed(float &vx, float &vy);
 
@@ -67,6 +73,22 @@ SnowballVec2 ballisticPoint(float startX, float startY, float vx, float vy, floa
 
 // Semi-implicit ballistic step with wind drag toward the local wind velocity.
 void integrate(Snowball &ball, float dt, float windX);
+
+// Trajectory preview sampled through the same wind-coupled integrator as live throws
+// (SnowballPhysics::integrate), carrying the snowball radius alongside each sample so the
+// catcher preview matches the real launch arc and size. windX is the local wind velocity
+// passed to integrate (px/s), radius is the launch radius in px. Writes up to sampleCount
+// points spaced sampleIntervalSec apart (defaults to 42 ms when non-positive) and returns
+// the number written (0 on invalid input).
+int simulatePreviewArc(float startX,
+                       float startY,
+                       float vx,
+                       float vy,
+                       float radius,
+                       float windX,
+                       int sampleCount,
+                       float sampleIntervalSec,
+                       SnowballPreviewPoint *outPoints);
 
 // Carves a bowl-shaped crater centred on centerBin and returns the exact mass
 // (height-sum) removed. The caller owns that mass and must move it somewhere
@@ -105,6 +127,9 @@ public:
     bool pointerPress(float x, float y, float viewWidth, float viewHeight);
     bool pointerMove(float x, float y);
     bool pointerRelease(float x, float y, SnowballLaunch *outLaunch = nullptr);
+    // Cancels an in-progress drag without launching (button released outside, focus lost,
+    // window hidden/recreated, or a non-left release while pressed). Keeps armed state.
+    void pointerCancel();
     bool rightClick();
 
     // Test seam

@@ -3,6 +3,8 @@
 #include "Snowball.h"
 
 #include <LayerShellQt/Window>
+#include <QEvent>
+#include <QHideEvent>
 #include <QMouseEvent>
 #include <QPainter>
 #include <QPen>
@@ -11,18 +13,21 @@
 #include <QShowEvent>
 #include <QSurfaceFormat>
 #include <algorithm>
+#include <array>
 #include <cmath>
 
 SnowballCatcherWindow::SnowballCatcherWindow(QScreen *screen,
                                              PointCallback onLeftPress,
                                              PointCallback onLeftMove,
                                              PointCallback onLeftRelease,
-                                             VoidCallback onRightClick)
+                                             VoidCallback onRightClick,
+                                             VoidCallback onCancel)
     : m_targetScreen(screen)
     , m_onLeftPress(std::move(onLeftPress))
     , m_onLeftMove(std::move(onLeftMove))
     , m_onLeftRelease(std::move(onLeftRelease))
     , m_onRightClick(std::move(onRightClick))
+    , m_onCancel(std::move(onCancel))
 {
     QSurfaceFormat fmt;
     fmt.setRedBufferSize(8);
@@ -52,6 +57,22 @@ void SnowballCatcherWindow::setThrowSpeed(float throwSpeed)
     }
 }
 
+void SnowballCatcherWindow::setSnowballScale(float snowballScale)
+{
+    m_snowballScale = std::clamp(snowballScale, config_limits::kSnowballScaleMin,
+                                 config_limits::kSnowballScaleMax);
+    if (m_active && m_leftPressed) {
+        update();
+    }
+}
+
+void SnowballCatcherWindow::setWindSpeed(float windX)
+{
+    if (std::isfinite(windX)) {
+        m_windSpeed = windX;
+    }
+}
+
 void SnowballCatcherWindow::syncGeometry()
 {
     if (!m_targetScreen) {
@@ -74,6 +95,9 @@ void SnowballCatcherWindow::setActive(bool active)
         }
         return;
     }
+    if (!active) {
+        cancelPress();
+    }
     m_active = active;
     m_leftPressed = false;
     if (active) {
@@ -85,12 +109,50 @@ void SnowballCatcherWindow::setActive(bool active)
     }
 }
 
+void SnowballCatcherWindow::cancelPress()
+{
+    if (!m_leftPressed) {
+        return;
+    }
+    m_leftPressed = false;
+    m_currentPos = m_pressPos;
+    if (m_onCancel) {
+        m_onCancel();
+    }
+    if (isVisible()) {
+        update();
+    }
+}
+
+bool SnowballCatcherWindow::event(QEvent *event)
+{
+    switch (event->type()) {
+    case QEvent::FocusOut:
+    case QEvent::WindowDeactivate:
+    case QEvent::Hide:
+    case QEvent::TouchCancel:
+        // Qt has no QEvent::Cancel; these are the cancel-like lifecycle events that mean the
+        // in-progress drag can no longer complete reliably.
+        cancelPress();
+        break;
+    default:
+        break;
+    }
+    return QRasterWindow::event(event);
+}
+
 void SnowballCatcherWindow::showEvent(QShowEvent *event)
 {
     QRasterWindow::showEvent(event);
     configureShell();
     setMask(QRegion());
     syncGeometry();
+}
+
+void SnowballCatcherWindow::hideEvent(QHideEvent *event)
+{
+    cancelPress();
+    QRasterWindow::hideEvent(event);
 }
 
 void SnowballCatcherWindow::paintEvent(QPaintEvent *)
@@ -129,16 +191,34 @@ void SnowballCatcherWindow::paintEvent(QPaintEvent *)
         if (dragLen >= SnowballPhysics::kClickDragThresholdPx) {
             const SnowballPhysics::SnowballVec2 velocity =
                 SnowballPhysics::slingshotVelocity(dx, dy, m_throwSpeed);
+            const float radius =
+                SnowballPhysics::kBaseRadiusPx *
+                std::clamp(m_snowballScale, config_limits::kSnowballScaleMin,
+                           config_limits::kSnowballScaleMax);
+            constexpr int kPreviewSamples = 8;
+            constexpr float kPreviewIntervalSec = 0.042f;
+            std::array<SnowballPhysics::SnowballPreviewPoint, kPreviewSamples> points{};
+            const int sampleCount = SnowballPhysics::simulatePreviewArc(
+                static_cast<float>(m_pressPos.x()),
+                static_cast<float>(m_pressPos.y()),
+                velocity.x,
+                velocity.y,
+                radius,
+                m_windSpeed,
+                kPreviewSamples,
+                kPreviewIntervalSec,
+                points.data());
             p.setPen(Qt::NoPen);
-            for (int step = 1; step <= 8; ++step) {
-                const float t = static_cast<float>(step) * 0.042f;
-                const SnowballPhysics::SnowballVec2 point = SnowballPhysics::ballisticPoint(
-                    static_cast<float>(m_pressPos.x()),
-                    static_cast<float>(m_pressPos.y()), velocity.x, velocity.y, t);
+            for (int i = 0; i < sampleCount; ++i) {
+                const int step = i + 1;
                 const int alpha = std::max(30, 210 - step * 22);
-                const qreal rad = std::max(2.0, 5.2 - static_cast<qreal>(step) * 0.35);
+                const qreal rad = std::max(
+                    2.0, static_cast<qreal>(points[static_cast<size_t>(i)].radius) * 0.42 -
+                             static_cast<qreal>(step) * 0.35);
                 p.setBrush(QColor(225, 242, 255, alpha));
-                p.drawEllipse(QPointF(point.x, point.y), rad, rad);
+                p.drawEllipse(QPointF(points[static_cast<size_t>(i)].x,
+                                      points[static_cast<size_t>(i)].y),
+                              rad, rad);
             }
         }
     }
@@ -162,7 +242,7 @@ void SnowballCatcherWindow::mousePressEvent(QMouseEvent *event)
         return;
     }
     if (event->button() == Qt::RightButton) {
-        m_leftPressed = false;
+        cancelPress();
         if (m_onRightClick) {
             m_onRightClick();
         }
@@ -179,6 +259,13 @@ void SnowballCatcherWindow::mouseMoveEvent(QMouseEvent *event)
         event->ignore();
         return;
     }
+    if (!(event->buttons() & Qt::LeftButton)) {
+        // Button state was released without a matching release event (e.g. focus/grabbed
+        // outside the surface): abort the drag rather than launching a stale preview.
+        cancelPress();
+        event->accept();
+        return;
+    }
     m_currentPos = event->position();
     if (m_onLeftMove) {
         m_onLeftMove(event->position());
@@ -190,6 +277,7 @@ void SnowballCatcherWindow::mouseMoveEvent(QMouseEvent *event)
 void SnowballCatcherWindow::mouseReleaseEvent(QMouseEvent *event)
 {
     if (!m_active) {
+        cancelPress();
         m_leftPressed = false;
         event->ignore();
         return;
@@ -200,6 +288,11 @@ void SnowballCatcherWindow::mouseReleaseEvent(QMouseEvent *event)
             m_onLeftRelease(event->position());
         }
         update();
+        event->accept();
+        return;
+    }
+    if (event->button() != Qt::LeftButton && m_leftPressed) {
+        cancelPress();
         event->accept();
         return;
     }
