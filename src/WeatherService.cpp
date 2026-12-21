@@ -6,7 +6,6 @@
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QJsonParseError>
-#include <QLocale>
 #include <QNetworkAccessManager>
 #include <QNetworkReply>
 #include <QNetworkRequest>
@@ -22,12 +21,28 @@ namespace {
 
 constexpr float kMinOutputMultiplier = 0.5f;
 constexpr float kMaxOutputMultiplier = 2.5f;
+// Audit against the corrected unit: snowfall is stored as preceding-hour snow depth in mm
+// (10 mm = 1 cm of snow). Light snow (~0.5 mm/h) maps to ~1.03x density / 1.06x
+// accumulation, moderate snow (5 mm/h = 0.5 cm/h) to 1.3x / 1.6x, and heavy snow
+// (>=10 mm/h = 1 cm/h) saturates at 1.6x / 2.2x with influence 1.0.
 constexpr float kMaxSnowfallForMapping = 10.0f;
 constexpr float kMaxWindForMapping = 120.0f;
 constexpr float kCalmWindKmh = 10.0f;
 constexpr float kDensityPerSnowfall = 0.06f;
 constexpr float kAccumulationPerSnowfall = 0.12f;
 constexpr float kWindPerKmh = 0.01f;
+
+// Same storage bounds used by both parseForecastJson and loadCache so a corrupted cache can
+// never inject infinities/overflow into the simulation.
+constexpr double kMaxMetricValue = 100000.0;
+constexpr double kMaxWeatherCodeValue = 999.0;
+
+// Unit conversion factors to the canonical stored units (mm and km/h).
+constexpr double kMmPerCm = 10.0;
+constexpr double kMmPerInch = 25.4;
+constexpr double kKmhPerMps = 3.6;
+constexpr double kKmhPerMph = 1.609344;
+constexpr double kKmhPerKnot = 1.852;
 
 const char kForecastEndpoint[] = "https://api.open-meteo.com/v1/forecast";
 const char kGeoLocateEndpoint[] = "https://get.geojs.io/v1/ip/geo.json";
@@ -96,10 +111,12 @@ QString formatTimestamp(const QDateTime &dateTime)
 
 QString formatConditions(const WeatherReading &reading)
 {
-    return QStringLiteral("%1 (code %2), snowfall %3 mm/h, rain %4 mm/h, wind %5 km/h")
+    // snowfallMmPerHour stores preceding-hour snow depth in mm; display it in the friendlier
+    // cm/h unit (10 mm = 1 cm). Rain stays in mm/h and wind in km/h.
+    return QStringLiteral("%1 (code %2), snowfall %3 cm/h, rain %4 mm/h, wind %5 km/h")
         .arg(weatherCodeDescription(reading.weatherCode))
         .arg(reading.weatherCode)
-        .arg(static_cast<double>(reading.snowfallMmPerHour), 0, 'f', 1)
+        .arg(static_cast<double>(reading.snowfallMmPerHour) / kMmPerCm, 0, 'f', 1)
         .arg(static_cast<double>(reading.rainMmPerHour), 0, 'f', 1)
         .arg(static_cast<double>(reading.windKmh), 0, 'f', 1);
 }
@@ -110,15 +127,16 @@ QString formatStatus(const WeatherReading &reading, const QString &prefix)
         .arg(prefix, formatConditions(reading), formatTimestamp(reading.fetchedAt));
 }
 
-bool readCoordinateValue(const QJsonObject &object, const QString &key, double *out)
+bool readCoordinateValue(const QJsonObject &object, const QString &key, double minValue,
+                         double maxValue, double *out)
 {
     const QJsonValue value = object.value(key);
     if (value.isString()) {
-        return parseCoordinate(value.toString(), out);
+        return parseCoordinate(value.toString(), out, minValue, maxValue);
     }
     if (value.isDouble()) {
         const double number = value.toDouble();
-        if (!std::isfinite(number)) {
+        if (!std::isfinite(number) || number < minValue || number > maxValue) {
             return false;
         }
         if (out) {
@@ -139,12 +157,8 @@ bool parseGeoLocateJson(const QByteArray &body, double *latitude, double *longit
     const QJsonObject object = document.object();
     double lat = 0.0;
     double lon = 0.0;
-    if (!readCoordinateValue(object, QStringLiteral("latitude"), &lat)
-        || !readCoordinateValue(object, QStringLiteral("longitude"), &lon)) {
-        return false;
-    }
-    if (!std::isfinite(lat) || !std::isfinite(lon) || lat < -90.0 || lat > 90.0 || lon < -180.0
-        || lon > 180.0) {
+    if (!readCoordinateValue(object, QStringLiteral("latitude"), -90.0, 90.0, &lat)
+        || !readCoordinateValue(object, QStringLiteral("longitude"), -180.0, 180.0, &lon)) {
         return false;
     }
     if (latitude) {
@@ -156,6 +170,22 @@ bool parseGeoLocateJson(const QByteArray &body, double *latitude, double *longit
     return true;
 }
 
+bool readUnitString(const QJsonObject &units, const QString &key, QString *out)
+{
+    const QJsonValue value = units.value(key);
+    if (!value.isString()) {
+        return false;
+    }
+    const QString unit = value.toString().trimmed().toLower();
+    if (unit.isEmpty()) {
+        return false;
+    }
+    if (out) {
+        *out = unit;
+    }
+    return true;
+}
+
 bool parseForecastJson(const QByteArray &body, WeatherReading *out)
 {
     QJsonParseError parseError{};
@@ -163,11 +193,57 @@ bool parseForecastJson(const QByteArray &body, WeatherReading *out)
     if (parseError.error != QJsonParseError::NoError || !document.isObject()) {
         return false;
     }
-    const QJsonValue currentValue = document.object().value(QStringLiteral("current"));
+    const QJsonObject root = document.object();
+    const QJsonValue currentValue = root.value(QStringLiteral("current"));
     if (!currentValue.isObject()) {
         return false;
     }
     const QJsonObject current = currentValue.toObject();
+
+    // Open-Meteo returns a current_units object describing the units of every field in
+    // current. Validate it so an API default change cannot silently misinterpret values.
+    const QJsonValue unitsValue = root.value(QStringLiteral("current_units"));
+    if (!unitsValue.isObject()) {
+        return false;
+    }
+    const QJsonObject units = unitsValue.toObject();
+    QString snowfallUnit;
+    QString rainUnit;
+    QString windUnit;
+    if (!readUnitString(units, QStringLiteral("snowfall"), &snowfallUnit)
+        || !readUnitString(units, QStringLiteral("rain"), &rainUnit)
+        || !readUnitString(units, QStringLiteral("wind_speed_10m"), &windUnit)) {
+        return false;
+    }
+
+    double snowfallToMm = 0.0;
+    if (snowfallUnit == QLatin1String("cm")) {
+        snowfallToMm = kMmPerCm;
+    } else if (snowfallUnit == QLatin1String("inch")) {
+        snowfallToMm = kMmPerInch;
+    } else {
+        return false;
+    }
+    double rainToMm = 0.0;
+    if (rainUnit == QLatin1String("mm")) {
+        rainToMm = 1.0;
+    } else if (rainUnit == QLatin1String("inch")) {
+        rainToMm = kMmPerInch;
+    } else {
+        return false;
+    }
+    double windToKmh = 0.0;
+    if (windUnit == QLatin1String("km/h")) {
+        windToKmh = 1.0;
+    } else if (windUnit == QLatin1String("m/s")) {
+        windToKmh = kKmhPerMps;
+    } else if (windUnit == QLatin1String("mph")) {
+        windToKmh = kKmhPerMph;
+    } else if (windUnit == QLatin1String("kn")) {
+        windToKmh = kKmhPerKnot;
+    } else {
+        return false;
+    }
 
     auto readNumber = [&current](const QString &key, double *value) -> bool {
         const QJsonValue jsonValue = current.value(key);
@@ -199,16 +275,36 @@ bool parseForecastJson(const QByteArray &body, WeatherReading *out)
         return false;
     }
 
+    const double snowfallMm = snowfall * snowfallToMm;
+    const double rainMm = rain * rainToMm;
+    const double windKmh = wind * windToKmh;
+    if (!std::isfinite(snowfallMm) || !std::isfinite(rainMm) || !std::isfinite(windKmh)) {
+        return false;
+    }
+
     WeatherReading reading;
     reading.valid = true;
-    reading.snowfallMmPerHour = static_cast<float>(std::clamp(snowfall, 0.0, 100000.0));
-    reading.rainMmPerHour = static_cast<float>(std::clamp(rain, 0.0, 100000.0));
-    reading.windKmh = static_cast<float>(std::clamp(wind, 0.0, 100000.0));
-    reading.weatherCode = static_cast<int>(std::clamp(code, 0.0, 999.0));
+    // snow accumulation is stored as mm of snow depth in the preceding hour (not liquid
+    // water equivalent): cm x 10 or inch x 25.4.
+    reading.snowfallMmPerHour =
+        static_cast<float>(std::clamp(snowfallMm, 0.0, kMaxMetricValue));
+    reading.rainMmPerHour = static_cast<float>(std::clamp(rainMm, 0.0, kMaxMetricValue));
+    reading.windKmh = static_cast<float>(std::clamp(windKmh, 0.0, kMaxMetricValue));
+    reading.weatherCode = static_cast<int>(std::clamp(code, 0.0, kMaxWeatherCodeValue));
     if (out) {
         *out = reading;
     }
     return true;
+}
+
+bool readingsEqual(const WeatherReading &a, const WeatherReading &b)
+{
+    // Compare simulation-relevant weather content only. Timestamp/source changes still update
+    // the status text (statusChanged) but do not need to trigger readingUpdated when the
+    // conditions are unchanged.
+    return a.valid == b.valid && a.weatherCode == b.weatherCode
+        && a.snowfallMmPerHour == b.snowfallMmPerHour && a.rainMmPerHour == b.rainMmPerHour
+        && a.windKmh == b.windKmh;
 }
 
 } // namespace
@@ -252,28 +348,6 @@ WeatherMultipliers mapWeatherToMultipliers(const WeatherReading &reading, float 
     return multipliers;
 }
 
-bool parseCoordinate(const QString &text, double *out)
-{
-    const QString trimmed = text.trimmed();
-    if (trimmed.isEmpty()) {
-        return false;
-    }
-    // A comma is a group separator in the C locale; reject comma-decimal input instead of
-    // silently misreading it as a different coordinate.
-    if (trimmed.contains(QLatin1Char(','))) {
-        return false;
-    }
-    bool ok = false;
-    const double value = QLocale::c().toDouble(trimmed, &ok);
-    if (!ok || !std::isfinite(value)) {
-        return false;
-    }
-    if (out) {
-        *out = value;
-    }
-    return true;
-}
-
 WeatherService::WeatherService(QObject *parent)
     : QObject(parent)
     , m_status(QStringLiteral("Disabled"))
@@ -282,6 +356,7 @@ WeatherService::WeatherService(QObject *parent)
 {
     m_refreshTimer->setSingleShot(false);
     m_refreshTimer->setTimerType(Qt::CoarseTimer);
+    m_refreshTimer->setInterval(m_intervalMinutes * 60 * 1000);
     connect(m_refreshTimer, &QTimer::timeout, this, [this]() {
         if (m_started && m_enabled) {
             refreshNow();
@@ -318,8 +393,8 @@ void WeatherService::configure(bool enabled, bool autoLocate, const QString &lat
     double lat = 0.0;
     double lon = 0.0;
     bool hasCoords = false;
-    if (parseCoordinate(latText, &lat) && parseCoordinate(lonText, &lon) && lat >= -90.0
-        && lat <= 90.0 && lon >= -180.0 && lon <= 180.0) {
+    if (parseCoordinate(latText, &lat, -90.0, 90.0)
+        && parseCoordinate(lonText, &lon, -180.0, 180.0)) {
         hasCoords = true;
     }
 
@@ -335,6 +410,9 @@ void WeatherService::configure(bool enabled, bool autoLocate, const QString &lat
     m_latitudeText = latText;
     m_longitudeText = lonText;
     m_intervalMinutes = clampedInterval;
+    if (m_refreshTimer) {
+        m_refreshTimer->setInterval(m_intervalMinutes * 60 * 1000);
+    }
     m_hasManualCoords = hasCoords;
     m_manualLatitude = effectiveLat;
     m_manualLongitude = effectiveLon;
@@ -400,6 +478,11 @@ void WeatherService::refreshNow()
     if (!m_enabled || m_pendingKind != RequestKind::None) {
         return;
     }
+    // Single cadence: the periodic timer is restarted only when the fetch cycle completes
+    // (success or failure), so a manual refresh resets the interval from completion time.
+    if (m_refreshTimer) {
+        m_refreshTimer->stop();
+    }
     if (m_hasManualCoords) {
         requestForecast(m_manualLatitude, m_manualLongitude);
         return;
@@ -414,6 +497,40 @@ void WeatherService::refreshNow()
     }
     // No coordinates and auto-locate is off: never touch the network.
     applyReading(WeatherReading{}, QStringLiteral("Waiting for coordinates"));
+}
+
+void WeatherService::clearCache()
+{
+    cancelPending();
+    const QString path = cacheFilePath();
+    if (!path.isEmpty()) {
+        QFile::remove(path);
+    }
+    const bool hadReading = m_lastReading.valid || !m_lastReading.source.isEmpty();
+    m_lastReading = WeatherReading{};
+    if (hadReading) {
+        emit readingUpdated(m_lastReading);
+    }
+    if (m_enabled) {
+        setStatus(QStringLiteral("Cache cleared"));
+    }
+}
+
+qint64 WeatherService::nextRefreshDelayMs(qint64 cacheAgeMs, int intervalMinutes)
+{
+    if (cacheAgeMs < 0) {
+        return 0;
+    }
+    const int resolvedInterval = intervalMinutes <= 0
+        ? kDefaultIntervalMinutes
+        : std::clamp(intervalMinutes, kMinIntervalMinutes, kMaxIntervalMinutes);
+    const qint64 intervalMs = static_cast<qint64>(resolvedInterval) * 60LL * 1000LL;
+    const qint64 remainingMs =
+        static_cast<qint64>(kCacheTtlSeconds) * 1000LL - cacheAgeMs;
+    if (remainingMs <= 0) {
+        return 0;
+    }
+    return std::min(remainingMs, intervalMs);
 }
 
 QString WeatherService::cacheFilePath()
@@ -463,6 +580,13 @@ bool WeatherService::loadCache(WeatherReading *out) const
         return false;
     }
     const QJsonObject object = document.object();
+    // Schema version must match exactly. The field name stayed snowfallMmPerHour even though
+    // its unit semantics were corrected, so version 1 files remain readable for their TTL.
+    const QJsonValue versionValue = object.value(QStringLiteral("version"));
+    if (!versionValue.isDouble()
+        || versionValue.toDouble() != static_cast<double>(kCacheVersion)) {
+        return false;
+    }
     if (!object.value(QStringLiteral("valid")).toBool(false)) {
         return false;
     }
@@ -504,10 +628,13 @@ bool WeatherService::loadCache(WeatherReading *out) const
 
     WeatherReading reading;
     reading.valid = true;
-    reading.snowfallMmPerHour = static_cast<float>(std::max(0.0, snowfall));
-    reading.rainMmPerHour = static_cast<float>(std::max(0.0, rain));
-    reading.windKmh = static_cast<float>(std::max(0.0, wind));
-    reading.weatherCode = static_cast<int>(std::clamp(code, 0.0, 999.0));
+    // Clamp to the same bounds as parseForecastJson before narrowing to float so a corrupt
+    // cache value such as 1e308 cannot become +inf.
+    reading.snowfallMmPerHour =
+        static_cast<float>(std::clamp(snowfall, 0.0, kMaxMetricValue));
+    reading.rainMmPerHour = static_cast<float>(std::clamp(rain, 0.0, kMaxMetricValue));
+    reading.windKmh = static_cast<float>(std::clamp(wind, 0.0, kMaxMetricValue));
+    reading.weatherCode = static_cast<int>(std::clamp(code, 0.0, kMaxWeatherCodeValue));
     reading.fetchedAt = fetchedAt.toUTC();
     reading.source = QStringLiteral("cache");
 
@@ -541,7 +668,7 @@ bool WeatherService::saveCache(const WeatherReading &reading) const
         : QDateTime::currentDateTimeUtc();
 
     QJsonObject object;
-    object.insert(QStringLiteral("version"), 1);
+    object.insert(QStringLiteral("version"), kCacheVersion);
     object.insert(QStringLiteral("valid"), true);
     object.insert(QStringLiteral("snowfallMmPerHour"),
                   static_cast<double>(reading.snowfallMmPerHour));
@@ -580,20 +707,18 @@ void WeatherService::beginSession(bool forceRefresh)
         applyReading(cached, formatStatus(cached, QStringLiteral("Cache")));
     }
 
-    if (m_refreshTimer) {
-        m_refreshTimer->start(m_intervalMinutes * 60 * 1000);
-    }
-
-    int delayMs = 0;
+    // Single cadence: schedule exactly one initial single-shot at the remaining cache TTL
+    // (capped at the sync interval). The periodic timer is not started here; it is
+    // (re)started only after a fetch cycle completes.
+    qint64 delayMs = 0;
     if (haveFreshCache && !forceRefresh) {
         const QDateTime now = QDateTime::currentDateTimeUtc();
-        const qint64 ageMs = cached.fetchedAt.toUTC().msecsTo(now);
-        const qint64 remainingMs =
-            static_cast<qint64>(kCacheTtlSeconds) * 1000 - ageMs;
-        delayMs = static_cast<int>(
-            std::clamp<qint64>(remainingMs, 0, 24LL * 3600 * 1000));
+        const qint64 rawAgeMs = cached.fetchedAt.toUTC().msecsTo(now);
+        // Future timestamps within the clock-skew tolerance count as age 0.
+        const qint64 ageMs = std::max<qint64>(0, rawAgeMs);
+        delayMs = nextRefreshDelayMs(ageMs, m_intervalMinutes);
     }
-    QTimer::singleShot(delayMs, this, [this, token]() {
+    QTimer::singleShot(static_cast<int>(delayMs), this, [this, token]() {
         if (m_started && m_enabled && token == m_sessionToken) {
             refreshNow();
         }
@@ -625,6 +750,12 @@ void WeatherService::requestGeolocation()
     connect(reply, &QNetworkReply::finished, this, [this, reply]() {
         onReplyFinished(reply);
     });
+    connect(reply, &QNetworkReply::readyRead, this, [this, reply]() {
+        if (reply == m_pendingReply && reply->bytesAvailable() > kMaxResponseBytes) {
+            reply->setProperty("linuxSnowResponseTooLarge", true);
+            reply->abort();
+        }
+    });
 }
 
 void WeatherService::requestForecast(double latitude, double longitude)
@@ -655,6 +786,12 @@ void WeatherService::requestForecast(double latitude, double longitude)
     connect(reply, &QNetworkReply::finished, this, [this, reply]() {
         onReplyFinished(reply);
     });
+    connect(reply, &QNetworkReply::readyRead, this, [this, reply]() {
+        if (reply == m_pendingReply && reply->bytesAvailable() > kMaxResponseBytes) {
+            reply->setProperty("linuxSnowResponseTooLarge", true);
+            reply->abort();
+        }
+    });
 }
 
 void WeatherService::onReplyFinished(QNetworkReply *reply)
@@ -670,20 +807,37 @@ void WeatherService::onReplyFinished(QNetworkReply *reply)
     m_pendingReply = nullptr;
     m_pendingKind = RequestKind::None;
 
-    const QByteArray body = reply->readAll();
     const QNetworkReply::NetworkError networkError = reply->error();
     const QString errorString = reply->errorString();
     const QVariant statusAttribute = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute);
     const int httpStatus = statusAttribute.isValid() ? statusAttribute.toInt() : 0;
+    const bool flaggedTooLarge = reply->property("linuxSnowResponseTooLarge").toBool();
+    bool tooLarge = flaggedTooLarge || reply->bytesAvailable() > kMaxResponseBytes;
+    QByteArray body;
+    if (!tooLarge && networkError == QNetworkReply::NoError && httpStatus < 400) {
+        // Read at most cap + 1 bytes so a too-large body is detected without unbounded
+        // allocation.
+        body = reply->read(kMaxResponseBytes + 1);
+        if (body.size() > kMaxResponseBytes) {
+            tooLarge = true;
+            if (reply->isRunning()) {
+                reply->abort();
+            }
+        }
+    }
     reply->deleteLater();
 
-    if (networkError != QNetworkReply::NoError) {
+    if (networkError != QNetworkReply::NoError && !flaggedTooLarge) {
         handleFailure(errorString.isEmpty() ? QStringLiteral("Weather request failed")
                                             : errorString);
         return;
     }
     if (httpStatus >= 400) {
         handleFailure(QStringLiteral("HTTP %1").arg(httpStatus));
+        return;
+    }
+    if (flaggedTooLarge || tooLarge) {
+        handleFailure(QStringLiteral("Weather response too large"));
         return;
     }
 
@@ -711,6 +865,7 @@ void WeatherService::onReplyFinished(QNetworkReply *reply)
         reading.source = QStringLiteral("live");
         saveCache(reading);
         applyReading(reading, formatStatus(reading, QStringLiteral("Live")));
+        restartPeriodicRefresh();
     }
 }
 
@@ -732,6 +887,7 @@ void WeatherService::handleFailure(const QString &errorText)
         const QString status = QStringLiteral("%1 (%2)")
             .arg(formatStatus(cached, QStringLiteral("Offline (cache)")), safeError);
         applyReading(cached, status);
+        restartPeriodicRefresh();
         return;
     }
     if (m_lastReading.valid && isCacheFresh(m_lastReading)) {
@@ -740,20 +896,37 @@ void WeatherService::handleFailure(const QString &errorText)
         const QString status = QStringLiteral("%1 (%2)")
             .arg(formatStatus(fallback, QStringLiteral("Offline (cache)")), safeError);
         applyReading(fallback, status);
+        restartPeriodicRefresh();
         return;
     }
     applyReading(WeatherReading{},
                  QStringLiteral("Offline: %1 - neutral weather").arg(safeError));
+    restartPeriodicRefresh();
 }
 
 void WeatherService::applyReading(const WeatherReading &reading, const QString &status)
 {
+    const bool readingDiffers = !m_hasAppliedReading || !readingsEqual(m_lastReading, reading);
     m_lastReading = reading;
+    m_hasAppliedReading = true;
     const bool statusDiffers = (m_status != status);
     m_status = status;
-    emit readingUpdated(reading);
+    if (readingDiffers) {
+        emit readingUpdated(reading);
+    }
     if (statusDiffers) {
         emit statusChanged(status);
+    }
+}
+
+void WeatherService::restartPeriodicRefresh()
+{
+    if (!m_refreshTimer) {
+        return;
+    }
+    m_refreshTimer->stop();
+    if (m_started && m_enabled) {
+        m_refreshTimer->start(m_intervalMinutes * 60 * 1000);
     }
 }
 
