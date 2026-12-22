@@ -14,9 +14,9 @@ A C++20 / Qt6 / OpenGL desktop snow and holiday overlay for KDE Plasma 6 on Wayl
 
 <br>
 
-<img src="docs/images/app-main.png" alt="Real OpenGL capture of OverlayWindow rendering Classic Snowfall over the real Qt6 Breeze Dark SettingsDialog window" width="880">
+<img src="docs/images/demo.gif" alt="Looping capture of letitsnow running Classic Snowfall over the real Qt6 SettingsDialog with falling parallax snow, twinkling garland lights, window-ledge drift, icicles, tree, and snowman with red scarf" width="880">
 
-<sub>Real OpenGL frame from <code>OverlayWindow::paintGL()</code> (AMD Radeon 780M, Mesa) showing top-edge pine garland, C7 bulbs, crystal frost, 28&nbsp;px window-ledge snowdrift, hanging icicles, corner tree, and snowman composited over the real Qt6 Breeze Dark <code>SettingsDialog</code> (<code>Snow &amp; Wind</code> tab) on a plain desktop backdrop.</sub>
+<sub>Live looping capture (4.0&nbsp;s, 20&nbsp;FPS) from <code>OverlayWindow::paintGL()</code> (AMD Radeon 780M, Mesa) over the real Qt6 Breeze Dark <code>SettingsDialog</code> using the live Plasma accent palette (<code>#96282A</code>) on a plain desktop backdrop.</sub>
 
 </div>
 
@@ -24,13 +24,49 @@ A C++20 / Qt6 / OpenGL desktop snow and holiday overlay for KDE Plasma 6 on Wayl
 
 ## Showcase
 
-### Blizzard Preset &amp; Sleigh Pass
+### Blizzard, Clearing Gust &amp; Sleigh Pass
 
 <p align="center">
-  <img src="docs/images/feature-blizzard-sleigh.png" alt="Real OpenGL capture of the Blizzard built-in preset with Santa sleigh, reindeer stardust trail, and parachuting gift drop" width="860">
+  <img src="docs/images/features-demo.gif" alt="Looping capture of the Blizzard preset with clearing wind gust, Santa sleigh, Rudolph, stardust trail, parachuting gift drops, and snowman with red scarf" width="820">
   <br>
-  <sub>Real <code>OverlayWindow::paintGL()</code> capture running the built-in <code>Blizzard</code> preset (2400 base flakes, 1.95&times; fall, 2.40&times; wind, 64&nbsp;px drift cap) with an active sleigh pass and parachuting gift drop over a plain desktop backdrop.</sub>
+  <sub>Live looping capture (3.0&nbsp;s, 20&nbsp;FPS) running the built-in <code>Blizzard</code> preset with a triggered wind gust, Santa sleigh flight, stardust trail, and parachuting gift drops.</sub>
 </p>
+
+### Overlay Gallery
+
+<table>
+  <tr>
+    <td align="center" width="50%">
+      <img src="docs/images/app-main.png" alt="Real OpenGL capture of Classic Snowfall over the real SettingsDialog window with 28 px snowdrift, icicles, garland, tree, and snowman with red scarf" width="440">
+      <br>
+      <strong>Main Overlay (Classic Snowfall)</strong> &mdash; Top garland, crystal frost, 28&nbsp;px window-top drift, hanging icicles, corner tree, and red-scarf snowman over <code>SettingsDialog</code>.
+    </td>
+    <td align="center" width="50%">
+      <img src="docs/images/closeup-snowman.png" alt="2.6x close-up OpenGL capture of the procedural snowman with red scarf, mittens, and hat band beside the decorated pine tree, gifts, and snowdrift" width="440">
+      <br>
+      <strong>Detail Close-Up (2.6&times; SDF)</strong> &mdash; Procedural snowman (red knit scarf, mittens, and hat band), decorated pine tree, gifts, and snowdrift.
+    </td>
+  </tr>
+  <tr>
+    <td align="center" width="50%">
+      <img src="docs/images/feature-blizzard-sleigh.png" alt="Real OpenGL capture of the Blizzard preset with Santa sleigh, Rudolph, stardust trail, two parachuting gifts, deep snowdrift, and snowman with red scarf" width="440">
+      <br>
+      <strong>Blizzard &amp; Sleigh Pass</strong> &mdash; 2400 base flakes, 2.40&times; wind, 36&nbsp;px drift, Santa sleigh, Rudolph, and two parachuting gift drops.
+    </td>
+    <td align="center" width="50%">
+      <img src="docs/images/feature-cozy-lights.png" alt="Real OpenGL capture of the Cozy Cabin preset with Warm White string lights on top, left, and right edges, corner frost, drift-only snowfall, tree, and snowman with red scarf" width="440">
+      <br>
+      <strong>Cozy Cabin (Warm White)</strong> &mdash; Drift-only snowfall (0&nbsp;px cap), Warm White lights on top/left/right edges, and stronger corner frost.
+    </td>
+  </tr>
+  <tr>
+    <td align="center" colspan="2">
+      <img src="docs/images/feature-flurry-tray.png" alt="Real OpenGL capture of Light Flurry with Candy Cane lights, tree on left, snowman with red scarf on right, and the real TrayController context menu" width="660">
+      <br>
+      <strong>Light Flurry &amp; System Tray Menu</strong> &mdash; Candy Cane lights, left-placed tree with snowman on the right, and the real <code>TrayController</code> <code>QMenu</code>.
+    </td>
+  </tr>
+</table>
 
 ### Built-in Presets
 
