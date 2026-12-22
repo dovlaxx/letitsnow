@@ -133,7 +133,7 @@ jobs:
           appstreamcli validate --no-net resources/io.github.linuxsnow.Overlay.metainfo.xml
           rm -rf /tmp/stage
           DESTDIR=/tmp/stage cmake --install build --prefix /usr
-          grep -q "ExecStart=/usr/bin/linux-snow" /tmp/stage/lib/systemd/user/linux-snow.service
+          grep -q "ExecStart=/usr/bin/linux-snow" /tmp/stage/usr/lib/systemd/user/linux-snow.service
           test -f /tmp/stage/usr/share/applications/io.github.linuxsnow.Overlay.desktop
           test -f /tmp/stage/usr/share/metainfo/io.github.linuxsnow.Overlay.metainfo.xml
 
