@@ -74,7 +74,7 @@ Each built-in preset (`src/Config.cpp`) controls particle density, fall velocity
 
 | Preset | Base flakes (1080p) | Fall speed | Wind | Pile cap | Melt rate | Lights &amp; twinkle |
 |---|---:|---:|---:|---:|---:|---|
-| **Classic Snowfall** | `600` | `1.00×` | `1.00×` | `24 px` | `0.012 px/s` | Classic (`2.4 rad/s`) |
+| **Classic Snowfall** | `750` | `1.00×` | `1.00×` | `24 px` | `0.012 px/s` | Classic (`2.4 rad/s`) |
 | **Blizzard** | `2400` | `1.95×` | `2.40×` | `64 px` | `0.040 px/s` | Classic (`4.2 rad/s`) |
 | **Light Flurry** | `300` | `0.75×` | `0.45×` | `18 px` | `0.080 px/s` | Classic (`2.4 rad/s`) |
 | **Cozy Cabin** | `420` | `0.60×` | `0.25×` | `0 px` (drift-only) | `0.012 px/s` | Warm White (`1.4 rad/s`) |
@@ -269,12 +269,12 @@ id	class	x	y	w	h	stack	active	titlebarMask	fullscreen
 <details>
 <summary>Config v14 Keys and Seasonal Schedule</summary>
 
-`configVersion` is `14`. Older configs migrate cleanly with neutral defaults (`accumulationGain 1.0`, `autoGustStrength 1.0`, `autoGustCooldownSec 32`, `autoGustDurationSec 4.2`, `windowPileHeightLimit 0` inheriting `accumulationHeightLimit`, `tintDecorWithAccent false` keeping classic red snowman decor); `persistAccumulation` defaults to `true`. Built-in presets preserve all Config v14 and seasonal schedule fields; custom presets overlay only the keys present in the file.
+`configVersion` is `14`. Older configs migrate cleanly with neutral defaults (`accumulationGain 1.0`, `autoGustStrength 1.0`, `autoGustCooldownSec 45`, `autoGustDurationSec 4.2`, `windowPileHeightLimit 18`, `tintDecorWithAccent false` keeping classic red snowman decor); `persistAccumulation` defaults to `true`. Built-in presets preserve all Config v14 and seasonal schedule fields; custom presets overlay only the keys present in the file.
 
 | Section | JSON key | Default | Range / values |
 |---|---|---|---|
 | Snow & Wind | `autoGustStrength` | `1.0` | `0.25–2.0` |
-| Snow & Wind | `autoGustCooldownSec` | `32` | `8–180` s (&plusmn;6 s spread) |
+| Snow & Wind | `autoGustCooldownSec` | `45` | `8–180` s (&plusmn;6 s spread) |
 | Snow & Wind | `autoGustDurationSec` | `4.2` | `1.0–10.0` s |
 | Dynamic Weather | `weatherCycleEnabled` | `false` | bool |
 | Dynamic Weather | `weatherCyclePeriodMin` | `20` | `5–60` min |
@@ -285,9 +285,9 @@ id	class	x	y	w	h	stack	active	titlebarMask	fullscreen
 | Mouse | `cursorMeltEnabled` | `false` | bool (mutually exclusive with `cursorShoveEnabled`) |
 | Piling | `accumulationGain` | `1.0` | `0.35–2.50` |
 | Piling | `persistAccumulation` | `true` | bool |
-| Window Piling | `windowPileHeightLimit` | `0` | `0–120` px (`0` = inherit Max Depth) |
+| Window Piling | `windowPileHeightLimit` | `18` | `0–120` px (`0` = inherit Max Depth) |
 | Window Piling | `windowSnowBoost` | `1.0` | `0.5–3.0` |
-| Window Piling | `windowMeltScale` | `0.75` | `0.3–1.0` |
+| Window Piling | `windowMeltScale` | `0.65` | `0.3–1.0` |
 | Window Piling | `windowGustRetention` | `0.75` | `0.0–1.0` |
 | Window Piling | `windowSlideEnabled` | `true` | bool |
 | Window Piling | `windowSlideScale` | `1.0` | `0.5–2.0` |
@@ -318,7 +318,7 @@ id	class	x	y	w	h	stack	active	titlebarMask	fullscreen
 <details>
 <summary>Resolution-Aware Density, Custom PNGs, and Experimental wlroots</summary>
 
-**Density scaling:** `flakeDensity` (`100–4000`) is a `1920x1080` logical-pixel base count:
+**Density scaling:** `flakeDensity` (`100–4000`, default `750`) is a `1920x1080` logical-pixel base count:
 
 - `areaFactor = clamp((width * height) / 2,073,600, 0.25, 4.0)`
 - `effectiveFlakeCount = clamp(round(flakeDensity * densityScale * areaFactor), 50, 8000)`

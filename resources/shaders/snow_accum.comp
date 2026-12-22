@@ -43,8 +43,8 @@ uniform float uTime;
 uniform float uTimeWindBase;
 uniform float uWindStrength;
 uniform float uMeltStep;
-// Window-top melt scale (matches SnowConfig::windowMeltScale default 0.75).
-uniform float uWindowMeltScale = 0.75;
+// Window-top melt scale (matches SnowConfig::windowMeltScale default 0.65).
+uniform float uWindowMeltScale = 0.65;
 // Fraction of window-top snow surviving wind gusts (matches SnowConfig::windowGustRetention default 0.75).
 uniform float uWindowGustRetention = 0.75;
 // Horizontal window-drag edge shedding (signed shedBase per surface row; + = right, - = left).

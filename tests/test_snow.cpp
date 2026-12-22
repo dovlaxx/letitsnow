@@ -862,7 +862,7 @@ void TestLinuxSnow::testConfigClampAndRoundtrip()
         fv5.write(R"({"configVersion":5,"flakeDensity":1200,"meltRate":0.045,"accumulationHeightLimit":18.0,"accentColorSync":false,"mouseRepulsionRadius":52.0,"mouseRepulsionForce":580.0})");
         fv5.close();
         const SnowConfig upgradedV5 = SnowConfig::load();
-        QCOMPARE(upgradedV5.flakeDensity, 600);
+        QCOMPARE(upgradedV5.flakeDensity, 750);
         QCOMPARE(upgradedV5.meltRate, 0.012f);
         QCOMPARE(upgradedV5.accumulationHeightLimit, 24.0f);
         QCOMPARE(upgradedV5.accentColorSync, true);
@@ -888,7 +888,7 @@ void TestLinuxSnow::testConfigClampAndRoundtrip()
         f3.close();
         const SnowConfig upgradedV2 = SnowConfig::load();
         QCOMPARE(upgradedV2.meltRate, SnowConfig{}.meltRate);
-        QCOMPARE(upgradedV2.cornerFrostOpacity, 0.0f);
+        QCOMPARE(upgradedV2.cornerFrostOpacity, 0.12f);
     }
 
     if (oldXdg.isEmpty()) {
@@ -1164,12 +1164,15 @@ void TestLinuxSnow::testDockSnapAndIdleCursorCap()
     }
     QVERIFY(!disabledHasCursor);
 
-    // Linked melt scales proportionally with flakeDensity * fallSpeed
+    // Linked melt scales proportionally with flakeDensity * fallSpeed (normalized
+    // against the CURRENT default density, whatever that ships as).
     cfg.flakeDensity = 300;
     cfg.fallSpeed = 1.0f;
     cfg.linkMeltToFallRate = true;
     sim.applyConfig(cfg);
-    QVERIFY(std::abs(sim.effectiveMeltMultiplier() - 0.5f * sim.postGustMeltMultiplier()) < 0.02f);
+    const float expectedLinkedMelt =
+        (300.0f / static_cast<float>(SnowConfig{}.flakeDensity)) * sim.postGustMeltMultiplier();
+    QVERIFY(std::abs(sim.effectiveMeltMultiplier() - expectedLinkedMelt) < 0.02f);
 }
 
 void TestLinuxSnow::testWindModesAndManualGust()
@@ -2134,6 +2137,7 @@ void TestLinuxSnow::testShakeClumpSizeMatchesAccumulatedDepth()
         cfg.meltRate = 0.0f;
         cfg.windStrength = 0.0f;
         cfg.accumulationHeightLimit = targetAccumLimit;
+        cfg.windowPileHeightLimit = 0.0f; // windows inherit the scenario limit (v14 ships a 18 px default)
         cfg.windowSnowEnabled = true;
         cfg.windowShakeAvalanche = true;
         sim.applyConfig(cfg);
@@ -3865,7 +3869,7 @@ void TestLinuxSnow::testConfigV12FeatureKeysRoundtrip()
     QCOMPARE(both.cursorMeltEnabled, false);
     // Window piling defaults
     QVERIFY(std::abs(defaults.windowSnowBoost - 1.0f) < 1e-5f);
-    QVERIFY(std::abs(defaults.windowMeltScale - 0.75f) < 1e-5f);
+    QVERIFY(std::abs(defaults.windowMeltScale - 0.65f) < 1e-5f);
     QCOMPARE(defaults.windowSlideEnabled, true);
     QVERIFY(std::abs(defaults.windowSlideScale - 1.0f) < 1e-5f);
     // Snowball defaults
@@ -4087,9 +4091,9 @@ void TestLinuxSnow::testConfigV13FeatureKeysRoundtrip()
     QVERIFY(std::abs(defaults.accumulationGain - 1.0f) < 1e-5f);
     QCOMPARE(defaults.persistAccumulation, true);
     QVERIFY(std::abs(defaults.autoGustStrength - 1.0f) < 1e-5f);
-    QVERIFY(std::abs(defaults.autoGustCooldownSec - 32.0f) < 1e-5f);
+    QVERIFY(std::abs(defaults.autoGustCooldownSec - 45.0f) < 1e-5f);
     QVERIFY(std::abs(defaults.autoGustDurationSec - 4.2f) < 1e-5f);
-    QVERIFY(std::abs(defaults.windowPileHeightLimit) < 1e-5f);
+    QVERIFY(std::abs(defaults.windowPileHeightLimit - 18.0f) < 1e-5f);
 
     SnowConfig low = defaults;
     low.accumulationGain = 0.0f;
@@ -4198,7 +4202,7 @@ void TestLinuxSnow::testConfigV13FeatureKeysRoundtrip()
     QVERIFY(std::abs(defaulted.autoGustStrength - defaults.autoGustStrength) < 1e-5f);
     QVERIFY(std::abs(defaulted.autoGustCooldownSec - defaults.autoGustCooldownSec) < 1e-5f);
     QVERIFY(std::abs(defaulted.autoGustDurationSec - defaults.autoGustDurationSec) < 1e-5f);
-    QVERIFY(std::abs(defaulted.windowPileHeightLimit) < 1e-5f);
+    QVERIFY(std::abs(defaulted.windowPileHeightLimit - 18.0f) < 1e-5f);
     QCOMPARE(defaulted.tintDecorWithAccent, false);
 
     QJsonObject outOfRange;
@@ -4238,7 +4242,7 @@ void TestLinuxSnow::testConfigV12ToV13Migration()
     QVERIFY(std::abs(migrated.autoGustStrength - defaults.autoGustStrength) < 1e-5f);
     QVERIFY(std::abs(migrated.autoGustCooldownSec - defaults.autoGustCooldownSec) < 1e-5f);
     QVERIFY(std::abs(migrated.autoGustDurationSec - defaults.autoGustDurationSec) < 1e-5f);
-    QVERIFY(std::abs(migrated.windowPileHeightLimit) < 1e-5f);
+    QVERIFY(std::abs(migrated.windowPileHeightLimit - 18.0f) < 1e-5f);
     QCOMPARE(migrated.toJsonObject().value(QStringLiteral("configVersion")).toInt(), 14);
     QCOMPARE(migrated.tintDecorWithAccent, false);
 
@@ -4505,19 +4509,19 @@ void TestLinuxSnow::testAutoGustScheduleDefaultsAndStrength()
         return trace;
     };
 
-    // Defaults reproduce the legacy schedule: first gust at 14 s, 4.2 s duration,
-    // then cooldown 26 + rand*12 (i.e. within the legacy 26..38 s window).
-    const GustTrace defaults = runTrace(SnowConfig{}, 70.0);
+    // Defaults ship the v14 calmer cadence: first gust at 14 s, 4.2 s duration,
+    // then cooldown 45-6+rand*12 (i.e. within the 39..51 s window).
+    const GustTrace defaults = runTrace(SnowConfig{}, 80.0);
     QVERIFY2(defaults.firstStart > 13.5 && defaults.firstStart < 14.5,
              qPrintable(QStringLiteral("Unexpected first auto-gust start: %1").arg(defaults.firstStart, 0, 'f', 3)));
     const double defaultDuration = defaults.firstEnd - defaults.firstStart;
     QVERIFY2(std::abs(defaultDuration - 4.2) <= 0.15,
              qPrintable(QStringLiteral("Default auto-gust duration %1 (expected 4.2)")
                             .arg(defaultDuration, 0, 'f', 3)));
-    QVERIFY2(defaults.secondStart > defaults.firstEnd, "Expected a second auto gust within 70 s");
+    QVERIFY2(defaults.secondStart > defaults.firstEnd, "Expected a second auto gust within 80 s");
     const double defaultCooldown = defaults.secondStart - defaults.firstEnd;
-    QVERIFY2(defaultCooldown >= 25.8 && defaultCooldown <= 38.2,
-             qPrintable(QStringLiteral("Default auto-gust cooldown %1 outside legacy 26..38 s window")
+    QVERIFY2(defaultCooldown >= 38.8 && defaultCooldown <= 51.2,
+             qPrintable(QStringLiteral("Default auto-gust cooldown %1 outside 39..51 s window")
                             .arg(defaultCooldown, 0, 'f', 3)));
     QVERIFY2(std::abs(defaults.firstPeak - 1.0f) <= 0.05f,
              qPrintable(QStringLiteral("Default auto-gust peak %1").arg(defaults.firstPeak, 0, 'f', 3)));
@@ -5978,6 +5982,7 @@ void TestLinuxSnow::testComputeWindowSlideParity()
     cfg.windowSnowEnabled = true;
     cfg.windowSlideEnabled = true;
     cfg.accumulationHeightLimit = 6.0f;
+    cfg.windowPileHeightLimit = 0.0f; // windows inherit the scenario limit (v14 ships a 18 px default)
 
     WindowSurfaceInfo win;
     win.id = QStringLiteral("compute-slide-window");
@@ -6268,6 +6273,7 @@ void TestLinuxSnow::testWindowSlideBufferedOverflowThreshold()
     cfg.windowSlideScale = 1.0f;
     cfg.windowShakeAvalanche = false;
     cfg.accumulationHeightLimit = 12.0f;
+    cfg.windowPileHeightLimit = 0.0f; // windows inherit the scenario limit (v14 ships a 18 px default)
     sim.applyConfig(cfg);
 
     WindowSurfaceInfo win;
@@ -6353,6 +6359,7 @@ void TestLinuxSnow::testWindowSlideEdgeAlignedAndMovedSpawn()
         cfg.windowSlideScale = 1.0f;
         cfg.windowShakeAvalanche = shakeAvalanche;
         cfg.accumulationHeightLimit = 12.0f;
+        cfg.windowPileHeightLimit = 0.0f; // windows inherit the scenario limit (v14 ships a 18 px default)
         return cfg;
     };
 
@@ -6832,6 +6839,7 @@ void TestLinuxSnow::testClumpPassThroughSaturatedWindow()
         cfg.windowSlideScale = 1.0f;
         cfg.windowShakeAvalanche = false;
         cfg.accumulationHeightLimit = 12.0f;
+        cfg.windowPileHeightLimit = 0.0f; // windows inherit the scenario limit (v14 ships a 18 px default)
         sim.applyConfig(cfg);
 
         WindowSurfaceInfo spawner;
@@ -7014,6 +7022,7 @@ void TestLinuxSnow::testClumpEdgeOverhangConservation()
     cfg.windowSlideScale = 1.0f;
     cfg.windowShakeAvalanche = false;
     cfg.accumulationHeightLimit = 12.0f;
+    cfg.windowPileHeightLimit = 0.0f; // windows inherit the scenario limit (v14 ships a 18 px default)
     sim.applyConfig(cfg);
 
     constexpr int kSpawnerIdx = 1;
@@ -7220,6 +7229,7 @@ void TestLinuxSnow::testClumpTerminatesOnSaturatedBottom()
     cfg.windowSlideScale = 1.0f;
     cfg.windowShakeAvalanche = false;
     cfg.accumulationHeightLimit = 12.0f;
+    cfg.windowPileHeightLimit = 0.0f; // windows inherit the scenario limit (v14 ships a 18 px default)
     sim.applyConfig(cfg);
 
     WindowSurfaceInfo win;
@@ -7947,7 +7957,7 @@ SnowConfig makeAllNonDefaultConfig()
     cfg.windowPileHeightLimit = 30.0f;
     cfg.persistAccumulation = false;
     cfg.taskbarOffset = 72;
-    cfg.autoDetectTaskbar = true;
+    cfg.autoDetectTaskbar = false; // v14 ships auto-detect on; fixture stays non-default
     cfg.meltRate = 0.25f;
     cfg.linkMeltToFallRate = true;
     cfg.windowSnowEnabled = false;
@@ -8024,9 +8034,9 @@ SnowConfig makeAllNonDefaultConfig()
     cfg.nightLightSync = false;
     cfg.accentColorSync = false;
     cfg.customAccentColor = QStringLiteral("#ff5500");
-    cfg.activeWindowDimmingEnabled = true;
+    cfg.activeWindowDimmingEnabled = false; // v14 ships dimming on; fixture stays non-default
     cfg.dimmedAppClasses = {QStringLiteral("customterm")};
-    cfg.dimmedOverlayBrightness = 0.55f;
+    cfg.dimmedOverlayBrightness = 0.45f;
     cfg.batteryPreset = QStringLiteral("Cozy Cabin");
     cfg.excludedAppClasses = QStringLiteral("custom_app");
 
@@ -9505,7 +9515,7 @@ void TestLinuxSnow::testComputePass0BottomRowNoClamp()
     gl.pUniform1f(u("uTimeWindBase"), 0.0f);
     gl.pUniform1f(u("uWindStrength"), 0.0f);
     gl.pUniform1f(u("uMeltStep"), 0.0f);
-    gl.pUniform1f(u("uWindowMeltScale"), 0.75f);
+    gl.pUniform1f(u("uWindowMeltScale"), SnowConfig{}.windowMeltScale);
     gl.pUniform1f(u("uGustFactor"), 0.0f);
     gl.pUniform1f(u("uAccumLimit"), kLimit);
     gl.pUniform1i(u("uCursorActive"), 0);
@@ -9679,7 +9689,7 @@ void TestLinuxSnow::testComputeResamplePass2Conservation()
         gl.pUniform1f(u("uTimeWindBase"), 0.0f);
         gl.pUniform1f(u("uWindStrength"), 0.0f);
         gl.pUniform1f(u("uMeltStep"), 0.0f);
-        gl.pUniform1f(u("uWindowMeltScale"), 0.75f);
+        gl.pUniform1f(u("uWindowMeltScale"), SnowConfig{}.windowMeltScale);
         gl.pUniform1f(u("uGustFactor"), 0.0f);
         gl.pUniform1f(u("uAccumLimit"), 24.0f);
         gl.pUniform1i(u("uCursorActive"), 0);
@@ -9810,6 +9820,7 @@ void TestLinuxSnow::testVanishedWindowFlushesParkedBuffers()
     cfg.windowSlideEnabled = true;
     cfg.windowSlideScale = 1.0f;
     cfg.accumulationHeightLimit = 12.0f;
+    cfg.windowPileHeightLimit = 0.0f; // windows inherit the scenario limit (v14 ships a 18 px default)
 
     SnowSimulation sim;
     sim.setSeed(1357u);

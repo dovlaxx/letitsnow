@@ -169,8 +169,10 @@ void TestSnowDensity::testLinkedMeltMultiplierResolutionIndependent() {
     const float melt4k = sim4k.effectiveMeltMultiplier();
     QVERIFY2(std::abs(melt1080 - melt4k) < 1e-5f,
              "Linked melt multiplier must not depend on resolution area factor");
-    QVERIFY(std::abs(melt1080 - 0.5f * sim1080.postGustMeltMultiplier()) < 0.02f);
-    QVERIFY(std::abs(melt4k - 0.5f * sim4k.postGustMeltMultiplier()) < 0.02f);
+    const float expectedLinkedMelt =
+        (300.0f / static_cast<float>(SnowConfig{}.flakeDensity)) * sim1080.postGustMeltMultiplier();
+    QVERIFY(std::abs(melt1080 - expectedLinkedMelt) < 0.02f);
+    QVERIFY(std::abs(melt4k - expectedLinkedMelt) < 0.02f);
 
     // Resizing the same simulation 1080p -> 4K must not change linked melt speed either.
     sim1080.resize(k4K);

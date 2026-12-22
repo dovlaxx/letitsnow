@@ -15,7 +15,7 @@ struct MonitorOverride {
 
 struct SnowConfig {
     // Snow physics & visuals
-    int flakeDensity = 600;             // Flakes per monitor (100 - 4000)
+    int flakeDensity = 750;             // Flakes per monitor (100 - 4000)
     float flakeScale = 1.0f;            // Multiplier (0.4 - 2.5)
     int snowflakeStyle = 0;             // 0 = Auto (Mixed), 1 = Crystals Only, 2 = Soft Puffs Only
     float fallSpeed = 1.0f;             // Multiplier (0.2 - 3.0)
@@ -23,7 +23,7 @@ struct SnowConfig {
     int windMode = 0;                   // 0 = Auto, 1 = Left->Right, 2 = Right->Left, 3 = Calm
     bool autoGustsEnabled = true;       // Periodic automatic clearing gusts & melt boost
     float autoGustStrength = 1.0f;      // Auto-gust intensity multiplier (0.25 - 2.0)
-    float autoGustCooldownSec = 32.0f;  // Base auto-gust cooldown in seconds (8 - 180)
+    float autoGustCooldownSec = 45.0f;  // Base auto-gust cooldown in seconds (8 - 180)
     float autoGustDurationSec = 4.2f;   // Auto-gust duration in seconds (1.0 - 10.0)
     float parallaxDepth = 1.0f;         // Multiplier (0.0 - 2.0)
 
@@ -44,16 +44,16 @@ struct SnowConfig {
     // Accumulation & weather interactions
     float accumulationHeightLimit = 24.0f; // Max snow pile height in px (0 - 120)
     float accumulationGain = 1.0f;         // Snow deposit gain multiplier (0.35 - 2.50)
-    float windowPileHeightLimit = 0.0f;    // Window pile cap in px (0 = inherit accumulationHeightLimit)
+    float windowPileHeightLimit = 18.0f;   // Window pile cap in px (0 = inherit accumulationHeightLimit)
     bool persistAccumulation = true;       // Restore accumulated snow across restarts
     int taskbarOffset = 44;                // Bottom panel height offset in px (0 - 200)
-    bool autoDetectTaskbar = false;        // Optional KWin MaximizeArea panel snap
+    bool autoDetectTaskbar = true;         // Optional KWin MaximizeArea panel snap
     float meltRate = 0.012f;               // Equilibrium melt rate in px/s (0.0 - 10.0)
     bool linkMeltToFallRate = false;       // Scale melt speed with density & fall speed
     bool windowSnowEnabled = true;         // Accumulate snow on top of open windows
     bool windowShakeAvalanche = true;      // Shake windows to shed snow
     float windowSnowBoost = 1.0f;          // Multiplier for window-top snow accumulation (0.5 - 3.0)
-    float windowMeltScale = 0.75f;         // Multiplier for window-top melt speed (0.3 - 1.0)
+    float windowMeltScale = 0.65f;         // Multiplier for window-top melt speed (0.3 - 1.0)
     float windowGustRetention = 0.75f;     // Fraction of window-top snow surviving wind gusts (0.0 - 1.0)
     bool windowSlideEnabled = true;        // Slide overfull window snow off as falling clumps
     float windowSlideScale = 1.0f;         // Multiplier for window slide-off clump size (0.5 - 2.0)
@@ -75,9 +75,9 @@ struct SnowConfig {
     float lightsScale = 1.0f;           // Multiplier for string lights thickness (0.5 - 2.0)
     float twinkleSpeed = 2.4f;          // rad/s (0.2 - 8.0)
     bool lightsWindEnabled = true;      // Sway string light strands & bulbs in wind
-    float cornerFrostOpacity = 0.0f;    // 0.0 - 0.8 subtle corner frost (disabled by default)
+    float cornerFrostOpacity = 0.12f;   // 0.0 - 0.8 subtle corner frost (subtle vignette by default)
     bool reindeerEnabled = true;
-    float reindeerIntervalSec = 45.0f;  // seconds between flights (10 - 300)
+    float reindeerIntervalSec = 105.0f; // seconds between flights (10 - 300)
     float sleighScale = 1.15f;          // Multiplier (0.5 - 4.0) for flying sleigh & reindeer
     bool sleighGiftDropEnabled = true;  // Sleigh drops tiny glowing gift box onto taskbar snow
     int giftMaxCount = 4;               // Max gifts dropped per Santa pass (1 - 8)
@@ -125,7 +125,7 @@ struct SnowConfig {
     bool accentColorSync = true;        // Sync bulb/ornament palette with KDE Plasma accent color
     QString customAccentColor = QStringLiteral("#3daee9"); // Custom accent color when Plasma sync is off
     bool tintDecorWithAccent = false;   // Blend active accent into snowman scarf/mittens/hat and tree ornaments/gift
-    bool activeWindowDimmingEnabled = false; // Fade brightness when focused on coding/terminal apps
+    bool activeWindowDimmingEnabled = true; // Fade brightness when focused on coding/terminal apps
     QStringList dimmedAppClasses = {
         QStringLiteral("konsole"),
         QStringLiteral("alacritty"),
@@ -133,7 +133,7 @@ struct SnowConfig {
         QStringLiteral("code"),
         QStringLiteral("kdevelop"),
         QStringLiteral("jetbrains-*")};
-    float dimmedOverlayBrightness = 0.35f; // Multiplier (0.15 - 1.0) while focused on dimmed apps
+    float dimmedOverlayBrightness = 0.55f; // Multiplier (0.15 - 1.0) while focused on dimmed apps
     QString batteryPreset;              // Optional preset name applied on battery (empty = default scale)
     QString excludedAppClasses = QStringLiteral("mpv, vlc, kodi, steam_app_*");
 

@@ -369,6 +369,7 @@ void TestLinuxSnowGui::testActiveDimmingAndHealthHintUi()
     SnowConfig cfg;
     cfg.vsyncEnabled = false;
     cfg.maxFps = 144;
+    cfg.activeWindowDimmingEnabled = false; // scenario starts with dimming off (v14 ships it on)
     SettingsDialog dialog(cfg);
 
     QCheckBox *dimCheck = findSettingSwitch(dialog, QStringLiteral("Dim over focused coding/terminal apps"));
@@ -1152,7 +1153,7 @@ void TestLinuxSnowGui::testFeatureSettingsPlaceholdersAndWiring()
         {QStringLiteral("Shovel with cursor"), [](SnowConfig &c) { c.cursorShoveEnabled = true; }},
         {QStringLiteral("Shovel strength"), [](SnowConfig &c) { c.cursorShoveForce = 1.0f; }},
         {QStringLiteral("Window pile amount"), [](SnowConfig &c) { c.windowSnowBoost = 1.0f; }},
-        {QStringLiteral("Window melt speed"), [](SnowConfig &c) { c.windowMeltScale = 0.75f; }},
+        {QStringLiteral("Window melt speed"), [](SnowConfig &c) { c.windowMeltScale = 0.65f; }},
         {QStringLiteral("Window gust retention"), [](SnowConfig &c) { c.windowGustRetention = 0.75f; }},
         {QStringLiteral("Slide off when overfull"), [](SnowConfig &c) { c.windowSlideEnabled = true; }},
         {QStringLiteral("Clump size"), [](SnowConfig &c) { c.windowSlideScale = 1.0f; }},
@@ -1700,9 +1701,9 @@ void TestLinuxSnowGui::testConfigV13SettingsRows()
     };
     const std::vector<SliderSpec> specs = {
         {QStringLiteral("Snow pile amount"), 35, 250, 100},
-        {QStringLiteral("Window pile limit"), 0, 120, 0},
+        {QStringLiteral("Window pile limit"), 0, 120, 18},
         {QStringLiteral("Gust strength"), 25, 200, 100},
-        {QStringLiteral("Gust cooldown"), 8, 180, 32},
+        {QStringLiteral("Gust cooldown"), 8, 180, 45},
         {QStringLiteral("Gust duration"), 10, 100, 42}};
     for (const SliderSpec &spec : specs) {
         QFrame *row = rowFor(spec.title);
@@ -1731,10 +1732,9 @@ void TestLinuxSnowGui::testConfigV13SettingsRows()
     QVERIFY(valueLabelFor(QStringLiteral("Snow pile amount")) != nullptr);
     QCOMPARE(valueLabelFor(QStringLiteral("Snow pile amount"))->text(), QStringLiteral("1.00x"));
     QVERIFY(valueLabelFor(QStringLiteral("Window pile limit")) != nullptr);
-    QCOMPARE(valueLabelFor(QStringLiteral("Window pile limit"))->text(),
-             QStringLiteral("Follow Max Depth"));
+    QCOMPARE(valueLabelFor(QStringLiteral("Window pile limit"))->text(), QStringLiteral("18 px"));
     QCOMPARE(valueLabelFor(QStringLiteral("Gust strength"))->text(), QStringLiteral("100%"));
-    QCOMPARE(valueLabelFor(QStringLiteral("Gust cooldown"))->text(), QStringLiteral("32 s"));
+    QCOMPARE(valueLabelFor(QStringLiteral("Gust cooldown"))->text(), QStringLiteral("45 s"));
     QCOMPARE(valueLabelFor(QStringLiteral("Gust duration"))->text(), QStringLiteral("4.2 s"));
 
     // setConfig reflects non-default values and exposes per-row resets.
@@ -1830,11 +1830,11 @@ void TestLinuxSnowGui::testConfigV13SettingsRows()
     using FieldReset = std::function<void(SnowConfig &)>;
     const std::vector<std::pair<QString, FieldReset>> resetSpecs = {
         {QStringLiteral("Snow pile amount"), [](SnowConfig &c) { c.accumulationGain = 1.0f; }},
-        {QStringLiteral("Window pile limit"), [](SnowConfig &c) { c.windowPileHeightLimit = 0.0f; }},
+        {QStringLiteral("Window pile limit"), [](SnowConfig &c) { c.windowPileHeightLimit = 18.0f; }},
         {QStringLiteral("Remember snow between restarts"),
          [](SnowConfig &c) { c.persistAccumulation = true; }},
         {QStringLiteral("Gust strength"), [](SnowConfig &c) { c.autoGustStrength = 1.0f; }},
-        {QStringLiteral("Gust cooldown"), [](SnowConfig &c) { c.autoGustCooldownSec = 32.0f; }},
+        {QStringLiteral("Gust cooldown"), [](SnowConfig &c) { c.autoGustCooldownSec = 45.0f; }},
         {QStringLiteral("Gust duration"), [](SnowConfig &c) { c.autoGustDurationSec = 4.2f; }}};
     for (const auto &spec : resetSpecs) {
         dialog.setConfig(modified);

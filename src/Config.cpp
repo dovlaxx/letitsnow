@@ -312,7 +312,9 @@ void applyJsonObjectToConfig(const QJsonObject &obj, SnowConfig &cfg, int defaul
     if (obj.contains("cornerFrostOpacity")) {
         float cf = static_cast<float>(obj["cornerFrostOpacity"].toDouble(cfg.cornerFrostOpacity));
         if (version < 4 && std::abs(cf - 0.22f) < 0.005f) {
-            cf = 0.0f;
+            // The pre-v4 default (0.22) must not carry forward as an explicit value;
+            // fall back to the CURRENT default instead of a hardcoded one.
+            cf = SnowConfig{}.cornerFrostOpacity;
         }
         cfg.cornerFrostOpacity = cf;
     }
@@ -730,7 +732,7 @@ bool SnowConfig::resolvePreset(const QString &name, SnowConfig &outCfg, bool *ou
                key.compare(QStringLiteral("Classic"), Qt::CaseInsensitive) == 0 ||
                key.compare(QStringLiteral("Default"), Qt::CaseInsensitive) == 0) {
         // Classic Snowfall / Classic / Default: classic baseline values.
-        cfg.flakeDensity = 600;
+        cfg.flakeDensity = 750;
         cfg.fallSpeed = 1.0f;
         cfg.windStrength = 1.0f;
         cfg.parallaxDepth = 1.0f;
