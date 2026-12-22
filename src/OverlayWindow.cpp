@@ -598,6 +598,7 @@ void OverlayWindow::setPaused(bool paused)
     m_lastPaintEndNs = 0;
     m_lastSwapStalled = false;
     m_smoothedDt = 0.0f;
+    m_idleSimDtAccumSec = 0.0f;
     m_rapidSwapStreak = 0;
     m_noVsyncNextDeadlineNs = 0;
     m_perf.lastSwapEndNs = 0;
@@ -2513,7 +2514,14 @@ void OverlayWindow::paintGL()
     } else {
         m_smoothedDt = 0.0f;
     }
-    const int simSubsteps = std::clamp(static_cast<int>(std::ceil(dt / 0.017f)), 1, 6);
+    // Wave 3: idle-throttled rendering still paints at the capped frame cadence, but
+    // the simulation only steps at ~30 Hz using the accumulated frame dt. Non-idle
+    // frames take the pass-through path (remainder == 0) and are unchanged.
+    if (m_paused) {
+        m_idleSimDtAccumSec = 0.0f;
+    }
+    const float simDt = simBudgetFor(dt, m_idleThrottleActive, m_idleSimDtAccumSec);
+    const int simSubsteps = std::clamp(static_cast<int>(std::ceil(simDt / 0.017f)), 1, 6);
     m_lastFrameNs = nowNs;
     m_hasLastFrame = true;
     updateFpsCapRamp(dt);
@@ -2845,7 +2853,12 @@ void OverlayWindow::paintGL()
     };
 
     if (m_useComputePath && m_computeBackend) {
-        if (!m_paused || !m_computeBackend->hasDispatched()) {
+        // On idle-throttled skipped frames keep the already-synced VBO slot so
+        // stepAndDraw() receives simDt == 0 with a synced slot and skips both physics and
+        // the zero-dt slot-sync dispatch; rendering continues from the last synced instances.
+        const bool idleSkippedStep =
+            m_idleThrottleActive && !m_paused && simDt <= 0.0f;
+        if ((!m_paused || !m_computeBackend->hasDispatched()) && !idleSkippedStep) {
             m_vboRingIdx = (m_vboRingIdx + 1) % kVboRingSize;
             m_lastDrawnRingIdx = m_vboRingIdx;
         }
@@ -2864,7 +2877,7 @@ void OverlayWindow::paintGL()
         }
         const qint64 compStartNs = perfDbg ? m_frameTimer.nsecsElapsed() : 0;
         const bool ok = m_computeBackend->stepAndDraw(
-            dt, simSubsteps, m_paused, viewW, viewH, m_config, m_sleigh, m_simulation,
+            simDt, simSubsteps, m_paused, viewW, viewH, m_config, m_sleigh, m_simulation,
             m_computeHeightTex, m_computeHeightTexWidth,
             m_instanceVbos[computeSlot], m_instanceVboCapacities[computeSlot], m_snowVaos[computeSlot],
             [&, this](int surfCount) {
@@ -2894,8 +2907,8 @@ void OverlayWindow::paintGL()
             if (perfDbg) iciclesNs += m_frameTimer.nsecsElapsed() - t0;
         }
     } else {
-        if (!m_paused && dt > 0.0f) {
-            const float substepDt = dt / static_cast<float>(simSubsteps);
+        if (!m_paused && simDt > 0.0f) {
+            const float substepDt = simDt / static_cast<float>(simSubsteps);
             t0 = perfDbg ? m_frameTimer.nsecsElapsed() : 0;
             for (int sub = 0; sub < simSubsteps; ++sub) {
                 m_simulation.step(substepDt, m_sleigh);

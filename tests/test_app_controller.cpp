@@ -1,6 +1,7 @@
 #include "AppController.h"
 #include "Config.h"
 #include "DBusBridge.h"
+#include "OverlayWindow.h"
 #include "TrayController.h"
 
 #include <QAction>
@@ -208,6 +209,52 @@ private Q_SLOTS:
         preset.flakeDensity = 2.0f;
         ctrl.applyWeatherPresetMerged(preset);
         QCOMPARE(ctrl.m_config.customAccentColor, QStringLiteral("#ff5500"));
+    }
+
+    void testIdleSimBudgetCadenceAndFlush()
+    {
+        // Non-idle frames pass through untouched with no accumulator involvement.
+        float accumulator = 0.0f;
+        const float frameDt = 1.0f / 120.0f;
+        QCOMPARE(simBudgetFor(frameDt, false, accumulator), frameDt);
+        QCOMPARE(accumulator, 0.0f);
+
+        // At 120 Hz with idle throttling, the simulation advances every ~4th frame
+        // and receives the full accumulated dt (~1/30 s).
+        int stepCount = 0;
+        int framesSinceStep = 0;
+        for (int f = 0; f < 240; ++f) {
+            const float dt = simBudgetFor(frameDt, true, accumulator);
+            ++framesSinceStep;
+            if (dt > 0.0f) {
+                QVERIFY(std::abs(dt - (1.0f / 30.0f)) < 1e-5f);
+                QCOMPARE(framesSinceStep, 4);
+                framesSinceStep = 0;
+                ++stepCount;
+            }
+        }
+        QCOMPARE(stepCount, 60);
+        QCOMPARE(framesSinceStep, 0);
+        QVERIFY(accumulator < 1.0f / 30.0f);
+
+        // Toggling idle off flushes the pending sub-tick remainder immediately.
+        float flushAcc = 0.0f;
+        QCOMPARE(simBudgetFor(0.02f, true, flushAcc), 0.0f);
+        QVERIFY(std::abs(flushAcc - 0.02f) < 1e-6f);
+        const float flushed = simBudgetFor(0.008f, false, flushAcc);
+        QVERIFY(std::abs(flushed - 0.028f) < 1e-6f);
+        QCOMPARE(flushAcc, 0.0f);
+        const float passThrough = 0.012f;
+        QCOMPARE(simBudgetFor(passThrough, false, flushAcc), passThrough);
+        QCOMPARE(flushAcc, 0.0f);
+
+        // At 60 Hz idle frame cadence the accumulated step lands every 2nd frame.
+        float fastAcc = 0.0f;
+        const float dt60 = 1.0f / 60.0f;
+        QCOMPARE(simBudgetFor(dt60, true, fastAcc), 0.0f);
+        const float step60 = simBudgetFor(dt60, true, fastAcc);
+        QVERIFY(std::abs(step60 - (1.0f / 30.0f)) < 1e-5f);
+        QCOMPARE(fastAcc, 0.0f);
     }
 
     void testDumpDiagnosticsReturnsFullReport()
