@@ -12,6 +12,7 @@
 #include <QMenu>
 #include <QRectF>
 #include <QSaveFile>
+#include <QSignalSpy>
 #include <QStandardPaths>
 #include <QSystemTrayIcon>
 #include <QtTest>
@@ -23,6 +24,34 @@ namespace {
 // Process-wide RAII isolation: XDG state redirects + LINUX_SNOW_TEST_ISOLATION
 // so AppController tests never touch the real config, D-Bus, KWin or weather.
 const TestEnvGuard g_testEnvGuard;
+
+class ScopedEnvVar
+{
+public:
+    explicit ScopedEnvVar(const char *name)
+        : m_name(name)
+        , m_hadValue(qEnvironmentVariableIsSet(name))
+        , m_value(qgetenv(name))
+    {
+    }
+
+    ~ScopedEnvVar()
+    {
+        if (m_hadValue) {
+            qputenv(m_name.constData(), m_value.constData());
+        } else {
+            qunsetenv(m_name.constData());
+        }
+    }
+
+    ScopedEnvVar(const ScopedEnvVar &) = delete;
+    ScopedEnvVar &operator=(const ScopedEnvVar &) = delete;
+
+private:
+    QByteArray m_name;
+    bool m_hadValue = false;
+    QByteArray m_value;
+};
 } // namespace
 
 class TestAppController : public QObject
@@ -57,6 +86,79 @@ private Q_SLOTS:
 
         ctrl.onTogglePause();
         QVERIFY(!ctrl.m_manualPaused);
+        QVERIFY(!ctrl.m_effectivePaused);
+    }
+
+    void testSuspendAndSessionLockPause()
+    {
+        ScopedEnvVar sessionGuard("XDG_SESSION_ID");
+        AppController ctrl;
+        ctrl.start(false, false, 0, QString(), false);
+        QVERIFY(!ctrl.m_overlays.empty());
+        QVERIFY(!ctrl.m_manualPaused);
+        QVERIFY(!ctrl.m_screenLocked);
+        QVERIFY(!ctrl.m_sessionLocked);
+        QVERIFY(!ctrl.m_systemSuspended);
+        QVERIFY(!ctrl.m_effectivePaused);
+        QVERIFY(ctrl.m_config.pauseOnScreenLock);
+
+        // Suspend pauses unconditionally and clears stale perf snapshots on resume.
+        ctrl.m_perfStatsByScreen.insert(QStringLiteral("screen"), QStringLiteral("stale"));
+        ctrl.m_perfHealthByScreen.insert(QStringLiteral("screen"),
+                                         AppController::PerfHealthEntry{QStringLiteral("warn"), 60});
+        ctrl.onPrepareForSleep(true);
+        QVERIFY(ctrl.m_systemSuspended);
+        QVERIFY(ctrl.m_effectivePaused);
+        ctrl.onPrepareForSleep(false);
+        QVERIFY(!ctrl.m_systemSuspended);
+        QVERIFY(!ctrl.m_effectivePaused);
+        QVERIFY(ctrl.m_perfStatsByScreen.isEmpty());
+        QVERIFY(ctrl.m_perfHealthByScreen.isEmpty());
+
+        // Matching XDG_SESSION_ID: only our session's lock/unlock toggles pause.
+        qputenv("XDG_SESSION_ID", "test-session-42");
+        ctrl.onSessionLocked(QStringLiteral("other-session"));
+        QVERIFY(!ctrl.m_sessionLocked);
+        QVERIFY(!ctrl.m_effectivePaused);
+
+        ctrl.onSessionLocked(QStringLiteral("test-session-42"));
+        QVERIFY(ctrl.m_sessionLocked);
+        QVERIFY(ctrl.m_effectivePaused);
+
+        ctrl.onSessionUnlocked(QStringLiteral("other-session"));
+        QVERIFY(ctrl.m_sessionLocked);
+        QVERIFY(ctrl.m_effectivePaused);
+
+        ctrl.onSessionUnlocked(QStringLiteral("test-session-42"));
+        QVERIFY(!ctrl.m_sessionLocked);
+        QVERIFY(!ctrl.m_effectivePaused);
+
+        // Unset XDG_SESSION_ID: any lock/unlock signal is conservatively treated as ours.
+        qunsetenv("XDG_SESSION_ID");
+        ctrl.onSessionLocked(QStringLiteral("arbitrary-session"));
+        QVERIFY(ctrl.m_sessionLocked);
+        QVERIFY(ctrl.m_effectivePaused);
+        ctrl.onSessionUnlocked(QStringLiteral("another-session"));
+        QVERIFY(!ctrl.m_sessionLocked);
+        QVERIFY(!ctrl.m_effectivePaused);
+
+        // Session lock respects pauseOnScreenLock=false gating.
+        SnowConfig lockDisabled = ctrl.m_config;
+        lockDisabled.pauseOnScreenLock = false;
+        ctrl.onConfigChanged(lockDisabled);
+        ctrl.onSessionLocked(QStringLiteral("arbitrary-session"));
+        QVERIFY(ctrl.m_sessionLocked);
+        QVERIFY(!ctrl.m_effectivePaused);
+        ctrl.onSessionUnlocked(QStringLiteral("arbitrary-session"));
+        QVERIFY(!ctrl.m_sessionLocked);
+        QVERIFY(!ctrl.m_effectivePaused);
+
+        // Suspend always pauses regardless of pauseOnScreenLock.
+        ctrl.onPrepareForSleep(true);
+        QVERIFY(ctrl.m_systemSuspended);
+        QVERIFY(ctrl.m_effectivePaused);
+        ctrl.onPrepareForSleep(false);
+        QVERIFY(!ctrl.m_systemSuspended);
         QVERIFY(!ctrl.m_effectivePaused);
     }
 
@@ -183,6 +285,39 @@ private Q_SLOTS:
             }
             QCOMPARE(checkedCount, 1);
         }
+    }
+
+    void testTrayClearSavedSnowAction()
+    {
+        TrayController tray;
+        QSystemTrayIcon *icon = tray.findChild<QSystemTrayIcon *>();
+        QVERIFY(icon != nullptr);
+        QMenu *rootMenu = icon->contextMenu();
+        QVERIFY(rootMenu != nullptr);
+
+        const QList<QAction *> actions = rootMenu->actions();
+        QAction *clearSnowAction = nullptr;
+        QAction *clearSavedAction = nullptr;
+        for (QAction *act : actions) {
+            if (act->text() == QStringLiteral("Clear Accumulated Snow")) {
+                clearSnowAction = act;
+            } else if (act->text() == QStringLiteral("Clear Saved Snow")) {
+                clearSavedAction = act;
+            }
+        }
+        QVERIFY(clearSnowAction != nullptr);
+        QVERIFY(clearSavedAction != nullptr);
+        const int clearIndex = actions.indexOf(clearSnowAction);
+        QVERIFY(clearIndex >= 0);
+        QCOMPARE(actions.indexOf(clearSavedAction), clearIndex + 1);
+
+        QSignalSpy clearSpy(&tray, &TrayController::clearSnowRequested);
+        QSignalSpy clearSavedSpy(&tray, &TrayController::clearSavedSnowRequested);
+        clearSnowAction->trigger();
+        QCOMPARE(clearSpy.count(), 1);
+        QCOMPARE(clearSavedSpy.count(), 0);
+        clearSavedAction->trigger();
+        QCOMPARE(clearSavedSpy.count(), 1);
     }
 
     void testTrayClearError()
@@ -687,7 +822,7 @@ private Q_SLOTS:
         ctrl.start(false, false, 0, QString(), false);
         const QString cacheDir =
             QStandardPaths::writableLocation(QStandardPaths::CacheLocation) +
-            QStringLiteral("/linux-snow/kwin-bridge");
+            QStringLiteral("/kwin-bridge");
         QVERIFY(QDir().mkpath(cacheDir));
         const QString scriptPath = cacheDir + QStringLiteral("/main.js");
         QFile file(scriptPath);
@@ -698,7 +833,31 @@ private Q_SLOTS:
         ctrl.m_runtimeKWinScriptPath = scriptPath;
         ctrl.unloadDynamicKWinBridge();
         QVERIFY(!QFileInfo::exists(scriptPath));
+        QVERIFY(!QFileInfo::exists(cacheDir));
         QVERIFY(ctrl.m_runtimeKWinScriptPath.isEmpty());
+    }
+
+    void testLegacyRuntimeScriptCacheCleanup()
+    {
+        const QString cacheBase =
+            QStandardPaths::writableLocation(QStandardPaths::CacheLocation);
+        QVERIFY(!cacheBase.isEmpty());
+        const QString legacyDir = cacheBase + QStringLiteral("/linux-snow/kwin-bridge");
+        QVERIFY(QDir().mkpath(legacyDir));
+        const QString legacyPath = legacyDir + QStringLiteral("/main.js");
+        {
+            QFile file(legacyPath);
+            QVERIFY(file.open(QIODevice::WriteOnly));
+            file.write("// legacy");
+        }
+        QVERIFY(QFileInfo::exists(legacyPath));
+
+        AppController ctrl;
+        ctrl.start(false, false, 0, QString(), false);
+        QVERIFY(!ctrl.m_overlays.empty());
+        QVERIFY(!QFileInfo::exists(legacyPath));
+        QVERIFY(!QFileInfo::exists(legacyDir));
+        QVERIFY(!QFileInfo::exists(cacheBase + QStringLiteral("/linux-snow")));
     }
 
     void testAccumulationPersistenceIsolation()
@@ -739,6 +898,66 @@ private Q_SLOTS:
             QCOMPARE(f.readAll(), sentinel);
         }
         QFile::remove(path);
+    }
+
+    void testClearSavedSnow()
+    {
+        ScopedEnvVar isolationGuard("LINUX_SNOW_TEST_ISOLATION");
+        const QString stateHome = qEnvironmentVariable("XDG_STATE_HOME");
+        QVERIFY(!stateHome.isEmpty());
+        const QString stateDir = stateHome + QStringLiteral("/linux-snow");
+        const QString statePath = stateDir + QStringLiteral("/accumulation.json");
+        QVERIFY(QDir().mkpath(stateDir));
+        QFile::remove(statePath);
+        {
+            QFile file(statePath);
+            QVERIFY(file.open(QIODevice::WriteOnly | QIODevice::Truncate));
+            QVERIFY(file.write(R"({"schemaVersion":1,"monitors":[],"sentinel":"saved"})") > 0);
+        }
+        QVERIFY(QFileInfo::exists(statePath));
+
+        AppController ctrl;
+        ctrl.start(false, false, 0, QString(), false);
+        QVERIFY(!ctrl.m_overlays.empty());
+        OverlayWindow *overlay = ctrl.m_overlays.front().get();
+        QSystemTrayIcon *icon = ctrl.m_tray.findChild<QSystemTrayIcon *>();
+        QVERIFY(icon != nullptr);
+        QMenu *rootMenu = icon->contextMenu();
+        QVERIFY(rootMenu != nullptr);
+        QAction *clearSavedAction = nullptr;
+        for (QAction *act : rootMenu->actions()) {
+            if (act->text() == QStringLiteral("Clear Saved Snow")) {
+                clearSavedAction = act;
+                break;
+            }
+        }
+        QVERIFY(clearSavedAction != nullptr);
+
+        ctrl.m_persistedStateCache =
+            QJsonObject{{QStringLiteral("schemaVersion"), 1}};
+        overlay->simulation().consumeClearAccumRequested();
+        ctrl.m_accumulationSaveTimer.start(60000);
+        QVERIFY(ctrl.m_accumulationSaveTimer.isActive());
+
+        // Under LINUX_SNOW_TEST_ISOLATION the handler still clears live snow, clears the
+        // in-memory cache and stops the pending save, but leaves the file untouched.
+        clearSavedAction->trigger();
+        QVERIFY(!ctrl.m_accumulationSaveTimer.isActive());
+        QVERIFY(overlay->simulation().consumeClearAccumRequested());
+        QVERIFY(ctrl.m_persistedStateCache.isEmpty());
+        QVERIFY(QFileInfo::exists(statePath));
+        QVERIFY(!ctrl.m_effectivePaused);
+
+        // Temporarily lift isolation (XDG_STATE_HOME still points into the test temp tree)
+        // to exercise the real deletion path on the isolated state file.
+        qunsetenv("LINUX_SNOW_TEST_ISOLATION");
+        ctrl.m_accumulationSaveTimer.start(60000);
+        clearSavedAction->trigger();
+        qputenv("LINUX_SNOW_TEST_ISOLATION", "1");
+        QVERIFY(!QFileInfo::exists(statePath));
+        QVERIFY(!ctrl.m_accumulationSaveTimer.isActive());
+        QVERIFY(overlay->simulation().consumeClearAccumRequested());
+        QVERIFY(!ctrl.m_effectivePaused);
     }
 
     void testRealConfigMtimeUntouchedByIsolation()

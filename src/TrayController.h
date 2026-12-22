@@ -35,6 +35,7 @@ Q_SIGNALS:
     void togglePauseRequested();
     void openSettingsRequested();
     void clearSnowRequested();
+    void clearSavedSnowRequested();
     void triggerReindeerRequested();
     void triggerGustRequested();
     void reloadAssetsRequested();
