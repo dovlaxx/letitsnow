@@ -1,8 +1,8 @@
 <div align="center">
 
-<img src="docs/images/banner.png" alt="letitsnow banner — KDE Plasma 6 Wayland desktop snow and holiday overlay" width="900">
+<img src="resources/linux-snow.svg" alt="letitsnow icon" width="56" height="56">
 
-<br>
+# letitsnow
 
 A C++20 / Qt6 / OpenGL desktop snow and holiday overlay for KDE Plasma 6 on Wayland.
 
@@ -12,60 +12,55 @@ A C++20 / Qt6 / OpenGL desktop snow and holiday overlay for KDE Plasma 6 on Wayl
 
 [Showcase](#showcase) &middot; [Architecture](#architecture) &middot; [Requirements](#requirements) &middot; [Build](#build) &middot; [Configuration](#configuration)
 
+<br>
+
+<img src="docs/images/app-main.png" alt="Real OpenGL capture of OverlayWindow rendering Classic Snowfall over the real Qt6 Breeze Dark SettingsDialog window" width="880">
+
+<sub>Real OpenGL frame from <code>OverlayWindow::paintGL()</code> (AMD Radeon 780M, Mesa) showing top-edge pine garland, C7 bulbs, crystal frost, 28&nbsp;px window-ledge snowdrift, hanging icicles, corner tree, and snowman composited over the real Qt6 Breeze Dark <code>SettingsDialog</code> (<code>Snow &amp; Wind</code> tab) on a plain desktop backdrop.</sub>
+
 </div>
 
 ---
 
 ## Showcase
 
-### Desktop Overlay
+### Blizzard Preset &amp; Sleigh Pass
 
 <p align="center">
-  <img src="docs/images/hero.png" alt="letitsnow dark desktop overlay preview render showing parallax snowfall, window-ledge accumulation, icicles, top-edge lights, corner tree, and snowman" width="860">
+  <img src="docs/images/feature-blizzard-sleigh.png" alt="Real OpenGL capture of the Blizzard built-in preset with Santa sleigh, reindeer stardust trail, and parachuting gift drop" width="860">
   <br>
-  <sub>Headless 2x preview render of the Plasma 6 Wayland layer-shell overlay with window-edge accumulation, crystal icicles, string lights, and procedural tree/snowman shaders.</sub>
+  <sub>Real <code>OverlayWindow::paintGL()</code> capture running the built-in <code>Blizzard</code> preset (2400 base flakes, 1.95&times; fall, 2.40&times; wind, 64&nbsp;px drift cap) with an active sleigh pass and parachuting gift drop over a plain desktop backdrop.</sub>
 </p>
 
 ### Built-in Presets
 
 Each built-in preset (`src/Config.cpp`) controls particle density, fall velocity, wind multiplier, pile cap, melt rate, light palette, and twinkle speed. Apply presets from the system tray, Settings, CLI (`--preset`), or D-Bus (`applyPreset`).
 
-<table>
-  <tr>
-    <td align="center" width="50%">
-      <img src="docs/images/preset-classic.png" alt="Classic Snowfall preset preview render" width="420">
-      <br>
-      <strong>Classic Snowfall</strong> &mdash; 600 flakes, 1.00&times; fall, 1.00&times; wind, 24 px pile cap, Classic lights.
-    </td>
-    <td align="center" width="50%">
-      <img src="docs/images/preset-blizzard.png" alt="Blizzard preset preview render" width="420">
-      <br>
-      <strong>Blizzard</strong> &mdash; 2400 flakes, 1.95&times; fall, 2.40&times; wind, 64 px pile cap, 4.2 rad/s twinkle.
-    </td>
-  </tr>
-  <tr>
-    <td align="center" width="50%">
-      <img src="docs/images/preset-flurry.png" alt="Light Flurry preset preview render" width="420">
-      <br>
-      <strong>Light Flurry</strong> &mdash; 300 flakes, 0.75&times; fall, 0.45&times; wind, 18 px pile cap, Classic lights.
-    </td>
-    <td align="center" width="50%">
-      <img src="docs/images/preset-cozy.png" alt="Cozy Cabin preset preview render" width="420">
-      <br>
-      <strong>Cozy Cabin</strong> &mdash; 420 flakes, 0.60&times; fall, 0.25&times; wind, drift-only (0 px cap), Warm White lights.
-    </td>
-  </tr>
-</table>
+| Preset | Base flakes (1080p) | Fall speed | Wind | Pile cap | Melt rate | Lights &amp; twinkle |
+|---|---:|---:|---:|---:|---:|---|
+| **Classic Snowfall** | `600` | `1.00×` | `1.00×` | `24 px` | `0.012 px/s` | Classic (`2.4 rad/s`) |
+| **Blizzard** | `2400` | `1.95×` | `2.40×` | `64 px` | `0.040 px/s` | Classic (`4.2 rad/s`) |
+| **Light Flurry** | `300` | `0.75×` | `0.45×` | `18 px` | `0.080 px/s` | Classic (`2.4 rad/s`) |
+| **Cozy Cabin** | `420` | `0.60×` | `0.25×` | `0 px` (drift-only) | `0.012 px/s` | Warm White (`1.4 rad/s`) |
 
 ### Settings Dialog
 
-Live configuration runs inside a Qt6 Breeze-styled dialog (`src/SettingsDialog.cpp`, `src/ui/Settings*.cpp`) with category badges, live filtering, per-row reset controls, custom preset management, and one-click diagnostics export.
+Live configuration runs inside a Qt6 Breeze-styled dialog (`src/SettingsDialog.cpp`, `src/ui/Settings*.cpp`) with category filtering, per-row reset controls, custom preset management, and diagnostics export.
 
-<p align="center">
-  <img src="docs/images/settings.png" alt="Real Qt6 Breeze Dark screenshot of the SettingsDialog Snow & Wind tab for Config v13" width="820">
-  <br>
-  <sub>Offscreen Qt6 Breeze Dark capture of the live <code>SettingsDialog</code> (<code>Snow &amp; Wind</code> tab, Config v13).</sub>
-</p>
+<table>
+  <tr>
+    <td align="center" width="50%">
+      <img src="docs/images/feature-settings-decor.png" alt="Real Qt6 Breeze Dark screenshot of the SettingsDialog Decor and Lights tab" width="440">
+      <br>
+      <sub><code>Decor &amp; Lights</code> tab — tree, snowman, corner frost, brightness, and edge/active-window lights.</sub>
+    </td>
+    <td align="center" width="50%">
+      <img src="docs/images/feature-settings-perf.png" alt="Real Qt6 Breeze Dark screenshot of the SettingsDialog Performance and System tab" width="440">
+      <br>
+      <sub><code>Performance &amp; System</code> tab — seasonal schedule, FPS cap, VSync, GL 4.3 compute toggle, KDE Sync, and battery preset.</sub>
+    </td>
+  </tr>
+</table>
 
 ---
 
