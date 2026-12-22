@@ -20,6 +20,7 @@
 #include <QSurfaceFormat>
 #include <QTextStream>
 #include <algorithm>
+#include <array>
 #include <csignal>
 #include <sys/socket.h>
 #include <unistd.h>
@@ -102,6 +103,9 @@ int runSimulationBenchmark()
     cfg.flakeDensity = 2000;
     cfg.accumulationHeightLimit = 48.0f;
     sim.applyConfig(cfg);
+    // Seeded simulation + warm-up + median of 3 timed passes keeps the benchmark
+    // reproducible between runs without reporting cold-start jitter.
+    sim.setSeed(12345);
 
     QVector<WindowSurfaceInfo> windows;
     for (int i = 0; i < 10; ++i) {
@@ -119,23 +123,37 @@ int runSimulationBenchmark()
     sleigh.globalY = 300.0f;
 
     constexpr int kFrames = 1000;
+    constexpr int kWarmupFrames = 100;
+    constexpr int kPasses = 3;
     constexpr float kDt = 1.0f / 120.0f;
 
-    QElapsedTimer timer;
-    timer.start();
-    for (int f = 0; f < kFrames; ++f) {
-        sim.setCursorGlobal(QPointF(600.0 + (f % 800), 400.0 + (f % 400)));
+    auto stepFrame = [&](int frameIndex) {
+        sim.setCursorGlobal(QPointF(600.0 + (frameIndex % 800), 400.0 + (frameIndex % 400)));
         sim.step(kDt, sleigh);
+    };
+
+    for (int f = 0; f < kWarmupFrames; ++f) {
+        stepFrame(f);
     }
-    const qint64 elapsedNs = timer.nsecsElapsed();
-    const double totalMs = static_cast<double>(elapsedNs) * 1e-6;
+
+    std::array<double, kPasses> passTotalMs{};
+    for (int pass = 0; pass < kPasses; ++pass) {
+        QElapsedTimer timer;
+        timer.start();
+        for (int f = 0; f < kFrames; ++f) {
+            stepFrame(f);
+        }
+        passTotalMs[static_cast<size_t>(pass)] = static_cast<double>(timer.nsecsElapsed()) * 1e-6;
+    }
+    std::sort(passTotalMs.begin(), passTotalMs.end());
+    const double totalMs = passTotalMs[static_cast<size_t>(kPasses / 2)];
     const double msPerFrame = totalMs / static_cast<double>(kFrames);
     const int effectiveFlakes = sim.effectiveFlakeCount();
     const double flakesPerSec = (static_cast<double>(effectiveFlakes) * kFrames) / (totalMs * 1e-3);
 
     QTextStream out(stdout);
     out << "Linux Snow CPU Physics Benchmark (2560x1440, 2000 base flakes, " << effectiveFlakes
-        << " effective flakes, 10 windows, 1000 frames @ 120Hz dt)\n";
+        << " effective flakes, 10 windows, 1000 frames @ 120Hz dt, median of 3 seeded passes)\n";
     out << "  Total time : " << QString::number(totalMs, 'f', 2) << " ms\n";
     out << "  Frame time : " << QString::number(msPerFrame, 'f', 4) << " ms/frame\n";
     out << "  Throughput : " << QString::number(flakesPerSec / 1e6, 'f', 2) << " M flakes/sec\n";
