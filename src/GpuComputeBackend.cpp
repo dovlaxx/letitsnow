@@ -735,45 +735,53 @@ void GpuComputeBackend::routeClipLossFromBackup(int row,
     }
 }
 
+void GpuComputeBackend::readbackHeights(SnowSimulation &simulation, uint32_t skipRowsMask)
+{
+    const int texW = (m_heightTexWidth > 0) ? m_heightTexWidth : simulation.maxBins();
+    if (!m_hasShaderWrites || m_heightSbo == 0 || texW <= 0 || m_surfaceCount <= 0) {
+        return;
+    }
+    glMemoryBarrier(GL_BUFFER_UPDATE_BARRIER_BIT);
+    const size_t readCells = static_cast<size_t>(m_surfaceCount) * static_cast<size_t>(texW);
+    m_avalancheReadbackScratch.assign(readCells * 2, 0.0f);
+    glBindBuffer(GL_SHADER_STORAGE_BUFFER, m_heightSbo);
+    glGetBufferSubData(GL_SHADER_STORAGE_BUFFER,
+                       0,
+                       static_cast<GLsizeiptr>(readCells * 2 * sizeof(float)),
+                       m_avalancheReadbackScratch.data());
+    glBindBuffer(GL_SHADER_STORAGE_BUFFER, 0);
+    const int surfaceCount = std::min<int>(m_surfaceCount,
+                                           static_cast<int>(simulation.surfaces().size()));
+    for (int i = 0; i < surfaceCount; ++i) {
+        const AccumSurface &surf = simulation.surfaces()[static_cast<size_t>(i)];
+        if (surf.pendingGpuHeightWrite ||
+            (i < 32 && ((skipRowsMask >> static_cast<uint32_t>(i)) & 1u) != 0u)) {
+            continue;
+        }
+        const int gpuRow = gpuRowForSurface(simulation, i);
+        if (gpuRow < 0 || gpuRow >= m_surfaceCount) {
+            continue;
+        }
+        const int bins = std::min<int>(texW, static_cast<int>(surf.heights.size()));
+        if (bins <= 0) {
+            continue;
+        }
+        m_avalancheHeightsScratch.resize(static_cast<size_t>(bins));
+        const size_t rowBase = static_cast<size_t>(gpuRow) * static_cast<size_t>(texW) * 2;
+        for (int b = 0; b < bins; ++b) {
+            m_avalancheHeightsScratch[static_cast<size_t>(b)] =
+                m_avalancheReadbackScratch[rowBase + static_cast<size_t>(b) * 2];
+        }
+        simulation.syncGpuHeights(i, m_avalancheHeightsScratch.data(), bins);
+    }
+}
+
 void GpuComputeBackend::readbackToSimulation(SnowSimulation &simulation)
 {
     glMemoryBarrier(GL_BUFFER_UPDATE_BARRIER_BIT);
     const int texW = (m_heightTexWidth > 0) ? m_heightTexWidth : simulation.maxBins();
     const uint32_t cpuNewerRows = simulation.consumeGpuHeightWriteMask();
-
-    if (m_heightSbo != 0 && texW > 0 && m_surfaceCount > 0) {
-        const size_t readCells = static_cast<size_t>(m_surfaceCount) * static_cast<size_t>(texW);
-        m_avalancheReadbackScratch.assign(readCells * 2, 0.0f);
-        glBindBuffer(GL_SHADER_STORAGE_BUFFER, m_heightSbo);
-        glGetBufferSubData(GL_SHADER_STORAGE_BUFFER,
-                           0,
-                           static_cast<GLsizeiptr>(readCells * 2 * sizeof(float)),
-                           m_avalancheReadbackScratch.data());
-        glBindBuffer(GL_SHADER_STORAGE_BUFFER, 0);
-        const int surfaceCount = std::min<int>(m_surfaceCount,
-                                               static_cast<int>(simulation.surfaces().size()));
-        for (int i = 0; i < surfaceCount; ++i) {
-            if (i < 32 && ((cpuNewerRows >> static_cast<uint32_t>(i)) & 1u) != 0u) {
-                continue;
-            }
-            const int gpuRow = gpuRowForSurface(simulation, i);
-            if (gpuRow < 0 || gpuRow >= m_surfaceCount) {
-                continue;
-            }
-            const AccumSurface &surf = simulation.surfaces()[static_cast<size_t>(i)];
-            const int bins = std::min<int>(texW, static_cast<int>(surf.heights.size()));
-            if (bins <= 0) {
-                continue;
-            }
-            m_avalancheHeightsScratch.resize(static_cast<size_t>(bins));
-            const size_t rowBase = static_cast<size_t>(gpuRow) * static_cast<size_t>(texW) * 2;
-            for (int b = 0; b < bins; ++b) {
-                m_avalancheHeightsScratch[static_cast<size_t>(b)] =
-                    m_avalancheReadbackScratch[rowBase + static_cast<size_t>(b) * 2];
-            }
-            simulation.syncGpuHeights(i, m_avalancheHeightsScratch.data(), bins);
-        }
-    }
+    readbackHeights(simulation, cpuNewerRows);
 
     drainSlideEventTail(simulation, texW);
     simulation.flushPendingGpuDepositsToCpu();

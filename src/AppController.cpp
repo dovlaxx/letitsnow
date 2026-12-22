@@ -1932,6 +1932,7 @@ void AppController::savePersistedAccumulation()
         if (!overlay) {
             continue;
         }
+        overlay->syncAccumulationForSave();
         QJsonObject state = overlay->simulation().exportAccumulationState();
         if (state.isEmpty()) {
             continue;

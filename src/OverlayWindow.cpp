@@ -705,6 +705,26 @@ void OverlayWindow::clearAccumulation()
     }
 }
 
+void OverlayWindow::syncAccumulationForSave()
+{
+    if (!m_useComputePath || !m_computeBackend || !m_glInitialized || !m_glFunctionsReady) {
+        return;
+    }
+    if (!context() || !context()->isValid()) {
+        return;
+    }
+    const bool wasCurrent = (QOpenGLContext::currentContext() == context());
+    if (!wasCurrent) {
+        makeCurrent();
+    }
+    if (QOpenGLContext::currentContext() == context()) {
+        m_computeBackend->readbackHeights(m_simulation);
+        if (!wasCurrent) {
+            doneCurrent();
+        }
+    }
+}
+
 void OverlayWindow::reloadTextures()
 {
     m_texturesDirty = true;

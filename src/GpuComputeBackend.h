@@ -27,6 +27,10 @@ public:
 
     bool hasDispatched() const { return m_firstDispatched; }
 
+    // Non-destructive readback of authoritative GPU height rows (skips rows with
+    // pending CPU->GPU height writes) for periodic/shutdown persistence saves.
+    void readbackHeights(SnowSimulation &simulation, uint32_t skipRowsMask = 0u);
+
     // Compute->CPU handoff: pull the authoritative GPU height rows, slide-event tail and
     // pending deposits back into the simulation, and restore particles when possible.
     void readbackToSimulation(SnowSimulation &simulation);
