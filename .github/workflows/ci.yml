@@ -34,6 +34,11 @@ jobs:
 
       - name: Run unit tests and benchmark
         run: |
+          # Headless software GL (llvmpipe via surfaceless EGL) so the mandatory
+          # compute-parity tests have a real GL 4.3 context in the container.
+          export QT_QPA_PLATFORM=offscreen
+          export LIBGL_ALWAYS_SOFTWARE=1
+          export EGL_PLATFORM=surfaceless
           glslangValidator -S comp resources/shaders/snow_sim.comp
           glslangValidator -S comp resources/shaders/snow_accum.comp
           for f in resources/shaders/*.vert; do glslangValidator -S vert "$f"; done
@@ -146,8 +151,12 @@ jobs:
 
       - name: Configure (Clang + ASan/UBSan)
         run: |
-          CXX=clang++ cmake -B build-asan -S . -G Ninja \
+          # Both compilers must be Clang: a mixed Clang/GCC toolchain receives
+          # Clang-only sanitizer flags (e.g. -fno-direct-access-external-data)
+          # on generated C sources and fails to build.
+          CC=clang CXX=clang++ cmake -B build-asan -S . -G Ninja \
             -DCMAKE_BUILD_TYPE=Debug \
+            -DCMAKE_C_FLAGS="-fsanitize=address,undefined -fno-omit-frame-pointer" \
             -DCMAKE_CXX_FLAGS="-fsanitize=address,undefined -fno-omit-frame-pointer" \
             -DCMAKE_EXE_LINKER_FLAGS="-fsanitize=address,undefined"
 
