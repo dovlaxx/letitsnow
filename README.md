@@ -14,9 +14,9 @@ A C++20 / Qt6 / OpenGL desktop snow and holiday overlay for KDE Plasma 6 on Wayl
 
 <br>
 
-<img src="docs/images/demo.gif" alt="Looping capture of letitsnow running Classic Snowfall over the real Qt6 SettingsDialog with falling parallax snow, twinkling garland lights, window-ledge drift, icicles, tree, and snowman with red scarf" width="880">
+<img src="docs/images/demo.gif" alt="Looping capture of letitsnow running Classic Snowfall over the real Qt6 SettingsDialog with falling parallax snow, twinkling garland lights, corner frost, snow drift, tree, and snowman with red scarf" width="880">
 
-<sub>Live looping capture (4.0&nbsp;s, 20&nbsp;FPS) from <code>OverlayWindow::paintGL()</code> (AMD Radeon 780M, Mesa) over the real Qt6 Breeze Dark <code>SettingsDialog</code> using the live Plasma accent palette (<code>#96282A</code>) on a plain desktop backdrop.</sub>
+<sub>Live looping capture (4.0&nbsp;s, 20&nbsp;FPS) from a headless Plasma 6 / KWin 6.8 Wayland sandbox (Mesa llvmpipe) over the real Qt6 Breeze Dark <code>SettingsDialog</code> using the live Plasma accent palette (<code>#3DAEE9</code>) on a dark desktop backdrop.</sub>
 
 </div>
 
@@ -37,9 +37,9 @@ A C++20 / Qt6 / OpenGL desktop snow and holiday overlay for KDE Plasma 6 on Wayl
 <table>
   <tr>
     <td align="center" width="50%">
-      <img src="docs/images/app-main.png" alt="Real OpenGL capture of Classic Snowfall over the real SettingsDialog window with 28 px snowdrift, icicles, garland, tree, and snowman with red scarf" width="440">
+      <img src="docs/images/app-main.png" alt="Real OpenGL capture of Classic Snowfall over the real SettingsDialog window with top garland lights, corner frost, snow drift, tree, and snowman with red scarf" width="440">
       <br>
-      <strong>Main Overlay (Classic Snowfall)</strong> &mdash; Top garland, crystal frost, 28&nbsp;px window-top drift, hanging icicles, corner tree, and red-scarf snowman over <code>SettingsDialog</code>.
+      <strong>Main Overlay (Classic Snowfall)</strong> &mdash; Top garland, corner frost, snow drift, corner tree, and red-scarf snowman over <code>SettingsDialog</code>.
     </td>
     <td align="center" width="50%">
       <img src="docs/images/closeup-snowman.png" alt="2.6x close-up OpenGL capture of the procedural snowman with red scarf, mittens, and hat band beside the decorated pine tree, gifts, and snowdrift" width="440">
@@ -51,7 +51,7 @@ A C++20 / Qt6 / OpenGL desktop snow and holiday overlay for KDE Plasma 6 on Wayl
     <td align="center" width="50%">
       <img src="docs/images/feature-blizzard-sleigh.png" alt="Real OpenGL capture of the Blizzard preset with Santa sleigh, Rudolph, stardust trail, two parachuting gifts, deep snowdrift, and snowman with red scarf" width="440">
       <br>
-      <strong>Blizzard &amp; Sleigh Pass</strong> &mdash; 2400 base flakes, 2.40&times; wind, 36&nbsp;px drift, Santa sleigh, Rudolph, and two parachuting gift drops.
+      <strong>Blizzard &amp; Sleigh Pass</strong> &mdash; 2400 base flakes, 2.40&times; wind, deep snow drift, Santa sleigh, Rudolph, and two parachuting gift drops.
     </td>
     <td align="center" width="50%">
       <img src="docs/images/feature-cozy-lights.png" alt="Real OpenGL capture of the Cozy Cabin preset with Warm White string lights on top, left, and right edges, corner frost, drift-only snowfall, tree, and snowman with red scarf" width="440">
@@ -61,9 +61,9 @@ A C++20 / Qt6 / OpenGL desktop snow and holiday overlay for KDE Plasma 6 on Wayl
   </tr>
   <tr>
     <td align="center" colspan="2">
-      <img src="docs/images/feature-flurry-tray.png" alt="Real OpenGL capture of Light Flurry with Candy Cane lights, tree on left, snowman with red scarf on right, and the real TrayController context menu" width="660">
+      <img src="docs/images/feature-flurry-tray.png" alt="Real OpenGL capture of Light Flurry with Candy Cane lights, tree on left, snowman with red scarf on right, and the real system-tray context menu" width="660">
       <br>
-      <strong>Light Flurry &amp; System Tray Menu</strong> &mdash; Candy Cane lights, left-placed tree with snowman on the right, and the real <code>TrayController</code> <code>QMenu</code>.
+      <strong>Light Flurry &amp; System Tray Menu</strong> &mdash; Candy Cane lights, left-placed tree with snowman on the right, and the real system-tray context menu (<code>TrayController</code> actions).
     </td>
   </tr>
 </table>
@@ -162,7 +162,7 @@ Launch the overlay:
 
 ### Install Options
 
-Arch Linux package (`packaging/PKGBUILD`, pinned to tag `v1.1.0`):
+Arch Linux package (`packaging/PKGBUILD`):
 
 ```bash
 cd packaging
@@ -269,33 +269,108 @@ id	class	x	y	w	h	stack	active	titlebarMask	fullscreen
 <details>
 <summary>Config v14 Keys and Seasonal Schedule</summary>
 
-`configVersion` is `14`. Older configs migrate cleanly with neutral defaults (`accumulationGain 1.0`, `autoGustStrength 1.0`, `autoGustCooldownSec 45`, `autoGustDurationSec 4.2`, `windowPileHeightLimit 18`, `tintDecorWithAccent false` keeping classic red snowman decor); `persistAccumulation` defaults to `true`. Built-in presets preserve all Config v14 and seasonal schedule fields; custom presets overlay only the keys present in the file.
+`configVersion` is `14`. Older configs migrate cleanly with neutral defaults (`accumulationGain 1.0`, `autoGustStrength 1.0`, `autoGustCooldownSec 45`, `autoGustDurationSec 4.2`, `windowPileHeightLimit 18`, `tintDecorWithAccent false` keeping classic red snowman decor); `persistAccumulation` defaults to `true`. v1.2.0 ships retuned defaults: `flakeDensity 750`, `autoGustCooldownSec 45`, `windowPileHeightLimit 18`, `windowMeltScale 0.65`, `cornerFrostOpacity 0.12`, `reindeerIntervalSec 105`, `autoDetectTaskbar true`, and `activeWindowDimmingEnabled true` at `dimmedOverlayBrightness 0.55`; `cursorMeltEnabled` and `tintDecorWithAccent` stay opt-in (`false`). Built-in presets preserve all Config v14 and seasonal schedule fields; custom presets overlay only the keys present in the file.
 
 | Section | JSON key | Default | Range / values |
 |---|---|---|---|
+| Snow & Wind | `flakeDensity` | `750` | `100–4000` flakes at `1920x1080` |
+| Snow & Wind | `flakeScale` | `1.0` | `0.4–2.5` |
+| Snow & Wind | `snowflakeStyle` | `0` | `0` Auto (Mixed), `1` Crystals Only, `2` Soft Puffs Only |
+| Snow & Wind | `fallSpeed` | `1.0` | `0.2–3.0` |
+| Snow & Wind | `windStrength` | `1.0` | `0.0–3.0` |
+| Snow & Wind | `windMode` | `0` | `0` Auto, `1` Left→Right, `2` Right→Left, `3` Calm |
+| Snow & Wind | `autoGustsEnabled` | `true` | bool |
 | Snow & Wind | `autoGustStrength` | `1.0` | `0.25–2.0` |
 | Snow & Wind | `autoGustCooldownSec` | `45` | `8–180` s (&plusmn;6 s spread) |
 | Snow & Wind | `autoGustDurationSec` | `4.2` | `1.0–10.0` s |
+| Snow & Wind | `parallaxDepth` | `1.0` | `0.0–2.0` |
 | Dynamic Weather | `weatherCycleEnabled` | `false` | bool |
 | Dynamic Weather | `weatherCyclePeriodMin` | `20` | `5–60` min |
 | Dynamic Weather | `weatherIntensityScale` | `1.0` | `0.5–2.0` |
 | Dynamic Weather | `weatherAllowBlizzard` | `true` | bool |
+| Mouse | `mouseRepulsionRadius` | `84` | `20–300` px |
+| Mouse | `mouseRepulsionForce` | `860` | `0–1200` px/s&sup2; |
+| Mouse | `cursorAccumulationEnabled` | `true` | bool (pile snow on cursor after 15 s still) |
 | Mouse | `cursorShoveEnabled` | `true` | bool |
 | Mouse | `cursorShoveForce` | `1.0` | `0.2–2.0` |
 | Mouse | `cursorMeltEnabled` | `false` | bool (mutually exclusive with `cursorShoveEnabled`) |
+| Piling | `accumulationHeightLimit` | `24` | `0–120` px |
 | Piling | `accumulationGain` | `1.0` | `0.35–2.50` |
 | Piling | `persistAccumulation` | `true` | bool |
+| Piling | `taskbarOffset` | `44` | `0–200` px |
+| Piling | `autoDetectTaskbar` | `true` | bool (snap to non-44 px KWin panels) |
+| Piling | `meltRate` | `0.012` | `0.0–10.0` px/s |
+| Piling | `linkMeltToFallRate` | `false` | bool |
 | Window Piling | `windowPileHeightLimit` | `18` | `0–120` px (`0` = inherit Max Depth) |
+| Window Piling | `windowSnowEnabled` | `true` | bool |
+| Window Piling | `windowShakeAvalanche` | `true` | bool |
 | Window Piling | `windowSnowBoost` | `1.0` | `0.5–3.0` |
 | Window Piling | `windowMeltScale` | `0.65` | `0.3–1.0` |
 | Window Piling | `windowGustRetention` | `0.75` | `0.0–1.0` |
 | Window Piling | `windowSlideEnabled` | `true` | bool |
 | Window Piling | `windowSlideScale` | `1.0` | `0.5–2.0` |
+| Window Piling | `iciclesEnabled` | `true` | bool |
+| Window Piling | `topIciclesEnabled` | `true` | bool |
+| Window Piling | `windowIciclesEnabled` | `true` | bool |
+| Window Piling | `icicleScale` | `1.0` | `0.5–2.2` |
+| Decor & Lights | `lightsTop` | `true` | bool |
+| Decor & Lights | `lightsBottom` | `false` | bool |
+| Decor & Lights | `lightsLeft` | `false` | bool |
+| Decor & Lights | `lightsRight` | `false` | bool |
+| Decor & Lights | `activeWindowLightsEnabled` | `false` | bool (drape lights on active window top edge) |
+| Decor & Lights | `lightsTheme` | `0` | `0` Classic, `1` Warm White, `2` Ice Blue, `3` Candy Cane, `4` KDE Accent |
+| Decor & Lights | `lightsPattern` | `0` | `0` Twinkle, `1` Chase Wave, `2` Steady Glow, `3` Audio Pulse |
+| Decor & Lights | `audioReactiveLightsEnabled` | `false` | bool (PipeWire capture) |
+| Decor & Lights | `audioReactiveSensitivity` | `1.0` | `0.25–2.5` |
+| Decor & Lights | `lightsScale` | `1.0` | `0.5–2.0` |
+| Decor & Lights | `twinkleSpeed` | `2.4` | `0.2–8.0` rad/s |
+| Decor & Lights | `lightsWindEnabled` | `true` | bool |
+| Decor & Lights | `cornerFrostOpacity` | `0.12` | `0.0–0.8` |
+| Decor & Lights | `reindeerEnabled` | `true` | bool |
+| Decor & Lights | `reindeerIntervalSec` | `105` | `10–300` s |
+| Decor & Lights | `sleighScale` | `1.15` | `0.5–4.0` |
+| Decor & Lights | `sleighGiftDropEnabled` | `true` | bool |
+| Decor & Lights | `giftMaxCount` | `4` | `1–8` gifts per pass |
+| Decor & Lights | `giftScale` | `1.0` | `0.5–2.5` |
+| Decor & Lights | `giftFallSpeed` | `1.0` | `0.4–2.2` |
+| Decor & Lights | `giftClickEnabled` | `true` | bool |
+| Decor & Lights | `treeEnabled` | `true` | bool |
+| Decor & Lights | `treeWindEnabled` | `true` | bool |
+| Decor & Lights | `treeScale` | `1.15` | `0.5–4.0` |
+| Decor & Lights | `treeOnLeft` | `false` | bool |
+| Decor & Lights | `snowmanEnabled` | `true` | bool |
+| Decor & Lights | `snowmanWindEnabled` | `true` | bool |
+| Decor & Lights | `snowmanCorner` | `0` | `0` Beside tree, `1` Bottom Left, `2` Bottom Right |
+| Decor & Lights | `overlayBrightness` | `1.0` | `0.3–1.0` |
+| Decor & Lights | `tintDecorWithAccent` | `false` | bool (tint snowman/tree with active accent) |
 | Snowball | `snowballEnabled` | `false` | bool |
 | Snowball | `snowballScale` | `1.0` | `0.5–2.0` |
 | Snowball | `snowballThrowSpeed` | `1.0` | `0.5–2.0` |
 | Snowball | `snowballCooldownMs` | `400` | `100–2000` ms |
 | Snowball | `snowballArmTimeoutSec` | `10` | `5–60` s |
+| Seasonal Schedule | `seasonalScheduleEnabled` | `false` | bool |
+| Seasonal Schedule | `scheduleStartMonth` / `scheduleStartDay` | `11` / `1` | inclusive; wraps across year boundary |
+| Seasonal Schedule | `scheduleEndMonth` / `scheduleEndDay` | `1` / `31` | inclusive; Feb allows 29 |
+| Power / Performance | `maxFps` | `0` | `0` native VSync, `30–240` cap |
+| Power / Performance | `vsyncEnabled` | `true` | bool |
+| Power / Performance | `computeShaderEnabled` | `false` | bool (OpenGL 4.3 compute; same as `--compute`) |
+| Power / Performance | `perfDebugEnabled` | `false` | bool (same as `--perf-debug`) |
+| Power / Performance | `behindWindows` | `false` | bool (render behind desktop windows) |
+| Power / Performance | `decorPrimaryOnly` | `false` | bool (lights/tree/snowman/frost on primary only) |
+| Power / Performance | `powerAwareThrottling` | `true` | bool |
+| Power / Performance | `pauseOnScreenLock` | `true` | bool |
+| Power / Performance | `idleThrottleEnabled` | `true` | bool |
+| Power / Performance | `idleTimeoutSec` | `120` | `30–900` s |
+| Power / Performance | `idleFpsCap` | `30` | `10–60` FPS |
+| Power / Performance | `autoPauseOnMedia` | `true` | bool |
+| Power / Performance | `nightLightSync` | `true` | bool (soften brightness during KDE Night Light) |
+| Power / Performance | `accentColorSync` | `true` | bool (sync palette with Plasma accent) |
+| Power / Performance | `customAccentColor` | `"#3daee9"` | `#RRGGBB` (used when accent sync is off) |
+| Power / Performance | `activeWindowDimmingEnabled` | `true` | bool (fade overlay for coding/terminal apps) |
+| Power / Performance | `dimmedAppClasses` | `konsole, alacritty, kitty, code, kdevelop, jetbrains-*` | class list (wildcards allowed) |
+| Power / Performance | `dimmedOverlayBrightness` | `0.55` | `0.15–1.0` |
+| Power / Performance | `batteryPreset` | `""` | preset name applied on battery (empty = default scale) |
+| Power / Performance | `excludedAppClasses` | `"mpv, vlc, kodi, steam_app_*"` | comma-separated classes that pause the overlay |
 | Adaptive Quality | `adaptiveQualityEnabled` | `false` | bool |
 | Adaptive Quality | `adaptiveQualityMinScale` | `0.45` | `0.3–1.0` |
 | Adaptive Quality | `adaptiveQualitySensitivity` | `1.0` | `0.5–2.0` |
@@ -304,14 +379,8 @@ id	class	x	y	w	h	stack	active	titlebarMask	fullscreen
 | Real Weather | `weatherAutoLocate` | `false` | bool (`get.geojs.io`, opt-in) |
 | Real Weather | `weatherSyncIntervalMin` | `30` | `15–180` min |
 | Real Weather | `weatherInfluence` | `1.0` | `0.2–2.0` |
-| Power / Idle | `idleFpsCap` | `30` | `10–60` FPS |
-| Audio Lights | `audioReactiveLightsEnabled` | `false` | bool (PipeWire capture) |
-| Audio Lights | `audioReactiveSensitivity` | `1.0` | `0.25–2.5` |
-| Audio Lights | `lightsPattern` | `0` | `0` Twinkle, `1` Chase Wave, `2` Steady Glow, `3` Audio Pulse |
-| Decor & Lights | `tintDecorWithAccent` | `false` | bool (tint snowman/tree with active accent) |
-| Seasonal Schedule | `seasonalScheduleEnabled` | `false` | bool |
-| Seasonal Schedule | `scheduleStartMonth` / `scheduleStartDay` | `11` / `1` | inclusive; wraps across year boundary |
-| Seasonal Schedule | `scheduleEndMonth` / `scheduleEndDay` | `1` / `31` | inclusive; Feb allows 29 |
+| Multi-monitor | `disabledMonitors` | `[]` | legacy list of screen names to skip |
+| Multi-monitor | `monitorOverrides` | `{}` | per-monitor `enabled`, `behindWindowsMode` (`0–2`), `decorationsMode` (`0–2`) |
 
 </details>
 

@@ -36,6 +36,12 @@
   </keywords>
   <url type="homepage">https://github.com/dovlaxx/letitsnow</url>
   <releases>
+    <release version="1.2.0" date="2026-12-22">
+      <description>
+        <p>Config v14 release with retuned shipped defaults: 750 base flakes, 45 s auto-gust cooldown, an 18 px window-ledge pile cap with 0.65 window melt scale, a subtle 0.12 corner frost vignette, and a 105 s sleigh interval. Taskbar auto-detection (non-44 px Plasma panels) and active-window dimming (0.55 overlay brightness for terminals and editors) are now enabled out of the box.</p>
+        <p>New opt-in Config v14 toggles: warm-cursor snow melting (cursorMeltEnabled) and accent-tinted snowman/tree decorations (tintDecorWithAccent).</p>
+      </description>
+    </release>
     <release version="1.1.0" date="2026-12-22">
       <description>
         <p>Feature release: heavier, mass-conserving snow accumulation (roughly 75% deeper default piling on taskbar and window tops), snow state persistence across restarts, and a configurable Snow pile amount, window pile limit, and auto-gust strength/cooldown/duration.</p>
