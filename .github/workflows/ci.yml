@@ -22,6 +22,7 @@ jobs:
             base-devel cmake ninja pkgconf git \
             qt6-base qt6-wayland layer-shell-qt \
             mesa egl-wayland wayland-protocols pipewire \
+            xorg-server-xvfb \
             nodejs glslang \
             python desktop-file-utils appstream
 
@@ -34,11 +35,13 @@ jobs:
 
       - name: Run unit tests and benchmark
         run: |
-          # Headless software GL (llvmpipe via surfaceless EGL) so the mandatory
-          # compute-parity tests have a real GL 4.3 context in the container.
-          export QT_QPA_PLATFORM=offscreen
+          # Private X server + software GL (llvmpipe GLX) so the mandatory
+          # compute-parity tests get a real GL 4.3 context in the container.
+          Xvfb :99 -screen 0 1920x1080x24 -nolisten tcp &
+          XVFB_PID=$!
+          sleep 2
+          export DISPLAY=:99
           export LIBGL_ALWAYS_SOFTWARE=1
-          export EGL_PLATFORM=surfaceless
           glslangValidator -S comp resources/shaders/snow_sim.comp
           glslangValidator -S comp resources/shaders/snow_accum.comp
           for f in resources/shaders/*.vert; do glslangValidator -S vert "$f"; done
