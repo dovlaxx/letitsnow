@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.22)
-project(linux-snow VERSION 1.0.0 LANGUAGES CXX C)
+project(linux-snow VERSION 1.1.0 LANGUAGES CXX C)
 
 configure_file(
     "${CMAKE_CURRENT_SOURCE_DIR}/src/Version.h.in"

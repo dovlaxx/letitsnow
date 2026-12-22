@@ -36,6 +36,12 @@
   </keywords>
   <url type="homepage">https://github.com/dovlaxx/letitsnow</url>
   <releases>
+    <release version="1.1.0" date="2026-12-22">
+      <description>
+        <p>Feature release: heavier, mass-conserving snow accumulation (roughly 75% deeper default piling on taskbar and window tops), snow state persistence across restarts, and a configurable Snow pile amount, window pile limit, and auto-gust strength/cooldown/duration.</p>
+        <p>New native KWin global shortcuts (pause, gust, snowball, reindeer), a Clear Saved Snow tray action, suspend and session-lock auto-pause, live behind/in-front-of-windows switching without restart, multi-monitor snowball targeting with wind-aware previews, and a large reliability pass over the KWin bridge, weather units, wlroots compositors, GPU compute handoff and settings.</p>
+      </description>
+    </release>
     <release version="1.0.0" date="2026-12-11"/>
   </releases>
   <content_rating type="oars-1.1"/>

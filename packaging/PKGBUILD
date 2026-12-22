@@ -1,9 +1,11 @@
 # Maintainer: Linux Snow Contributors
-# AUR submission note: no upstream release tag exists yet, so this PKGBUILD builds
-# from a pinned git commit. Before submitting to the AUR, create a tagged release
-# and switch source=()/sha256sums=() to the release tarball.
+# Builds from the pinned v1.1.0 release tag. For AUR submission, optionally switch
+# source=()/sha256sums=() to the GitHub release tarball
+# (${url}/archive/refs/tags/v${pkgver}/${pkgname}-${pkgver}.tar.gz) once the tag is
+# pushed, using the tarball's sha256; the pinned git tag keeps builds deterministic
+# in the meantime.
 pkgname=linux-snow
-pkgver=1.0.0
+pkgver=1.1.0
 pkgrel=1
 pkgdesc="Hardware-accelerated OpenGL 3.3 Core snow & festive overlay for KDE Plasma 6 Wayland"
 arch=('x86_64')
@@ -28,8 +30,7 @@ makedepends=(
 optdepends=(
     'kwin: KDE Plasma 6 window & cursor D-Bus bridge support'
 )
-_commit=e9e94e7346bad8b6b64d1f78407ade70aea21791
-source=("${pkgname}::git+${url}.git#commit=${_commit}")
+source=("${pkgname}::git+${url}.git#tag=v1.1.0")
 sha256sums=('SKIP')
 
 build() {
