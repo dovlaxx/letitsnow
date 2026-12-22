@@ -58,6 +58,9 @@ private Q_SLOTS:
     void onTogglePause();
     void setManualPaused(bool paused);
     void onScreenLockChanged(bool locked);
+    void onPrepareForSleep(bool start);
+    void onSessionLocked(const QString &sessionId);
+    void onSessionUnlocked(const QString &sessionId);
     void onActiveWindowRectChanged(const QString &resourceClass, bool isFullScreen, const QRectF &rect);
     void onFullscreenWindowsChanged(const QVector<QRectF> &rects);
     void onUPowerPropertiesChanged(const QString &iface, const QVariantMap &changed, const QStringList &invalidated);
@@ -67,6 +70,7 @@ private Q_SLOTS:
     void onPaletteChanged();
     void onOpenSettings();
     void onClearSnow();
+    void onClearSavedSnow();
     void onTriggerReindeer();
     void onTriggerGust();
     void onPresetRequested(const QString &name);
@@ -90,6 +94,7 @@ private:
     void createOverlayForScreen(QScreen *screen);
     void setupFileWatchers();
     void setupPowerAndGameModeMonitors();
+    void setupLogindMonitors();
     void configureWeatherService();
     void applyRealWeatherToOverlays();
     void setupKWinServiceWatcher();
@@ -101,6 +106,7 @@ private:
     void evaluateMediaAutoPause();
     bool isFullscreenCoveredForScreen(const QRectF &screenGeo) const;
     bool isOverlaySuppressed(const OverlayWindow *overlay) const;
+    bool isPausedByLockOrSuspend() const;
     bool isSeasonallySuppressed() const;
     void syncScheduleTimer();
     void updateNightLightBrightness();
@@ -148,6 +154,8 @@ private:
     bool m_effectivePaused = false;
     bool m_glFailureNotified = false;
     bool m_screenLocked = false;
+    bool m_systemSuspended = false;
+    bool m_sessionLocked = false;
     bool m_autoPausedByMedia = false;
     bool m_gameModeActive = false;
     bool m_userIdle = false;

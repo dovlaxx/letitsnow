@@ -50,6 +50,26 @@ QString accumulationStateFilePath()
     return xdgState + QStringLiteral("/linux-snow/accumulation.json");
 }
 
+void cleanupLegacyRuntimeKWinBridgeCache()
+{
+    const QString cacheBase =
+        QStandardPaths::writableLocation(QStandardPaths::CacheLocation);
+    if (cacheBase.isEmpty()) {
+        return;
+    }
+    // Older builds appended "linux-snow" to CacheLocation even though Qt already
+    // includes the application name there, leaving a doubled path behind.
+    const QString legacyScriptPath =
+        cacheBase + QStringLiteral("/linux-snow/kwin-bridge/main.js");
+    if (!QFileInfo::exists(legacyScriptPath)) {
+        return;
+    }
+    QFile::remove(legacyScriptPath);
+    const QString legacyScriptDir = QFileInfo(legacyScriptPath).absolutePath();
+    QDir().rmdir(legacyScriptDir);
+    QDir().rmdir(QFileInfo(legacyScriptDir).absolutePath());
+}
+
 template <typename Callback>
 void readDBusPropertyAsync(QObject *context,
                            const QDBusConnection &bus,
@@ -277,6 +297,7 @@ void AppController::start(bool startPaused,
     m_perfDebugCliOverride = perfDebugCliOverride;
     m_manualPaused = startPaused;
     m_tray.setPaused(m_manualPaused);
+    cleanupLegacyRuntimeKWinBridgeCache();
     if (!initialPreset.isEmpty()) {
         SnowConfig resolved;
         bool isBuiltIn = false;
@@ -414,6 +435,7 @@ void AppController::start(bool startPaused,
     m_idleMonitor.configure(m_config.idleThrottleEnabled, m_config.idleTimeoutSec);
 
     setupPowerAndGameModeMonitors();
+    setupLogindMonitors();
     if (!testIsolationRequested()) {
         setupKWinServiceWatcher();
         ensureKWinBridgeLoaded();
@@ -432,6 +454,7 @@ void AppController::start(bool startPaused,
     connect(&m_tray, &TrayController::togglePauseRequested, this, &AppController::onTogglePause);
     connect(&m_tray, &TrayController::openSettingsRequested, this, &AppController::onOpenSettings);
     connect(&m_tray, &TrayController::clearSnowRequested, this, &AppController::onClearSnow);
+    connect(&m_tray, &TrayController::clearSavedSnowRequested, this, &AppController::onClearSavedSnow);
     connect(&m_tray, &TrayController::triggerReindeerRequested, this, &AppController::onTriggerReindeer);
     connect(&m_tray, &TrayController::triggerGustRequested, this, &AppController::onTriggerGust);
     connect(&m_tray, &TrayController::snowballArmToggled, this, &AppController::setSnowballArmed);
@@ -522,7 +545,7 @@ void AppController::start(bool startPaused,
     updateEffectivePauseState();
 
     if (m_config.reindeerEnabled && !m_manualPaused && !m_autoPausedByMedia && !m_gameModeActive &&
-        !isSeasonallySuppressed()) {
+        !isPausedByLockOrSuspend() && !isSeasonallySuppressed()) {
         scheduleNextSleighFlight(5000);
     }
     updateAudioMonitorState();
@@ -644,7 +667,8 @@ void AppController::ensureKWinBridgeLoaded()
 
                 const QString cacheBase =
                     QStandardPaths::writableLocation(QStandardPaths::CacheLocation);
-                const QString scriptDir = cacheBase + QStringLiteral("/linux-snow/kwin-bridge");
+                // CacheLocation already ends with the application name (linux-snow).
+                const QString scriptDir = cacheBase + QStringLiteral("/kwin-bridge");
                 if (!QDir().mkpath(scriptDir)) {
                     qWarning() << "[linux-snow] Failed to create runtime KWin bridge cache directory:"
                                << scriptDir;
@@ -789,10 +813,9 @@ void AppController::unloadDynamicKWinBridge()
     }
     if (!m_runtimeKWinScriptPath.isEmpty()) {
         QFile::remove(m_runtimeKWinScriptPath);
+        // Remove only the kwin-bridge subdirectory (CacheLocation may hold other cache files).
         const QString scriptDir = QFileInfo(m_runtimeKWinScriptPath).absolutePath();
-        const QString parentDir = QFileInfo(scriptDir).absolutePath();
         QDir().rmdir(scriptDir);
-        QDir().rmdir(parentDir);
         m_runtimeKWinScriptPath.clear();
     }
 }
@@ -970,6 +993,35 @@ void AppController::setupPowerAndGameModeMonitors()
             this,
             SLOT(onNightLightPropertiesChanged(QString, QVariantMap, QStringList)));
     }
+}
+
+void AppController::setupLogindMonitors()
+{
+    // logind is a system bus service; connect-only hooks are harmless when it is absent.
+    QDBusConnection bus = QDBusConnection::systemBus();
+    if (!bus.isConnected()) {
+        return;
+    }
+    // PrepareForSleep pauses for real suspend regardless of pauseOnScreenLock;
+    // session Lock/Unlock share the pauseOnScreenLock gating with ScreenSaver.
+    bus.connect(QStringLiteral("org.freedesktop.login1"),
+                QStringLiteral("/org/freedesktop/login1"),
+                QStringLiteral("org.freedesktop.login1.Manager"),
+                QStringLiteral("PrepareForSleep"),
+                this,
+                SLOT(onPrepareForSleep(bool)));
+    bus.connect(QStringLiteral("org.freedesktop.login1"),
+                QStringLiteral("/org/freedesktop/login1"),
+                QStringLiteral("org.freedesktop.login1.Manager"),
+                QStringLiteral("LockSession"),
+                this,
+                SLOT(onSessionLocked(QString)));
+    bus.connect(QStringLiteral("org.freedesktop.login1"),
+                QStringLiteral("/org/freedesktop/login1"),
+                QStringLiteral("org.freedesktop.login1.Manager"),
+                QStringLiteral("UnlockSession"),
+                this,
+                SLOT(onSessionUnlocked(QString)));
 }
 
 void AppController::onUPowerPropertiesChanged(const QString &, const QVariantMap &changed, const QStringList &)
@@ -1195,6 +1247,12 @@ bool AppController::isFullscreenCoveredForScreen(const QRectF &screenGeo) const
     return false;
 }
 
+bool AppController::isPausedByLockOrSuspend() const
+{
+    return m_systemSuspended ||
+           (m_config.pauseOnScreenLock && (m_screenLocked || m_sessionLocked));
+}
+
 bool AppController::isOverlaySuppressed(const OverlayWindow *overlay) const
 {
     if (overlay && overlay->targetScreen()) {
@@ -1208,7 +1266,7 @@ bool AppController::isOverlaySuppressed(const OverlayWindow *overlay) const
     if (isSeasonallySuppressed()) {
         return true;
     }
-    if (m_config.pauseOnScreenLock && m_screenLocked) {
+    if (isPausedByLockOrSuspend()) {
         return true;
     }
     if (!m_config.autoPauseOnMedia) {
@@ -1524,6 +1582,58 @@ void AppController::onScreenLockChanged(bool locked)
     updateEffectivePauseState();
 }
 
+void AppController::onPrepareForSleep(bool start)
+{
+    if (m_systemSuspended == start) {
+        return;
+    }
+    m_systemSuspended = start;
+    if (!start) {
+        // Drop pre-suspend diagnostics snapshots and re-apply the effective config/power
+        // profile so the overlay FPS ramp and throttling state do not carry stale history
+        // across a suspend/resume cycle.
+        m_perfStatsByScreen.clear();
+        m_perfHealthByScreen.clear();
+        if (m_settingsDialog) {
+            m_settingsDialog->setPerfStatsText(formatPerfStatsText());
+            bool warn = false;
+            int hz = 0;
+            const QString hint = formatPerfHealthText(warn, hz);
+            m_settingsDialog->setPerfHealthHint(warn, hint, hz);
+        }
+        applyPowerProfileToOverlays();
+    }
+    updateEffectivePauseState();
+}
+
+void AppController::onSessionLocked(const QString &sessionId)
+{
+    const QString ownSession = qEnvironmentVariable("XDG_SESSION_ID");
+    // An unset/empty XDG_SESSION_ID cannot distinguish sessions: conservatively
+    // treat any LockSession signal as ours.
+    if (!ownSession.isEmpty() && ownSession != sessionId) {
+        return;
+    }
+    if (m_sessionLocked) {
+        return;
+    }
+    m_sessionLocked = true;
+    updateEffectivePauseState();
+}
+
+void AppController::onSessionUnlocked(const QString &sessionId)
+{
+    const QString ownSession = qEnvironmentVariable("XDG_SESSION_ID");
+    if (!ownSession.isEmpty() && ownSession != sessionId) {
+        return;
+    }
+    if (!m_sessionLocked) {
+        return;
+    }
+    m_sessionLocked = false;
+    updateEffectivePauseState();
+}
+
 void AppController::updateEffectivePauseState()
 {
     bool anyUnpaused = false;
@@ -1538,7 +1648,7 @@ void AppController::updateEffectivePauseState()
     }
     const bool effectivePaused =
         m_overlays.empty()
-            ? (m_manualPaused || (m_config.pauseOnScreenLock && m_screenLocked) ||
+            ? (m_manualPaused || isPausedByLockOrSuspend() ||
                m_autoPausedByMedia || isSeasonallySuppressed())
             : !anyUnpaused;
     const bool wasEffectivePaused = m_effectivePaused;
@@ -1654,10 +1764,20 @@ void AppController::onClearSnow()
     }
 }
 
+void AppController::onClearSavedSnow()
+{
+    // Clears live snow AND the saved state file so old piles do not return on restart.
+    onClearSnow();
+    m_accumulationSaveTimer.stop();
+    m_persistedStateCache = {};
+    if (!testIsolationRequested()) {
+        QFile::remove(accumulationStateFilePath());
+    }
+}
+
 void AppController::onTriggerReindeer()
 {
-    if (m_manualPaused || (m_config.pauseOnScreenLock && m_screenLocked) ||
-        isSeasonallySuppressed()) {
+    if (m_manualPaused || isPausedByLockOrSuspend() || isSeasonallySuppressed()) {
         return;
     }
     bool anyActiveScreen = m_overlays.empty() && !m_autoPausedByMedia;
@@ -1678,7 +1798,7 @@ void AppController::onTriggerReindeer()
 
 void AppController::onTriggerGust()
 {
-    if (m_manualPaused || (m_config.pauseOnScreenLock && m_screenLocked)) {
+    if (m_manualPaused || isPausedByLockOrSuspend()) {
         return;
     }
     for (auto &overlay : m_overlays) {
@@ -2016,7 +2136,7 @@ void AppController::onConfigChanged(const SnowConfig &newConfig)
                 overlay->setSleighFlight(m_sleighFlight);
             }
         }
-    } else if (!m_manualPaused && !(m_config.pauseOnScreenLock && m_screenLocked) && !m_autoPausedByMedia &&
+    } else if (!m_manualPaused && !isPausedByLockOrSuspend() && !m_autoPausedByMedia &&
                !isSeasonallySuppressed() && !m_sleighFlight.active &&
                (!prevReindeer || !qFuzzyCompare(prevInterval, m_config.reindeerIntervalSec))) {
         scheduleNextSleighFlight();
@@ -2025,7 +2145,7 @@ void AppController::onConfigChanged(const SnowConfig &newConfig)
 
 void AppController::scheduleNextSleighFlight(int delayMs)
 {
-    if (m_manualPaused || (m_config.pauseOnScreenLock && m_screenLocked) ||
+    if (m_manualPaused || isPausedByLockOrSuspend() ||
         m_autoPausedByMedia || isSeasonallySuppressed() || !m_config.reindeerEnabled) {
         return;
     }
@@ -2049,7 +2169,7 @@ QRectF AppController::virtualDesktopBounds() const
 
 void AppController::onStartSleighFlight()
 {
-    if (m_manualPaused || (m_config.pauseOnScreenLock && m_screenLocked) ||
+    if (m_manualPaused || isPausedByLockOrSuspend() ||
         m_autoPausedByMedia || isSeasonallySuppressed() || !m_config.reindeerEnabled) {
         return;
     }
