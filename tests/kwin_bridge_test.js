@@ -83,6 +83,8 @@ function createEnv() {
         now: 1000000,
         calls: [],
         violations: [],
+        warnings: [],
+        shortcuts: [],
         timers: [],
         windows: [],
         outputs: [],
@@ -121,9 +123,17 @@ function createEnv() {
 
     env.QTimer = MockQTimer;
     env.Date = { now: () => env.now };
-    env.console = { info() {}, warn() {}, log() {} };
+    env.console = {
+        info() {},
+        warn(message) { env.warnings.push(String(message)); },
+        log() {}
+    };
     env.callDBus = (...args) => {
         env.calls.push(args);
+    };
+    env.registerShortcut = (title, description, keySequence, callback) => {
+        env.shortcuts.push({ title, description, keySequence, callback });
+        return true;
     };
     env.resetCalls = () => {
         env.calls.length = 0;
@@ -310,9 +320,9 @@ function createEnv() {
 
     env.load = () => {
         const factory = new Function(
-            'workspace', 'callDBus', 'QTimer', 'Date', 'console',
+            'workspace', 'callDBus', 'QTimer', 'Date', 'console', 'registerShortcut',
             MAIN_SOURCE + '\n//# sourceURL=kwin-bridge-main.js');
-        factory(env.workspace, env.callDBus, env.QTimer, env.Date, env.console);
+        factory(env.workspace, env.callDBus, env.QTimer, env.Date, env.console, env.registerShortcut);
     };
 
     return env;
@@ -699,4 +709,60 @@ test('(h) hiddenByShowDesktop and shaded windows are filtered out', () => {
     const docks = JSON.parse(dockCalls[0][4]);
     assert.equal(docks.length, 1);
     assert.deepEqual(docks[0], { x: 0, y: 1040, w: 1920, h: 40 });
+});
+
+test('(i) four KWin global shortcuts register with empty defaults and route to D-Bus', () => {
+    const env = createEnv();
+    env.makeOutput({ name: 'A', geometry: { x: 0, y: 0, width: 1920, height: 1080 } });
+    env.load();
+
+    assert.equal(env.shortcuts.length, 4);
+    const expected = [
+        { title: 'Linux Snow: Toggle Pause', method: 'togglePause' },
+        { title: 'Linux Snow: Trigger Gust', method: 'triggerGust' },
+        { title: 'Linux Snow: Toggle Snowball Mode', method: 'toggleSnowballArm' },
+        { title: 'Linux Snow: Trigger Reindeer Sleigh', method: 'triggerReindeer' }
+    ];
+    assert.deepEqual(env.shortcuts.map((s) => s.title), expected.map((e) => e.title));
+    for (const shortcut of env.shortcuts) {
+        assert.ok(shortcut.title.startsWith('Linux Snow:'));
+        assert.equal(shortcut.keySequence, '', 'default key sequence must be empty');
+        assert.equal(typeof shortcut.description, 'string');
+        assert.ok(shortcut.description.length > 0);
+        assert.equal(typeof shortcut.callback, 'function');
+    }
+
+    for (let i = 0; i < expected.length; ++i) {
+        env.resetCalls();
+        env.shortcuts[i].callback();
+        assert.equal(env.calls.length, 1);
+        assert.deepEqual(env.calls[0], [
+            'org.linuxsnow.Overlay',
+            '/Bridge',
+            'org.linuxsnow.Bridge',
+            expected[i].method
+        ]);
+    }
+});
+
+test('(j) missing registerShortcut logs once and bridge still streams', () => {
+    const env = createEnv();
+    env.makeOutput({ name: 'A', geometry: { x: 0, y: 0, width: 1920, height: 1080 } });
+    const normal = env.makeWindow({
+        resourceClass: 'konsole',
+        internalId: 'win-1',
+        frameGeometry: { x: 100, y: 100, width: 800, height: 600 }
+    });
+    env.workspace.activeWindow = normal;
+    env.registerShortcut = undefined;
+    env.load();
+
+    assert.equal(env.shortcuts.length, 0);
+    assert.equal(env.warnings.length, 1, 'registration failure should be logged only once');
+    assert.match(env.warnings[0], /global shortcuts/i);
+
+    const compactCalls = callsByMethod(env, 'updateWindowsCompact');
+    assert.equal(compactCalls.length, 1);
+    const cursorCalls = callsByMethod(env, 'updateCursorPos');
+    assert.ok(cursorCalls.length >= 1);
 });

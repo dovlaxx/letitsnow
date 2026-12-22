@@ -185,20 +185,26 @@ See [assets/README.txt](assets/README.txt) for exact details. After dropping in 
    ```bash
    qdbus6 org.linuxsnow.Overlay /Bridge
    ```
-   You can also control the overlay from scripts or **KDE System Settings → Keyboard → Shortcuts** (Add Custom Command) over D-Bus. The control surface is `togglePause`, `setPaused`, `clearSnow`, `triggerReindeer`, `triggerSleigh`, `triggerGust`, `toggleSnowballArm`, `setSnowballArmed`, `applyPreset`, `openSettings`, `quit`, `dumpTelemetrySnapshot`, and `dumpDiagnostics`:
+   **Global shortcuts:** When the KWin 6 bridge script is loaded (the persistent `linux-snow-bridge` package or the automatic embedded runtime script while `linux-snow` is running), it registers four native KWin global shortcuts with **empty default key sequences** so the script never claims keys on its own. Bind or change them in **KDE System Settings → Shortcuts** by searching for **“Linux Snow”**:
+
+   | Shortcut | D-Bus action |
+   |---|---|
+   | Linux Snow: Toggle Pause | `togglePause` |
+   | Linux Snow: Trigger Gust | `triggerGust` |
+   | Linux Snow: Toggle Snowball Mode | `toggleSnowballArm` |
+   | Linux Snow: Trigger Reindeer Sleigh | `triggerReindeer` |
+
+   The bridge script must be installed and enabled (persistent package or runtime auto-load) for the entries to appear. KDE applies shortcut registration changes when the script is re-loaded/re-logged in, so after installing or updating the bridge, reload KWin scripting (`./kwin-bridge/install.sh`, restart the session, or log out and back in).
+
+   For scripting, the full D-Bus control surface is `togglePause`, `setPaused`, `clearSnow`, `triggerReindeer`, `triggerSleigh`, `triggerGust`, `toggleSnowballArm`, `setSnowballArmed`, `applyPreset`, `openSettings`, `quit`, `dumpTelemetrySnapshot`, and `dumpDiagnostics`. Direct calls remain available as a fallback:
+
    ```bash
    qdbus6 org.linuxsnow.Overlay /Bridge org.linuxsnow.Bridge.togglePause
-   qdbus6 org.linuxsnow.Overlay /Bridge org.linuxsnow.Bridge.setPaused true
-   qdbus6 org.linuxsnow.Overlay /Bridge org.linuxsnow.Bridge.clearSnow
-   qdbus6 org.linuxsnow.Overlay /Bridge org.linuxsnow.Bridge.triggerReindeer
-   qdbus6 org.linuxsnow.Overlay /Bridge org.linuxsnow.Bridge.triggerSleigh
    qdbus6 org.linuxsnow.Overlay /Bridge org.linuxsnow.Bridge.triggerGust
    qdbus6 org.linuxsnow.Overlay /Bridge org.linuxsnow.Bridge.toggleSnowballArm
-   qdbus6 org.linuxsnow.Overlay /Bridge org.linuxsnow.Bridge.setSnowballArmed true
-   qdbus6 org.linuxsnow.Overlay /Bridge org.linuxsnow.Bridge.applyPreset "Classic Snowfall"
-   qdbus6 org.linuxsnow.Overlay /Bridge org.linuxsnow.Bridge.openSettings
-   qdbus6 org.linuxsnow.Overlay /Bridge org.linuxsnow.Bridge.quit
-   qdbus6 org.linuxsnow.Overlay /Bridge org.linuxsnow.Bridge.dumpTelemetrySnapshot
+   qdbus6 org.linuxsnow.Overlay /Bridge org.linuxsnow.Bridge.triggerReindeer
+   # Full surface, e.g.:
+   qdbus6 org.linuxsnow.Overlay /Bridge org.linuxsnow.Bridge.setPaused true
    qdbus6 org.linuxsnow.Overlay /Bridge org.linuxsnow.Bridge.dumpDiagnostics
    # Or with busctl:
    busctl --user call org.linuxsnow.Overlay /Bridge org.linuxsnow.Bridge dumpDiagnostics

@@ -22,6 +22,7 @@ let lastDocksJson = "";
 let lastActiveKey = "";
 let cursorTimerPending = false;
 let windowTimerPending = false;
+let shortcutFailureLogged = false;
 const trackedWindows = new Set();
 
 function getWindowList() {
@@ -459,6 +460,36 @@ function safeConnect(sig, fn) {
     }
 }
 
+function registerOverlayShortcut(title, description, dbusMethod) {
+    try {
+        if (typeof registerShortcut !== "function") {
+            throw new Error("registerShortcut unavailable");
+        }
+        const registered = registerShortcut(title, description, "", function () {
+            callDBus(DBUS_SERVICE, DBUS_PATH, DBUS_INTERFACE, dbusMethod);
+        });
+        if (registered === false) {
+            throw new Error("registerShortcut returned false");
+        }
+        return true;
+    } catch (e) {
+        if (!shortcutFailureLogged) {
+            shortcutFailureLogged = true;
+            if (typeof console !== "undefined" && console.warn) {
+                console.warn("linux-snow-bridge: failed to register global shortcuts: " + e);
+            }
+        }
+        return false;
+    }
+}
+
+function registerOverlayShortcuts() {
+    registerOverlayShortcut("Linux Snow: Toggle Pause", "Toggle snow pause/resume", "togglePause");
+    registerOverlayShortcut("Linux Snow: Trigger Gust", "Trigger a clearing wind gust", "triggerGust");
+    registerOverlayShortcut("Linux Snow: Toggle Snowball Mode", "Toggle snowball mode", "toggleSnowballArm");
+    registerOverlayShortcut("Linux Snow: Trigger Reindeer Sleigh", "Trigger the reindeer sleigh", "triggerReindeer");
+}
+
 function attachWindow(w) {
     if (!w || w.deleted) {
         return;
@@ -532,6 +563,7 @@ safeConnect(workspace.virtualScreenGeometryChanged, function () { scheduleWindow
 safeConnect(workspace.screenOrderChanged, function () { scheduleWindowsSync(true); });
 
 getWindowList().forEach(attachWindow);
+registerOverlayShortcuts();
 sendWindowsNow();
 sendCursorNow();
 
