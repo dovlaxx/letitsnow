@@ -32,6 +32,37 @@ class AudioReactiveMonitor;
 class GiftHitWindow;
 class SnowballCatcherWindow;
 
+// Wave 3: idle-throttled simulation budget.
+//
+// While the overlay is idle-throttled, accumulate frame dt and only advance the
+// simulation once the accumulator reaches ~30 Hz worth of time, stepping with the
+// full accumulated dt so SnowSimulation::step()'s dt-correct physics is unchanged.
+// When idle throttling turns off, any sub-tick remainder is folded into that
+// frame's dt (flushed once) so the simulation resumes without losing time.
+// Non-idle calls with an empty accumulator return frameDt untouched.
+inline float simBudgetFor(float frameDt, bool idleThrottled, float &accumulator)
+{
+    constexpr float kIdleSimIntervalSec = 1.0f / 30.0f;
+    if (!idleThrottled) {
+        const float remainder = accumulator;
+        if (remainder == 0.0f) {
+            return frameDt;
+        }
+        accumulator = 0.0f;
+        return frameDt + remainder;
+    }
+    if (!(frameDt > 0.0f)) {
+        return 0.0f;
+    }
+    accumulator += frameDt;
+    if (accumulator < kIdleSimIntervalSec) {
+        return 0.0f;
+    }
+    const float budget = accumulator;
+    accumulator = 0.0f;
+    return budget;
+}
+
 class OverlayWindow : public QOpenGLWindow, protected QOpenGLFunctions_3_3_Core
 {
     Q_OBJECT
@@ -176,6 +207,7 @@ private:
     WeatherModifiers m_realWeatherModifiers;
     WeatherModifiers m_weatherModifiers;
     bool m_idleThrottleActive = false;
+    float m_idleSimDtAccumSec = 0.0f;
     KWinButtonLayout m_kwinButtonLayout;
     SleighFlightSpec m_sleighFlight;
     GlobalSleighState m_sleigh;
