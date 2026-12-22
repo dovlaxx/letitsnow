@@ -1,0 +1,349 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1280 680" width="1280" height="680" role="img" aria-label="letitsnow runtime and rendering architecture diagram">
+  <defs>
+    <linearGradient id="bgGrad" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#0e1828"/>
+      <stop offset="55%" stop-color="#0b1320"/>
+      <stop offset="100%" stop-color="#09101b"/>
+    </linearGradient>
+    <radialGradient id="heroGlow" cx="50%" cy="0%" r="55%">
+      <stop offset="0%" stop-color="#255480" stop-opacity="0.30"/>
+      <stop offset="100%" stop-color="#0e1828" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="cardGrad" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#172438"/>
+      <stop offset="100%" stop-color="#111c2c"/>
+    </linearGradient>
+    <linearGradient id="coreGrad" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#19304a"/>
+      <stop offset="100%" stop-color="#122136"/>
+    </linearGradient>
+    <linearGradient id="outGrad" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#183244"/>
+      <stop offset="100%" stop-color="#10202e"/>
+    </linearGradient>
+    <radialGradient id="iconBg" cx="50%" cy="50%" r="50%">
+      <stop offset="0%" stop-color="#2c537a"/>
+      <stop offset="100%" stop-color="#14263b"/>
+    </radialGradient>
+    <marker id="arrowBlue" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
+      <path d="M1,1.5 L8.5,5 L1,8.5 z" fill="#7cc4fa"/>
+    </marker>
+    <marker id="arrowGold" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
+      <path d="M1,1.5 L8.5,5 L1,8.5 z" fill="#f5c451"/>
+    </marker>
+    <marker id="arrowMuted" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
+      <path d="M1,1.5 L8.5,5 L1,8.5 z" fill="#6d8ba8"/>
+    </marker>
+    <marker id="arrowGreen" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
+      <path d="M1,1.5 L8.5,5 L1,8.5 z" fill="#5fd39a"/>
+    </marker>
+    <style>
+      .sans { font-family: "Cantarell", "DejaVu Sans", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; }
+      .mono { font-family: "JetBrains Mono", "JetBrainsMono NF", "DejaVu Sans Mono", ui-monospace, monospace; }
+      .lane { font-size: 10.5px; font-weight: 700; letter-spacing: 1.4px; fill: #7898b8; }
+      .title { font-size: 13.5px; font-weight: 700; fill: #edf4fc; }
+      .path { font-size: 10px; fill: #7cc4fa; }
+      .pathGold { font-size: 10px; fill: #f5c451; }
+      .pathMuted { font-size: 10px; fill: #8ea9c4; }
+      .body { font-size: 10.2px; fill: #b5c7d9; }
+      .edgeLbl { font-size: 9.5px; font-weight: 600; fill: #8ec8f6; }
+      .pillTxt { font-size: 10px; font-weight: 600; fill: #dce9f7; }
+      .subPillTxt { font-size: 9.8px; fill: #cde0f2; }
+    </style>
+  </defs>
+
+  <rect x="0.75" y="0.75" width="1278.5" height="678.5" rx="18" fill="url(#bgGrad)" stroke="#294059" stroke-width="1.5"/>
+  <rect x="1" y="1" width="1278" height="320" rx="18" fill="url(#heroGlow)"/>
+
+  <!-- Header -->
+  <g transform="translate(34, 24)">
+    <g transform="scale(0.68)">
+      <circle cx="32" cy="32" r="29" fill="url(#iconBg)" stroke="#7cc4fa" stroke-width="2.4"/>
+      <g stroke="#f2f8ff" stroke-width="3.2" stroke-linecap="round" fill="none">
+        <line x1="32" y1="10" x2="32" y2="54"/>
+        <line x1="12.95" y1="21" x2="51.05" y2="43"/>
+        <line x1="51.05" y1="21" x2="12.95" y2="43"/>
+        <polyline points="26,15 32,21 38,15"/>
+        <polyline points="26,49 32,43 38,49"/>
+        <polyline points="14.5,27.5 22.5,26.5 20.5,19"/>
+        <polyline points="49.5,36.5 41.5,37.5 43.5,45"/>
+        <polyline points="43.5,19 41.5,26.5 49.5,27.5"/>
+        <polyline points="20.5,45 22.5,37.5 14.5,36.5"/>
+      </g>
+    </g>
+    <text x="58" y="21" class="sans" font-size="19" font-weight="700" fill="#f2f8ff">letitsnow — Runtime &amp; Rendering Architecture</text>
+    <text x="58" y="40" class="sans" font-size="12" fill="#92adc7">Per-screen Wayland LayerShellQt overlay with dual OpenGL 3.3 Core / OpenGL 4.3 Compute simulation paths</text>
+  </g>
+
+  <!-- Header Badges -->
+  <g transform="translate(946, 33)">
+    <rect x="0" y="0" width="96" height="26" rx="6" fill="#16263b" stroke="#2d4c6e" stroke-width="1"/>
+    <text x="48" y="17" text-anchor="middle" class="mono pillTxt">C++20 / Qt6</text>
+    <rect x="106" y="0" width="94" height="26" rx="6" fill="#16263b" stroke="#2d4c6e" stroke-width="1"/>
+    <text x="153" y="17" text-anchor="middle" class="mono pillTxt">Config v13</text>
+    <rect x="210" y="0" width="90" height="26" rx="6" fill="#162b2a" stroke="#2d6e54" stroke-width="1"/>
+    <text x="255" y="17" text-anchor="middle" class="mono" font-size="10" font-weight="600" fill="#5fd39a">GL 3.3 / 4.3</text>
+  </g>
+
+  <line x1="34" y1="84" x2="1246" y2="84" stroke="#21344a" stroke-width="1"/>
+
+  <!-- Subtle column backplates -->
+  <rect x="28" y="102" width="228" height="500" rx="12" fill="#0f1928" fill-opacity="0.55" stroke="#1e2f44" stroke-width="1"/>
+  <rect x="284" y="102" width="212" height="500" rx="12" fill="#0f1928" fill-opacity="0.55" stroke="#1e2f44" stroke-width="1"/>
+  <rect x="524" y="102" width="216" height="500" rx="12" fill="#0f1c2e" fill-opacity="0.65" stroke="#243f5c" stroke-width="1"/>
+  <rect x="768" y="102" width="226" height="500" rx="12" fill="#0f1928" fill-opacity="0.55" stroke="#1e2f44" stroke-width="1"/>
+  <rect x="1022" y="102" width="230" height="500" rx="12" fill="#0f1c2a" fill-opacity="0.62" stroke="#244257" stroke-width="1"/>
+
+  <!-- Lane titles -->
+  <text x="142" y="124" text-anchor="middle" class="sans lane">1 · COMPOSITOR &amp; INPUT</text>
+  <text x="390" y="124" text-anchor="middle" class="sans lane">2 · BRIDGES &amp; UI</text>
+  <text x="632" y="124" text-anchor="middle" class="sans lane">3 · ORCHESTRATOR</text>
+  <text x="881" y="124" text-anchor="middle" class="sans lane">4 · SIMULATION</text>
+  <text x="1137" y="124" text-anchor="middle" class="sans lane">5 · RENDER OUTPUT</text>
+
+  <!-- LANE 1: COMPOSITOR & INPUT -->
+  <!-- KWin 6 Script -->
+  <g transform="translate(40, 142)">
+    <rect width="204" height="122" rx="10" fill="url(#cardGrad)" stroke="#38628c" stroke-width="1.25"/>
+    <circle cx="16" cy="21" r="4" fill="#5fd39a"/>
+    <text x="27" y="25" class="sans title">KWin 6 Script</text>
+    <text x="14" y="45" class="mono path">kwin-bridge/.../main.js</text>
+    <line x1="14" y1="54" x2="190" y2="54" stroke="#23374f" stroke-width="1"/>
+    <text x="14" y="72" class="sans body">Persistent pkg or runtime</text>
+    <text x="14" y="88" class="mono pathMuted">:/kwin-bridge/main.js</text>
+    <text x="14" y="106" class="sans body">30s keepalive · 4 shortcuts</text>
+  </g>
+
+  <!-- Wlroots IPC -->
+  <g transform="translate(40, 282)">
+    <rect width="204" height="106" rx="10" fill="url(#cardGrad)" stroke="#4c6480" stroke-width="1.25" stroke-dasharray="5 3"/>
+    <circle cx="16" cy="21" r="4" fill="#8ea9c4"/>
+    <text x="27" y="25" class="sans title">Hyprland / Sway IPC</text>
+    <text x="14" y="45" class="mono pathMuted">experimental fallback</text>
+    <line x1="14" y1="54" x2="190" y2="54" stroke="#23374f" stroke-width="1"/>
+    <text x="14" y="72" class="sans body">HYPRLAND_INSTANCE_SIG</text>
+    <text x="14" y="89" class="sans body">SWAYSOCK (no cursor pos)</text>
+  </g>
+
+  <!-- System & Desktop Monitors -->
+  <g transform="translate(40, 408)">
+    <rect width="204" height="178" rx="10" fill="url(#cardGrad)" stroke="#38526e" stroke-width="1.25" stroke-dasharray="5 3"/>
+    <circle cx="16" cy="21" r="4" fill="#7cc4fa"/>
+    <text x="27" y="25" class="sans title">Desktop &amp; Sensors</text>
+    <text x="14" y="45" class="mono pathMuted">optional signals</text>
+    <line x1="14" y1="54" x2="190" y2="54" stroke="#23374f" stroke-width="1"/>
+    <text x="14" y="73" class="mono subPillTxt">IdleMonitor</text>
+    <text x="14" y="87" class="sans body">ext-idle-notify-v1</text>
+    <text x="14" y="106" class="mono subPillTxt">AudioReactiveMonitor</text>
+    <text x="14" y="120" class="sans body">PipeWire audio capture</text>
+    <text x="14" y="139" class="mono subPillTxt">WeatherService / Cycle</text>
+    <text x="14" y="153" class="sans body">Open-Meteo (30m cache)</text>
+    <text x="14" y="170" class="sans body">UPower · GameMode · NightLight</text>
+  </g>
+
+  <!-- LANE 2: BRIDGES & UI -->
+  <!-- DBusBridge -->
+  <g transform="translate(296, 142)">
+    <rect width="188" height="122" rx="10" fill="url(#cardGrad)" stroke="#3daee9" stroke-width="1.25"/>
+    <text x="14" y="25" class="sans title">DBusBridge</text>
+    <text x="14" y="45" class="mono path">src/DBusBridge.cpp</text>
+    <line x1="14" y1="54" x2="174" y2="54" stroke="#23374f" stroke-width="1"/>
+    <text x="14" y="72" class="mono pathMuted">org.linuxsnow.Bridge</text>
+    <text x="14" y="89" class="sans body">/Bridge · 10-field compact</text>
+    <text x="14" y="106" class="sans body">64 KiB / 128 win · 90s TTL</text>
+  </g>
+
+  <!-- WlrootsBridge -->
+  <g transform="translate(296, 282)">
+    <rect width="188" height="106" rx="10" fill="url(#cardGrad)" stroke="#4c6480" stroke-width="1.25" stroke-dasharray="5 3"/>
+    <text x="14" y="25" class="sans title">WlrootsBridge</text>
+    <text x="14" y="45" class="mono pathMuted">src/WlrootsBridge.cpp</text>
+    <line x1="14" y1="54" x2="174" y2="54" stroke="#23374f" stroke-width="1"/>
+    <text x="14" y="72" class="sans body">Worker thread · 16–32 ms</text>
+    <text x="14" y="89" class="sans body">Backoff 1/2/4/8s on fail</text>
+  </g>
+
+  <!-- Tray, Settings & CLI -->
+  <g transform="translate(296, 408)">
+    <rect width="188" height="118" rx="10" fill="url(#cardGrad)" stroke="#38628c" stroke-width="1.25"/>
+    <text x="14" y="25" class="sans title">Control Surfaces</text>
+    <text x="14" y="45" class="mono path">Tray · Settings · CLI</text>
+    <line x1="14" y1="54" x2="174" y2="54" stroke="#23374f" stroke-width="1"/>
+    <text x="14" y="72" class="mono subPillTxt">TrayController.cpp</text>
+    <text x="14" y="89" class="mono subPillTxt">ui/Settings*.cpp</text>
+    <text x="14" y="106" class="sans body">--preset --compute --clear</text>
+  </g>
+
+  <!-- LANE 3: ORCHESTRATOR -->
+  <g transform="translate(536, 142)">
+    <rect width="192" height="392" rx="12" fill="url(#coreGrad)" stroke="#3daee9" stroke-width="1.8"/>
+    <rect x="16" y="0.75" width="160" height="3.2" rx="1.6" fill="#3daee9" opacity="0.9"/>
+    <text x="14" y="30" class="sans" font-size="14.5" font-weight="700" fill="#f2f8ff">AppController</text>
+    <text x="14" y="49" class="mono path">src/AppController.cpp</text>
+    <line x1="14" y1="60" x2="178" y2="60" stroke="#2b4f73" stroke-width="1"/>
+
+    <!-- Sub-module pills -->
+    <g transform="translate(12, 74)">
+      <rect width="168" height="44" rx="7" fill="#0f1e30" stroke="#2d4c6e" stroke-width="1"/>
+      <text x="10" y="18" class="mono subPillTxt" font-weight="700">SnowConfig (v13)</text>
+      <text x="10" y="34" class="sans body">config.json + presets/*.json</text>
+    </g>
+    <g transform="translate(12, 128)">
+      <rect width="168" height="44" rx="7" fill="#0f1e30" stroke="#2d4c6e" stroke-width="1"/>
+      <text x="10" y="18" class="mono subPillTxt" font-weight="700">TextureManager</text>
+      <text x="10" y="34" class="sans body">assets/ PNG live reload</text>
+    </g>
+    <g transform="translate(12, 182)">
+      <rect width="168" height="44" rx="7" fill="#0f1e30" stroke="#2d4c6e" stroke-width="1"/>
+      <text x="10" y="18" class="mono subPillTxt" font-weight="700">Pause &amp; Power Policy</text>
+      <text x="10" y="34" class="sans body">Fullscreen ≥50% · battery</text>
+    </g>
+    <g transform="translate(12, 236)">
+      <rect width="168" height="44" rx="7" fill="#0f1e30" stroke="#2d4c6e" stroke-width="1"/>
+      <text x="10" y="18" class="mono subPillTxt" font-weight="700">State Sync</text>
+      <text x="10" y="34" class="sans body">Night Light · KDE accent</text>
+    </g>
+    <g transform="translate(12, 290)">
+      <rect width="168" height="44" rx="7" fill="#0f1e30" stroke="#2d4c6e" stroke-width="1"/>
+      <text x="10" y="18" class="mono subPillTxt" font-weight="700">KWin Service Watcher</text>
+      <text x="10" y="34" class="sans body">Auto-reload on restart</text>
+    </g>
+    <g transform="translate(12, 344)">
+      <rect width="168" height="36" rx="7" fill="#102438" stroke="#3c6d99" stroke-width="1"/>
+      <text x="84" y="22" text-anchor="middle" class="mono" font-size="9.5" fill="#9bd2fb">accumulation.json (5m)</text>
+    </g>
+  </g>
+
+  <!-- LANE 4: SIMULATION -->
+  <!-- Default GL 3.3 CPU path -->
+  <g transform="translate(780, 142)">
+    <rect width="202" height="128" rx="10" fill="url(#cardGrad)" stroke="#5fd39a" stroke-width="1.5"/>
+    <circle cx="16" cy="21" r="4" fill="#5fd39a"/>
+    <text x="27" y="25" class="sans title">SnowSimulation</text>
+    <text x="14" y="45" class="mono" font-size="10" fill="#5fd39a">src/SnowSimulation.cpp</text>
+    <line x1="14" y1="54" x2="188" y2="54" stroke="#23413a" stroke-width="1"/>
+    <text x="14" y="72" class="sans body">GL 3.3 Core · DEFAULT</text>
+    <text x="14" y="89" class="sans body">CPU physics · instanced VBO</text>
+    <text x="14" y="106" class="sans body">Drifts, slides, clumps, melts</text>
+    <text x="14" y="121" class="mono pathMuted">50–8000 area-scaled flakes</text>
+  </g>
+
+  <!-- Optional GL 4.3 Compute path -->
+  <g transform="translate(780, 290)">
+    <rect width="202" height="128" rx="10" fill="url(#cardGrad)" stroke="#f5c451" stroke-width="1.35" stroke-dasharray="6 3"/>
+    <circle cx="16" cy="21" r="4" fill="#f5c451"/>
+    <text x="27" y="25" class="sans title">GpuComputeBackend</text>
+    <text x="14" y="45" class="mono pathGold">src/GpuComputeBackend.cpp</text>
+    <line x1="14" y1="54" x2="188" y2="54" stroke="#423920" stroke-width="1"/>
+    <text x="14" y="72" class="sans body">GL 4.3 SSBO · --compute</text>
+    <text x="14" y="89" class="mono subPillTxt">snow_sim.comp</text>
+    <text x="14" y="104" class="mono subPillTxt">snow_accum.comp</text>
+    <text x="14" y="120" class="sans body">Auto-fallback to GL 3.3</text>
+  </g>
+
+  <!-- AdaptiveQualityController -->
+  <g transform="translate(780, 444)">
+    <rect width="202" height="114" rx="10" fill="url(#cardGrad)" stroke="#5b7a99" stroke-width="1.25" stroke-dasharray="5 3"/>
+    <text x="14" y="25" class="sans title">AdaptiveQuality</text>
+    <text x="14" y="45" class="mono pathMuted">src/AdaptiveQuality.h</text>
+    <line x1="14" y1="54" x2="188" y2="54" stroke="#23374f" stroke-width="1"/>
+    <text x="14" y="72" class="sans body">Off by default · idle-aware</text>
+    <text x="14" y="89" class="sans body">1.05× over / 0.85× headroom</text>
+    <text x="14" y="105" class="sans body">1s down · 5s up · 12s dwell</text>
+  </g>
+
+  <!-- LANE 5: RENDER OUTPUT -->
+  <g transform="translate(1034, 142)">
+    <rect width="206" height="314" rx="12" fill="url(#outGrad)" stroke="#7cc4fa" stroke-width="1.6"/>
+    <rect x="16" y="0.75" width="174" height="3.2" rx="1.6" fill="#7cc4fa" opacity="0.9"/>
+    <text x="14" y="30" class="sans" font-size="14.5" font-weight="700" fill="#f2f8ff">OverlayWindow</text>
+    <text x="14" y="49" class="mono path">src/OverlayWindow.cpp</text>
+    <line x1="14" y1="60" x2="192" y2="60" stroke="#264b64" stroke-width="1"/>
+    <text x="14" y="79" class="sans body">1 QOpenGLWindow / QScreen</text>
+    <text x="14" y="96" class="sans body">LayerShellQt · ExclZone -1</text>
+    <text x="14" y="113" class="sans body">Empty input mask (click-thru)</text>
+    <text x="14" y="130" class="sans body">frameSwapped VSync pacing</text>
+
+    <g transform="translate(12, 146)">
+      <rect width="182" height="154" rx="8" fill="#0d1b29" stroke="#28506b" stroke-width="1"/>
+      <text x="10" y="19" class="mono" font-size="9.8" font-weight="700" fill="#8ec8f6">resources/shaders/ (13)</text>
+      <line x1="10" y1="27" x2="172" y2="27" stroke="#1e3c52" stroke-width="1"/>
+      <text x="10" y="45" class="mono subPillTxt">snow.vert / .frag</text>
+      <text x="10" y="61" class="mono subPillTxt">accumulation.vert / .frag</text>
+      <text x="10" y="77" class="mono subPillTxt">icicles.frag · frost.frag</text>
+      <text x="10" y="93" class="mono subPillTxt">lights.frag · tree.frag</text>
+      <text x="10" y="109" class="mono subPillTxt">gift.frag · sprite.v/.f</text>
+      <text x="10" y="128" class="mono" font-size="9.2" fill="#f5c451">snow_sim.comp</text>
+      <text x="10" y="142" class="mono" font-size="9.2" fill="#f5c451">snow_accum.comp</text>
+    </g>
+  </g>
+
+  <!-- Interactive Overlay Catchers -->
+  <g transform="translate(1034, 474)">
+    <rect width="206" height="90" rx="10" fill="url(#cardGrad)" stroke="#4c6480" stroke-width="1.25" stroke-dasharray="5 3"/>
+    <text x="14" y="25" class="sans title">Interactive Catchers</text>
+    <line x1="14" y1="36" x2="192" y2="36" stroke="#23374f" stroke-width="1"/>
+    <text x="14" y="56" class="mono subPillTxt">GiftHitWindow.cpp</text>
+    <text x="14" y="74" class="mono subPillTxt">SnowballCatcherWindow.cpp</text>
+  </g>
+
+  <!-- CONNECTORS -->
+  <!-- KWin -> DBusBridge -->
+  <path d="M244,203 L293,203" fill="none" stroke="#7cc4fa" stroke-width="1.8" marker-end="url(#arrowBlue)"/>
+  <rect x="251" y="185" width="38" height="14" rx="3" fill="#0d1828"/>
+  <text x="270" y="195" text-anchor="middle" class="mono edgeLbl">D-Bus</text>
+
+  <!-- Wlroots IPC -> WlrootsBridge -->
+  <path d="M244,335 L293,335" fill="none" stroke="#6d8ba8" stroke-width="1.5" stroke-dasharray="5 3" marker-end="url(#arrowMuted)"/>
+  <rect x="255" y="317" width="28" height="14" rx="3" fill="#0d1828"/>
+  <text x="269" y="327" text-anchor="middle" class="mono" font-size="9.2" fill="#8ea9c4">IPC</text>
+
+  <!-- DBusBridge -> AppController -->
+  <path d="M484,203 L533,203" fill="none" stroke="#7cc4fa" stroke-width="1.8" marker-end="url(#arrowBlue)"/>
+
+  <!-- WlrootsBridge -> AppController -->
+  <path d="M484,335 L533,335" fill="none" stroke="#6d8ba8" stroke-width="1.5" stroke-dasharray="5 3" marker-end="url(#arrowMuted)"/>
+
+  <!-- Control Surfaces -> AppController -->
+  <path d="M484,467 L533,467" fill="none" stroke="#7cc4fa" stroke-width="1.8" marker-end="url(#arrowBlue)"/>
+
+  <!-- Desktop & Sensors -> AppController (routed cleanly under lane 2) -->
+  <path d="M244,562 L510,562 L510,516 L533,516" fill="none" stroke="#6d8ba8" stroke-width="1.5" stroke-dasharray="5 3" marker-end="url(#arrowMuted)"/>
+
+  <!-- AppController -> SnowSimulation -->
+  <path d="M728,206 L777,206" fill="none" stroke="#5fd39a" stroke-width="1.9" marker-end="url(#arrowGreen)"/>
+
+  <!-- AppController -> GpuComputeBackend -->
+  <path d="M728,354 L777,354" fill="none" stroke="#f5c451" stroke-width="1.6" stroke-dasharray="6 3" marker-end="url(#arrowGold)"/>
+
+  <!-- SnowSimulation -> OverlayWindow -->
+  <path d="M982,206 L1031,206" fill="none" stroke="#5fd39a" stroke-width="1.9" marker-end="url(#arrowGreen)"/>
+
+  <!-- GpuComputeBackend -> OverlayWindow -->
+  <path d="M982,354 L1031,354" fill="none" stroke="#f5c451" stroke-width="1.6" stroke-dasharray="6 3" marker-end="url(#arrowGold)"/>
+
+  <!-- AdaptiveQuality <-> OverlayWindow -->
+  <path d="M982,482 L1010,482 L1010,420 L1031,420" fill="none" stroke="#7cc4fa" stroke-width="1.4" stroke-dasharray="4 3" marker-end="url(#arrowBlue)"/>
+
+  <!-- AppController -> Interactive Catchers (routed cleanly along bottom of lane 4) -->
+  <path d="M632,534 L632,580 L1137,580 L1137,567" fill="none" stroke="#6d8ba8" stroke-width="1.4" stroke-dasharray="5 3" marker-end="url(#arrowMuted)"/>
+  <rect x="780" y="570" width="216" height="17" rx="4" fill="#0d1828"/>
+  <text x="888" y="582" text-anchor="middle" class="mono" font-size="9.2" fill="#8ea9c4">click-target windows (when active)</text>
+
+  <!-- Footer legend -->
+  <g transform="translate(36, 622)">
+    <line x1="0" y1="14" x2="26" y2="14" stroke="#5fd39a" stroke-width="2"/>
+    <text x="34" y="18" class="sans" font-size="11" fill="#c3d4e6">Default GL 3.3 Core path</text>
+
+    <line x1="210" y1="14" x2="236" y2="14" stroke="#f5c451" stroke-width="1.8" stroke-dasharray="5 3"/>
+    <text x="244" y="18" class="sans" font-size="11" fill="#c3d4e6">Optional GL 4.3 Compute (--compute)</text>
+
+    <line x1="490" y1="14" x2="516" y2="14" stroke="#7cc4fa" stroke-width="1.8"/>
+    <text x="524" y="18" class="sans" font-size="11" fill="#c3d4e6">Primary D-Bus / UI control</text>
+
+    <line x1="704" y1="14" x2="730" y2="14" stroke="#6d8ba8" stroke-width="1.6" stroke-dasharray="5 3"/>
+    <text x="738" y="18" class="sans" font-size="11" fill="#c3d4e6">Optional / Experimental</text>
+
+    <text x="1208" y="18" text-anchor="end" class="mono" font-size="10" fill="#708ca8">linux-snow v1.1.0 · mapped from src/ &amp; resources/</text>
+  </g>
+</svg>

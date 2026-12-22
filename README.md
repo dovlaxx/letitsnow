@@ -1,8 +1,8 @@
 <div align="center">
 
-<img src="resources/linux-snow.svg" alt="letitsnow icon" width="64" height="64">
+<img src="docs/images/banner.png" alt="letitsnow banner — KDE Plasma 6 Wayland desktop snow and holiday overlay" width="900">
 
-# letitsnow
+<br>
 
 A C++20 / Qt6 / OpenGL desktop snow and holiday overlay for KDE Plasma 6 on Wayland.
 
@@ -12,17 +12,19 @@ A C++20 / Qt6 / OpenGL desktop snow and holiday overlay for KDE Plasma 6 on Wayl
 
 [Showcase](#showcase) &middot; [Architecture](#architecture) &middot; [Requirements](#requirements) &middot; [Build](#build) &middot; [Configuration](#configuration)
 
-<br>
-
-<img src="docs/images/hero.png" alt="letitsnow dark desktop overlay preview render showing parallax snowfall, window-ledge accumulation, icicles, top-edge lights, corner tree, and snowman" width="860">
-
-<sub>Headless 2x preview render of the Plasma 6 Wayland layer-shell overlay with window-edge accumulation, crystal icicles, string lights, and procedural tree/snowman shaders.</sub>
-
 </div>
 
 ---
 
 ## Showcase
+
+### Desktop Overlay
+
+<p align="center">
+  <img src="docs/images/hero.png" alt="letitsnow dark desktop overlay preview render showing parallax snowfall, window-ledge accumulation, icicles, top-edge lights, corner tree, and snowman" width="860">
+  <br>
+  <sub>Headless 2x preview render of the Plasma 6 Wayland layer-shell overlay with window-edge accumulation, crystal icicles, string lights, and procedural tree/snowman shaders.</sub>
+</p>
 
 ### Built-in Presets
 
@@ -60,9 +62,9 @@ Each built-in preset (`src/Config.cpp`) controls particle density, fall velocity
 Live configuration runs inside a Qt6 Breeze-styled dialog (`src/SettingsDialog.cpp`, `src/ui/Settings*.cpp`) with category badges, live filtering, per-row reset controls, custom preset management, and one-click diagnostics export.
 
 <p align="center">
-  <img src="docs/images/settings.png" alt="Mockup of the Qt6 Breeze settings dialog for Config v13" width="820">
+  <img src="docs/images/settings.png" alt="Real Qt6 Breeze Dark screenshot of the SettingsDialog Snow & Wind tab for Config v13" width="820">
   <br>
-  <sub>2x UI mockup reflecting Config v13 controls, dark Breeze palette, and live KWin 6 bridge status.</sub>
+  <sub>Offscreen Qt6 Breeze Dark capture of the live <code>SettingsDialog</code> (<code>Snow &amp; Wind</code> tab, Config v13).</sub>
 </p>
 
 ---
@@ -71,18 +73,9 @@ Live configuration runs inside a Qt6 Breeze-styled dialog (`src/SettingsDialog.c
 
 `linux-snow` attaches one transparent, input-passing `QOpenGLWindow` (`LayerShellQt::Window` with `KeyboardInteractivityNone`, `ExclusiveZone = -1`, and an empty input mask) per connected `QScreen`. Frame pacing follows `QOpenGLWindow::frameSwapped` (Wayland `wl_surface.frame` VSync) with `QElapsedTimer` delta-time substeps and optional caps (`Refresh Rate`, `240`, `144`, `120`, `90`, `60`).
 
-```mermaid
-flowchart LR
-  KWin["KWin 6 Script\n(kwin-bridge/main.js)"] -->|Session D-Bus\ncompact 10-field| DBus["DBusBridge\n(/Bridge)"]
-  Wlroots["Hyprland / Sway\nIPC (experimental)"] --> Wlr["WlrootsBridge\n(worker thread)"]
-  DBus --> App["AppController"]
-  Wlr --> App
-  App --> Sim["SnowSimulation\n(GL 3.3 CPU default)"]
-  App --> Comp["GpuComputeBackend\n(GL 4.3 --compute)"]
-  Sim --> GL["OverlayWindow\n(LayerShellQt + GLSL)"]
-  Comp --> GL
-  AQ["AdaptiveQualityController\n(hysteresis + dwell)"] --> GL
-```
+<p align="center">
+  <img src="docs/images/architecture.svg" alt="letitsnow runtime and rendering architecture diagram mapping compositor bridges, AppController, dual GL 3.3 and GL 4.3 simulation backends, and OverlayWindow shaders" width="900">
+</p>
 
 - **Default OpenGL 3.3 Core path:** Instanced rendering via `QOpenGLFunctions_3_3_Core` with CPU physics (`SnowSimulation`), keeping AMD/Intel Mesa and NVIDIA hybrid setups free of compute-driver stalls.
 - **Optional OpenGL 4.3 compute path (`--compute`):** Moves particle integration (`resources/shaders/snow_sim.comp`) and heightmap accumulation/relaxation/slide-event emission (`resources/shaders/snow_accum.comp`) to GPU SSBOs, verified at startup with automatic fallback to GL 3.3 on failure.
