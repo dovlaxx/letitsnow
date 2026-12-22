@@ -40,7 +40,60 @@ jobs:
           for f in resources/shaders/*.frag; do glslangValidator -S frag "$f"; done
           node --check kwin-bridge/contents/code/main.js
           ctest --test-dir build --output-on-failure
+          # Wave 2b: once missing compute QSKIPs become QFAILs under this env, gate CI with:
+          # LINUX_SNOW_REQUIRE_COMPUTE=1 ctest --test-dir build --output-on-failure
           ./build/linux-snow --benchmark
+
+      - name: Pile parity regression bands
+        run: |
+          ./build/linux-snow --pile-parity --json > /tmp/pile-parity.json
+          python3 - <<'PY'
+          import json
+          import sys
+
+          with open("/tmp/pile-parity.json", encoding="utf-8") as fh:
+              data = json.load(fh)
+
+          scenarios = {s["label"]: s for s in data["scenarios"]}
+
+          def final_row(label):
+              scenario = scenarios.get(label)
+              if scenario is None:
+                  sys.exit(f"pile parity: missing scenario '{label}'")
+              rows = [r for r in scenario["rows"] if abs(float(r["t"]) - 120.0) < 1e-6]
+              if not rows:
+                  sys.exit(f"pile parity: scenario '{label}' has no t=120.0 row")
+              return rows[-1]
+
+          default = final_row("default")
+          quiescent = final_row("quiescent")
+
+          failures = []
+
+          def check(name, value, lo, hi):
+              if not (lo <= value <= hi):
+                  failures.append(f"{name}={value:.3f} outside [{lo:.2f}, {hi:.2f}]")
+
+          check("default.bottom_med", float(default["bottom_med"]), 5.2, 6.0)
+          check("default.window_med", float(default["window_med"]), 3.1, 4.0)
+          q_bottom = float(quiescent["bottom_med"])
+          q_window = float(quiescent["window_med"])
+          check("quiescent.bottom_med", q_bottom, 5.5, 6.3)
+          check("quiescent.window_med", q_window, 5.5, 6.3)
+          ratio = q_window / q_bottom if q_bottom > 0.0 else 0.0
+          check("quiescent.ratio(window_med/bottom_med)", ratio, 0.85, 1.15)
+
+          if failures:
+              sys.exit("pile parity regression:\n  " + "\n  ".join(failures))
+
+          print(
+              "pile parity OK: "
+              f"default bottom_med={float(default['bottom_med']):.3f} "
+              f"window_med={float(default['window_med']):.3f}; "
+              f"quiescent bottom_med={q_bottom:.3f} window_med={q_window:.3f} "
+              f"ratio={ratio:.3f}"
+          )
+          PY
 
       - name: Smoke test platform guard and GL failure reporting
         run: |

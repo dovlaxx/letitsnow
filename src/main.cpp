@@ -15,12 +15,16 @@
 #include <QDBusMessage>
 #include <QElapsedTimer>
 #include <QGuiApplication>
+#include <QJsonArray>
+#include <QJsonDocument>
+#include <QJsonObject>
 #include <QMessageBox>
 #include <QSocketNotifier>
 #include <QSurfaceFormat>
 #include <QTextStream>
 #include <algorithm>
 #include <array>
+#include <cmath>
 #include <csignal>
 #include <sys/socket.h>
 #include <unistd.h>
@@ -196,14 +200,21 @@ float maxExposedHeight(const AccumSurface &surface)
     return maxH;
 }
 
-int runPileParityReport()
+double roundTo3Decimals(float value)
+{
+    return std::round(static_cast<double>(value) * 1000.0) / 1000.0;
+}
+
+int runPileParityReport(bool jsonOutput)
 {
     QTextStream out(stdout);
     constexpr float kDt = 1.0f / 60.0f;
     constexpr float kDurationSec = 120.0f;
     constexpr int kReportEverySec = 10;
 
-    auto runScenario = [&](const char *label, bool autoGustsEnabled) {
+    QJsonArray jsonScenarios;
+
+    auto runScenario = [&](const char *label, const char *jsonLabel, bool autoGustsEnabled) {
         SnowSimulation sim;
         sim.setSeed(12345u);
         sim.resize(QRectF(0.0, 0.0, 1920.0, 1080.0));
@@ -219,12 +230,15 @@ int runPileParityReport()
         sim.setWindowsGlobal({win});
 
         GlobalSleighState sleigh;
-        out << "\nLinux Snow window/bottom pile parity — " << label
-            << " (1920x1080, boost=" << QString::number(cfg.windowSnowBoost, 'f', 2)
-            << ", windowMeltScale=" << QString::number(cfg.windowMeltScale, 'f', 2)
-            << ", 1 window spanning half the screen, " << QString::number(kDurationSec, 'f', 0)
-            << " s)\n";
-        out << "  time(s)  bottom_med  window_med  ratio    bottom_max  window_max\n";
+        QJsonArray jsonRows;
+        if (!jsonOutput) {
+            out << "\nLinux Snow window/bottom pile parity — " << label
+                << " (1920x1080, boost=" << QString::number(cfg.windowSnowBoost, 'f', 2)
+                << ", windowMeltScale=" << QString::number(cfg.windowMeltScale, 'f', 2)
+                << ", 1 window spanning half the screen, " << QString::number(kDurationSec, 'f', 0)
+                << " s)\n";
+            out << "  time(s)  bottom_med  window_med  ratio    bottom_max  window_max\n";
+        }
 
         auto printRow = [&](float timeSec) {
             const AccumSurface &bottom = sim.surfaces()[0];
@@ -232,13 +246,26 @@ int runPileParityReport()
             const float bMed = medianExposedHeight(bottom);
             const float wMed = medianExposedHeight(window);
             const float ratio = (bMed > 1e-4f) ? (wMed / bMed) : 0.0f;
+            const float bMax = maxExposedHeight(bottom);
+            const float wMax = maxExposedHeight(window);
+            if (jsonOutput) {
+                QJsonObject row;
+                row.insert(QStringLiteral("t"), roundTo3Decimals(timeSec));
+                row.insert(QStringLiteral("bottom_med"), roundTo3Decimals(bMed));
+                row.insert(QStringLiteral("window_med"), roundTo3Decimals(wMed));
+                row.insert(QStringLiteral("ratio"), roundTo3Decimals(ratio));
+                row.insert(QStringLiteral("bottom_max"), roundTo3Decimals(bMax));
+                row.insert(QStringLiteral("window_max"), roundTo3Decimals(wMax));
+                jsonRows.append(row);
+                return;
+            }
             out << QStringLiteral("  %1        %2        %3       %4      %5        %6\n")
                        .arg(timeSec, 7, 'f', 1)
                        .arg(QString::number(bMed, 'f', 3), 9)
                        .arg(QString::number(wMed, 'f', 3), 9)
                        .arg(QString::number(ratio, 'f', 3), 7)
-                       .arg(QString::number(maxExposedHeight(bottom), 'f', 3), 9)
-                       .arg(QString::number(maxExposedHeight(window), 'f', 3), 9);
+                       .arg(QString::number(bMax, 'f', 3), 9)
+                       .arg(QString::number(wMax, 'f', 3), 9);
             out.flush();
         };
 
@@ -250,10 +277,25 @@ int runPileParityReport()
                 printRow(static_cast<float>(stepIdx) * kDt);
             }
         }
+
+        if (jsonOutput) {
+            QJsonObject scenario;
+            scenario.insert(QStringLiteral("label"), QString::fromLatin1(jsonLabel));
+            scenario.insert(QStringLiteral("auto_gusts"), autoGustsEnabled);
+            scenario.insert(QStringLiteral("rows"), jsonRows);
+            jsonScenarios.append(scenario);
+        }
     };
 
-    runScenario("default config (auto gusts on)", true);
-    runScenario("quiescent equilibrium (auto gusts off)", false);
+    runScenario("default config (auto gusts on)", "default", true);
+    runScenario("quiescent equilibrium (auto gusts off)", "quiescent", false);
+
+    if (jsonOutput) {
+        QJsonObject root;
+        root.insert(QStringLiteral("scenarios"), jsonScenarios);
+        out << QJsonDocument(root).toJson(QJsonDocument::Compact);
+        out.flush();
+    }
     return 0;
 }
 
@@ -288,7 +330,12 @@ struct CliOptions {
         QStringLiteral("Run a headless 1000-frame physics throughput benchmark and exit.")};
     QCommandLineOption pileParity{
         QStringLiteral("pile-parity"),
-        QStringLiteral("Run a headless window/bottom pile parity report and exit.")};
+        QStringLiteral(
+            "Run a headless window/bottom pile parity report and exit "
+            "(add --json for machine-readable output).")};
+    QCommandLineOption json{
+        QStringLiteral("json"),
+        QStringLiteral("Format --pile-parity output as JSON.")};
     QCommandLineOption compute{
         QStringLiteral("compute"),
         QStringLiteral("Enable experimental OpenGL 4.3 compute shader GPU simulation.")};
@@ -317,6 +364,7 @@ CliOptions addCliOptions(QCommandLineParser &parser)
     parser.addOption(opts.quit);
     parser.addOption(opts.benchmark);
     parser.addOption(opts.pileParity);
+    parser.addOption(opts.json);
     parser.addOption(opts.compute);
     parser.addOption(opts.noCompute);
     parser.addOption(opts.perfDebug);
@@ -364,13 +412,14 @@ int main(int argc, char *argv[])
                 return runSimulationBenchmark();
             }
             if (pileParitySet && !benchmarkSet) {
-                return runPileParityReport();
+                return runPileParityReport(parser.isSet(opts.json));
             }
             // Both set: fall through to the argv-order choice from detectHeadlessMode().
         }
         return headlessMode == CliValidation::RawHeadlessMode::Benchmark
                    ? runSimulationBenchmark()
-                   : runPileParityReport();
+                   : runPileParityReport(parsed ? parser.isSet(opts.json)
+                                                : rawArgs.contains(QStringLiteral("--json")));
     }
 
     // Pin Mesa via GLVND on hybrid iGPU+NVIDIA systems unless the user supplied GPU overrides
