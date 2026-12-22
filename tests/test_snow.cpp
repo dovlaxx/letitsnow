@@ -32,6 +32,7 @@ const TestEnvGuard g_testEnvGuard;
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <cstdint>
 #include <limits>
 #include <vector>
 
@@ -112,6 +113,9 @@ struct OffscreenComputeGl
     QOpenGLContext ctx;
     QOffscreenSurface surface;
     bool current = false;
+    // Set when init() fails while LINUX_SNOW_REQUIRE_COMPUTE is present, so tests
+    // can turn their usual QSKIP into a hard QFAIL in CI.
+    bool m_requiredFailure = false;
 
     GlCreateShaderFn pCreateShader = nullptr;
     GlShaderSourceFn pShaderSource = nullptr;
@@ -155,25 +159,34 @@ struct OffscreenComputeGl
         }
     }
 
+    bool requiredFailure() const { return m_requiredFailure; }
+
+    bool failInit()
+    {
+        m_requiredFailure = qEnvironmentVariableIsSet("LINUX_SNOW_REQUIRE_COMPUTE");
+        return false;
+    }
+
     bool init()
     {
+        m_requiredFailure = false;
         QSurfaceFormat fmt;
         fmt.setVersion(4, 3);
         fmt.setProfile(QSurfaceFormat::CoreProfile);
         fmt.setRenderableType(QSurfaceFormat::OpenGL);
         ctx.setFormat(fmt);
         if (!ctx.create()) {
-            return false;
+            return failInit();
         }
         const QSurfaceFormat actualFmt = ctx.format();
         if (actualFmt.majorVersion() < 4 ||
             (actualFmt.majorVersion() == 4 && actualFmt.minorVersion() < 3)) {
-            return false;
+            return failInit();
         }
         surface.setFormat(actualFmt);
         surface.create();
         if (!surface.isValid() || !ctx.makeCurrent(&surface)) {
-            return false;
+            return failInit();
         }
         current = true;
 
@@ -223,7 +236,7 @@ struct OffscreenComputeGl
         if (!ok) {
             ctx.doneCurrent();
             current = false;
-            return false;
+            return failInit();
         }
         return true;
     }
@@ -268,6 +281,359 @@ struct OffscreenComputeGl
             return 0;
         }
         return program;
+    }
+};
+
+bool requireComputeEnvSet()
+{
+    return qEnvironmentVariableIsSet("LINUX_SNOW_REQUIRE_COMPUTE");
+}
+
+// Convert the longstanding "no headless GL" QSKIP into a hard failure when the
+// environment demands compute/GL coverage (CI sets LINUX_SNOW_REQUIRE_COMPUTE=1).
+#define REQUIRE_COMPUTE_OR_SKIP(requiredFailure)                                    \
+    do {                                                                            \
+        if (requiredFailure) {                                                      \
+            QFAIL("GL 4.3 required by LINUX_SNOW_REQUIRE_COMPUTE but unavailable"); \
+        }                                                                           \
+        QSKIP("No headless GL 4.3 context");                                        \
+    } while (0)
+
+#define REQUIRE_RENDER_GL_OR_SKIP(requiredFailure)                                    \
+    do {                                                                              \
+        if (requiredFailure) {                                                        \
+            QFAIL("OpenGL 3.3 required by LINUX_SNOW_REQUIRE_COMPUTE but unavailable"); \
+        }                                                                             \
+        QSKIP("No headless GL 3.3 context");                                          \
+    } while (0)
+
+// Plain offscreen GL 3.3 Core harness for render-pipeline smoke tests. The test
+// binary only links Qt6::Gui/Test (not Qt6::OpenGL), so shader/program/FBO entry
+// points mirror OffscreenComputeGl and are resolved from the context.
+struct OffscreenRenderGl
+{
+    using GlCreateShaderFn = GLuint (*)(GLenum);
+    using GlShaderSourceFn = void (*)(GLuint, GLsizei, const GLchar *const *, const GLint *);
+    using GlCompileShaderFn = void (*)(GLuint);
+    using GlGetShaderivFn = void (*)(GLuint, GLenum, GLint *);
+    using GlGetShaderInfoLogFn = void (*)(GLuint, GLsizei, GLsizei *, GLchar *);
+    using GlDeleteShaderFn = void (*)(GLuint);
+    using GlCreateProgramFn = GLuint (*)();
+    using GlAttachShaderFn = void (*)(GLuint, GLuint);
+    using GlLinkProgramFn = void (*)(GLuint);
+    using GlGetProgramivFn = void (*)(GLuint, GLenum, GLint *);
+    using GlGetProgramInfoLogFn = void (*)(GLuint, GLsizei, GLsizei *, GLchar *);
+    using GlDeleteProgramFn = void (*)(GLuint);
+    using GlUseProgramFn = void (*)(GLuint);
+    using GlGetUniformLocationFn = GLint (*)(GLuint, const GLchar *);
+    using GlUniform1iFn = void (*)(GLint, GLint);
+    using GlUniform1fFn = void (*)(GLint, GLfloat);
+    using GlUniform2fFn = void (*)(GLint, GLfloat, GLfloat);
+    using GlUniform3fFn = void (*)(GLint, GLfloat, GLfloat, GLfloat);
+    using GlUniform4fFn = void (*)(GLint, GLfloat, GLfloat, GLfloat, GLfloat);
+    using GlGenFramebuffersFn = void (*)(GLsizei, GLuint *);
+    using GlBindFramebufferFn = void (*)(GLenum, GLuint);
+    using GlDeleteFramebuffersFn = void (*)(GLsizei, const GLuint *);
+    using GlFramebufferTexture2DFn = void (*)(GLenum, GLenum, GLenum, GLuint, GLint);
+    using GlCheckFramebufferStatusFn = GLenum (*)(GLenum);
+    using GlGenTexturesFn = void (*)(GLsizei, GLuint *);
+    using GlBindTextureFn = void (*)(GLenum, GLuint);
+    using GlTexImage2DFn = void (*)(GLenum, GLint, GLint, GLsizei, GLsizei, GLint, GLenum, GLenum, const void *);
+    using GlTexParameteriFn = void (*)(GLenum, GLenum, GLint);
+    using GlDeleteTexturesFn = void (*)(GLsizei, const GLuint *);
+    using GlViewportFn = void (*)(GLint, GLint, GLsizei, GLsizei);
+    using GlClearColorFn = void (*)(GLfloat, GLfloat, GLfloat, GLfloat);
+    using GlClearFn = void (*)(GLbitfield);
+    using GlDisableFn = void (*)(GLenum);
+    using GlReadPixelsFn = void (*)(GLint, GLint, GLsizei, GLsizei, GLenum, GLenum, void *);
+    using GlGenVertexArraysFn = void (*)(GLsizei, GLuint *);
+    using GlBindVertexArrayFn = void (*)(GLuint);
+    using GlDeleteVertexArraysFn = void (*)(GLsizei, const GLuint *);
+    using GlGenBuffersFn = void (*)(GLsizei, GLuint *);
+    using GlBindBufferFn = void (*)(GLenum, GLuint);
+    using GlBufferDataFn = void (*)(GLenum, GLsizeiptr, const void *, GLenum);
+    using GlDeleteBuffersFn = void (*)(GLsizei, const GLuint *);
+    using GlEnableVertexAttribArrayFn = void (*)(GLuint);
+    using GlVertexAttribPointerFn = void (*)(GLuint, GLint, GLenum, GLboolean, GLsizei, const void *);
+    using GlDrawArraysFn = void (*)(GLenum, GLint, GLsizei);
+    using GlGetErrorFn = GLenum (*)();
+
+    static constexpr GLenum kVertexShader = 0x8B31;
+    static constexpr GLenum kFragmentShader = 0x8B30;
+    static constexpr GLenum kCompileStatus = 0x8B81;
+    static constexpr GLenum kLinkStatus = 0x8B82;
+
+    QOpenGLContext ctx;
+    QOffscreenSurface surface;
+    bool current = false;
+    bool m_requiredFailure = false;
+
+    GlCreateShaderFn pCreateShader = nullptr;
+    GlShaderSourceFn pShaderSource = nullptr;
+    GlCompileShaderFn pCompileShader = nullptr;
+    GlGetShaderivFn pGetShaderiv = nullptr;
+    GlGetShaderInfoLogFn pGetShaderInfoLog = nullptr;
+    GlDeleteShaderFn pDeleteShader = nullptr;
+    GlCreateProgramFn pCreateProgram = nullptr;
+    GlAttachShaderFn pAttachShader = nullptr;
+    GlLinkProgramFn pLinkProgram = nullptr;
+    GlGetProgramivFn pGetProgramiv = nullptr;
+    GlGetProgramInfoLogFn pGetProgramInfoLog = nullptr;
+    GlDeleteProgramFn pDeleteProgram = nullptr;
+    GlUseProgramFn pUseProgram = nullptr;
+    GlGetUniformLocationFn pGetUniformLocation = nullptr;
+    GlUniform1iFn pUniform1i = nullptr;
+    GlUniform1fFn pUniform1f = nullptr;
+    GlUniform2fFn pUniform2f = nullptr;
+    GlUniform3fFn pUniform3f = nullptr;
+    GlUniform4fFn pUniform4f = nullptr;
+    GlGenFramebuffersFn pGenFramebuffers = nullptr;
+    GlBindFramebufferFn pBindFramebuffer = nullptr;
+    GlDeleteFramebuffersFn pDeleteFramebuffers = nullptr;
+    GlFramebufferTexture2DFn pFramebufferTexture2D = nullptr;
+    GlCheckFramebufferStatusFn pCheckFramebufferStatus = nullptr;
+    GlGenTexturesFn pGenTextures = nullptr;
+    GlBindTextureFn pBindTexture = nullptr;
+    GlTexImage2DFn pTexImage2D = nullptr;
+    GlTexParameteriFn pTexParameteri = nullptr;
+    GlDeleteTexturesFn pDeleteTextures = nullptr;
+    GlViewportFn pViewport = nullptr;
+    GlClearColorFn pClearColor = nullptr;
+    GlClearFn pClear = nullptr;
+    GlDisableFn pDisable = nullptr;
+    GlReadPixelsFn pReadPixels = nullptr;
+    GlGenVertexArraysFn pGenVertexArrays = nullptr;
+    GlBindVertexArrayFn pBindVertexArray = nullptr;
+    GlDeleteVertexArraysFn pDeleteVertexArrays = nullptr;
+    GlGenBuffersFn pGenBuffers = nullptr;
+    GlBindBufferFn pBindBuffer = nullptr;
+    GlBufferDataFn pBufferData = nullptr;
+    GlDeleteBuffersFn pDeleteBuffers = nullptr;
+    GlEnableVertexAttribArrayFn pEnableVertexAttribArray = nullptr;
+    GlVertexAttribPointerFn pVertexAttribPointer = nullptr;
+    GlDrawArraysFn pDrawArrays = nullptr;
+    GlGetErrorFn pGetError = nullptr;
+
+    ~OffscreenRenderGl()
+    {
+        if (current) {
+            ctx.doneCurrent();
+        }
+    }
+
+    bool requiredFailure() const { return m_requiredFailure; }
+
+    bool failInit()
+    {
+        m_requiredFailure = qEnvironmentVariableIsSet("LINUX_SNOW_REQUIRE_COMPUTE");
+        return false;
+    }
+
+    bool init()
+    {
+        m_requiredFailure = false;
+        QSurfaceFormat fmt;
+        fmt.setVersion(3, 3);
+        fmt.setProfile(QSurfaceFormat::CoreProfile);
+        fmt.setRenderableType(QSurfaceFormat::OpenGL);
+        ctx.setFormat(fmt);
+        if (!ctx.create()) {
+            return failInit();
+        }
+        const QSurfaceFormat actualFmt = ctx.format();
+        if (actualFmt.majorVersion() < 3 ||
+            (actualFmt.majorVersion() == 3 && actualFmt.minorVersion() < 3)) {
+            return failInit();
+        }
+        surface.setFormat(actualFmt);
+        surface.create();
+        if (!surface.isValid() || !ctx.makeCurrent(&surface)) {
+            return failInit();
+        }
+        current = true;
+
+        pCreateShader = glProc<GlCreateShaderFn>(&ctx, "glCreateShader");
+        pShaderSource = glProc<GlShaderSourceFn>(&ctx, "glShaderSource");
+        pCompileShader = glProc<GlCompileShaderFn>(&ctx, "glCompileShader");
+        pGetShaderiv = glProc<GlGetShaderivFn>(&ctx, "glGetShaderiv");
+        pGetShaderInfoLog = glProc<GlGetShaderInfoLogFn>(&ctx, "glGetShaderInfoLog");
+        pDeleteShader = glProc<GlDeleteShaderFn>(&ctx, "glDeleteShader");
+        pCreateProgram = glProc<GlCreateProgramFn>(&ctx, "glCreateProgram");
+        pAttachShader = glProc<GlAttachShaderFn>(&ctx, "glAttachShader");
+        pLinkProgram = glProc<GlLinkProgramFn>(&ctx, "glLinkProgram");
+        pGetProgramiv = glProc<GlGetProgramivFn>(&ctx, "glGetProgramiv");
+        pGetProgramInfoLog = glProc<GlGetProgramInfoLogFn>(&ctx, "glGetProgramInfoLog");
+        pDeleteProgram = glProc<GlDeleteProgramFn>(&ctx, "glDeleteProgram");
+        pUseProgram = glProc<GlUseProgramFn>(&ctx, "glUseProgram");
+        pGetUniformLocation = glProc<GlGetUniformLocationFn>(&ctx, "glGetUniformLocation");
+        pUniform1i = glProc<GlUniform1iFn>(&ctx, "glUniform1i");
+        pUniform1f = glProc<GlUniform1fFn>(&ctx, "glUniform1f");
+        pUniform2f = glProc<GlUniform2fFn>(&ctx, "glUniform2f");
+        pUniform3f = glProc<GlUniform3fFn>(&ctx, "glUniform3f");
+        pUniform4f = glProc<GlUniform4fFn>(&ctx, "glUniform4f");
+        pGenFramebuffers = glProc<GlGenFramebuffersFn>(&ctx, "glGenFramebuffers");
+        pBindFramebuffer = glProc<GlBindFramebufferFn>(&ctx, "glBindFramebuffer");
+        pDeleteFramebuffers = glProc<GlDeleteFramebuffersFn>(&ctx, "glDeleteFramebuffers");
+        pFramebufferTexture2D = glProc<GlFramebufferTexture2DFn>(&ctx, "glFramebufferTexture2D");
+        pCheckFramebufferStatus = glProc<GlCheckFramebufferStatusFn>(&ctx, "glCheckFramebufferStatus");
+        pGenTextures = glProc<GlGenTexturesFn>(&ctx, "glGenTextures");
+        pBindTexture = glProc<GlBindTextureFn>(&ctx, "glBindTexture");
+        pTexImage2D = glProc<GlTexImage2DFn>(&ctx, "glTexImage2D");
+        pTexParameteri = glProc<GlTexParameteriFn>(&ctx, "glTexParameteri");
+        pDeleteTextures = glProc<GlDeleteTexturesFn>(&ctx, "glDeleteTextures");
+        pViewport = glProc<GlViewportFn>(&ctx, "glViewport");
+        pClearColor = glProc<GlClearColorFn>(&ctx, "glClearColor");
+        pClear = glProc<GlClearFn>(&ctx, "glClear");
+        pDisable = glProc<GlDisableFn>(&ctx, "glDisable");
+        pReadPixels = glProc<GlReadPixelsFn>(&ctx, "glReadPixels");
+        pGenVertexArrays = glProc<GlGenVertexArraysFn>(&ctx, "glGenVertexArrays");
+        pBindVertexArray = glProc<GlBindVertexArrayFn>(&ctx, "glBindVertexArray");
+        pDeleteVertexArrays = glProc<GlDeleteVertexArraysFn>(&ctx, "glDeleteVertexArrays");
+        pGenBuffers = glProc<GlGenBuffersFn>(&ctx, "glGenBuffers");
+        pBindBuffer = glProc<GlBindBufferFn>(&ctx, "glBindBuffer");
+        pBufferData = glProc<GlBufferDataFn>(&ctx, "glBufferData");
+        pDeleteBuffers = glProc<GlDeleteBuffersFn>(&ctx, "glDeleteBuffers");
+        pEnableVertexAttribArray = glProc<GlEnableVertexAttribArrayFn>(&ctx, "glEnableVertexAttribArray");
+        pVertexAttribPointer = glProc<GlVertexAttribPointerFn>(&ctx, "glVertexAttribPointer");
+        pDrawArrays = glProc<GlDrawArraysFn>(&ctx, "glDrawArrays");
+        pGetError = glProc<GlGetErrorFn>(&ctx, "glGetError");
+
+        const bool ok = pCreateShader && pShaderSource && pCompileShader && pGetShaderiv &&
+                        pGetShaderInfoLog && pDeleteShader && pCreateProgram && pAttachShader &&
+                        pLinkProgram && pGetProgramiv && pGetProgramInfoLog && pDeleteProgram &&
+                        pUseProgram && pGetUniformLocation && pUniform1i && pUniform1f &&
+                        pUniform2f && pUniform3f && pUniform4f && pGenFramebuffers &&
+                        pBindFramebuffer && pDeleteFramebuffers && pFramebufferTexture2D &&
+                        pCheckFramebufferStatus && pGenTextures && pBindTexture && pTexImage2D &&
+                        pTexParameteri && pDeleteTextures && pViewport && pClearColor && pClear &&
+                        pDisable && pReadPixels && pGenVertexArrays && pBindVertexArray &&
+                        pDeleteVertexArrays && pGenBuffers && pBindBuffer && pBufferData &&
+                        pDeleteBuffers && pEnableVertexAttribArray && pVertexAttribPointer &&
+                        pDrawArrays && pGetError;
+        if (!ok) {
+            ctx.doneCurrent();
+            current = false;
+            return failInit();
+        }
+        return true;
+    }
+
+    GLuint compileProgramFile(const QString &vertPath, const QString &fragPath,
+                              QByteArray &errorOut) const
+    {
+        auto readFile = [](const QString &path, QByteArray &out) -> bool {
+            QFile file(path);
+            if (!file.open(QIODevice::ReadOnly)) {
+                out.clear();
+                return false;
+            }
+            out = file.readAll();
+            return true;
+        };
+        QByteArray vertSource;
+        QByteArray fragSource;
+        if (!readFile(vertPath, vertSource)) {
+            errorOut = QStringLiteral("Failed to open %1").arg(vertPath).toUtf8();
+            return 0;
+        }
+        if (!readFile(fragPath, fragSource)) {
+            errorOut = QStringLiteral("Failed to open %1").arg(fragPath).toUtf8();
+            return 0;
+        }
+
+        auto compileStage = [&](GLenum stage, const QByteArray &source,
+                                const QString &path) -> GLuint {
+            const GLuint shader = pCreateShader(stage);
+            const char *sourcePtr = source.constData();
+            const GLsizei sourceLen = static_cast<GLsizei>(source.size());
+            pShaderSource(shader, 1, &sourcePtr, &sourceLen);
+            pCompileShader(shader);
+            GLint status = 0;
+            pGetShaderiv(shader, kCompileStatus, &status);
+            if (status == 0) {
+                char log[8192] = {};
+                GLsizei len = 0;
+                pGetShaderInfoLog(shader, sizeof(log), &len, log);
+                errorOut = QStringLiteral("%1 compile failed: %2")
+                               .arg(path, QString::fromLatin1(log, static_cast<int>(len)))
+                               .toUtf8();
+                pDeleteShader(shader);
+                return 0;
+            }
+            return shader;
+        };
+
+        const GLuint vertexShader = compileStage(kVertexShader, vertSource, vertPath);
+        if (!vertexShader) {
+            return 0;
+        }
+        const GLuint fragmentShader = compileStage(kFragmentShader, fragSource, fragPath);
+        if (!fragmentShader) {
+            pDeleteShader(vertexShader);
+            return 0;
+        }
+        const GLuint program = pCreateProgram();
+        pAttachShader(program, vertexShader);
+        pAttachShader(program, fragmentShader);
+        pLinkProgram(program);
+        pDeleteShader(vertexShader);
+        pDeleteShader(fragmentShader);
+        GLint status = 0;
+        pGetProgramiv(program, kLinkStatus, &status);
+        if (status == 0) {
+            char log[8192] = {};
+            GLsizei len = 0;
+            pGetProgramInfoLog(program, sizeof(log), &len, log);
+            errorOut = QStringLiteral("%1 + %2 link failed: %3")
+                           .arg(vertPath, fragPath,
+                                QString::fromLatin1(log, static_cast<int>(len)))
+                           .toUtf8();
+            pDeleteProgram(program);
+            return 0;
+        }
+        return program;
+    }
+};
+
+struct RenderGlObjectGuard
+{
+    OffscreenRenderGl *gl = nullptr;
+    std::vector<GLuint> programs;
+    std::vector<GLuint> vaos;
+    std::vector<GLuint> buffers;
+    std::vector<GLuint> fbos;
+    std::vector<GLuint> textures;
+
+    ~RenderGlObjectGuard()
+    {
+        if (!gl) {
+            return;
+        }
+        for (GLuint program : programs) {
+            if (program) {
+                gl->pDeleteProgram(program);
+            }
+        }
+        for (GLuint vao : vaos) {
+            if (vao) {
+                gl->pDeleteVertexArrays(1, &vao);
+            }
+        }
+        for (GLuint buffer : buffers) {
+            if (buffer) {
+                gl->pDeleteBuffers(1, &buffer);
+            }
+        }
+        for (GLuint fbo : fbos) {
+            if (fbo) {
+                gl->pDeleteFramebuffers(1, &fbo);
+            }
+        }
+        for (GLuint texture : textures) {
+            if (texture) {
+                gl->pDeleteTextures(1, &texture);
+            }
+        }
     }
 };
 } // namespace
@@ -369,6 +735,7 @@ private Q_SLOTS:
     void testPausedAccumDoesNotAdvanceMeltOrDrift();
     void testCarveCraterClearsHasSnowWhenEmpty();
     void testComputeModeIcicleGateTreatsWindowAsSnowy();
+    void testShaderProgramsCompileAndRender();
 };
 
 void TestLinuxSnow::testConfigClampAndRoundtrip()
@@ -2226,18 +2593,18 @@ void TestLinuxSnow::testComputePathSubstepParity()
     QOpenGLContext ctx;
     ctx.setFormat(fmt);
     if (!ctx.create()) {
-        QSKIP("No headless GL 4.3 context");
+        REQUIRE_COMPUTE_OR_SKIP(requireComputeEnvSet());
     }
     const QSurfaceFormat actualFmt = ctx.format();
     if (actualFmt.majorVersion() < 4 ||
         (actualFmt.majorVersion() == 4 && actualFmt.minorVersion() < 3)) {
-        QSKIP("No headless GL 4.3 context");
+        REQUIRE_COMPUTE_OR_SKIP(requireComputeEnvSet());
     }
     QOffscreenSurface surface;
     surface.setFormat(actualFmt);
     surface.create();
     if (!surface.isValid() || !ctx.makeCurrent(&surface)) {
-        QSKIP("No headless GL 4.3 context");
+        REQUIRE_COMPUTE_OR_SKIP(requireComputeEnvSet());
     }
 
     using GlCreateShaderFn = GLuint (*)(GLenum);
@@ -2306,7 +2673,7 @@ void TestLinuxSnow::testComputePathSubstepParity()
         !pBindBufferBase || !pGetBufferSubData || !pDeleteBuffers || !pDispatchCompute ||
         !pMemoryBarrier || !pFinish || !pGetError) {
         ctx.doneCurrent();
-        QSKIP("No headless GL 4.3 context");
+        REQUIRE_COMPUTE_OR_SKIP(requireComputeEnvSet());
     }
 
     constexpr GLenum kGlComputeShader = 0x91B9;
@@ -2603,18 +2970,18 @@ void TestLinuxSnow::testComputeWindowDepositParity()
     QOpenGLContext ctx;
     ctx.setFormat(fmt);
     if (!ctx.create()) {
-        QSKIP("No headless GL 4.3 context");
+        REQUIRE_COMPUTE_OR_SKIP(requireComputeEnvSet());
     }
     const QSurfaceFormat actualFmt = ctx.format();
     if (actualFmt.majorVersion() < 4 ||
         (actualFmt.majorVersion() == 4 && actualFmt.minorVersion() < 3)) {
-        QSKIP("No headless GL 4.3 context");
+        REQUIRE_COMPUTE_OR_SKIP(requireComputeEnvSet());
     }
     QOffscreenSurface surface;
     surface.setFormat(actualFmt);
     surface.create();
     if (!surface.isValid() || !ctx.makeCurrent(&surface)) {
-        QSKIP("No headless GL 4.3 context");
+        REQUIRE_COMPUTE_OR_SKIP(requireComputeEnvSet());
     }
 
     using GlCreateShaderFn = GLuint (*)(GLenum);
@@ -2683,7 +3050,7 @@ void TestLinuxSnow::testComputeWindowDepositParity()
         !pBindBufferBase || !pGetBufferSubData || !pDeleteBuffers || !pDispatchCompute ||
         !pMemoryBarrier || !pFinish || !pGetError) {
         ctx.doneCurrent();
-        QSKIP("No headless GL 4.3 context");
+        REQUIRE_COMPUTE_OR_SKIP(requireComputeEnvSet());
     }
 
     constexpr GLenum kGlComputeShader = 0x91B9;
@@ -3095,18 +3462,18 @@ void TestLinuxSnow::testComputeCursorShoveParity()
     QOpenGLContext ctx;
     ctx.setFormat(fmt);
     if (!ctx.create()) {
-        QSKIP("No headless GL 4.3 context");
+        REQUIRE_COMPUTE_OR_SKIP(requireComputeEnvSet());
     }
     const QSurfaceFormat actualFmt = ctx.format();
     if (actualFmt.majorVersion() < 4 ||
         (actualFmt.majorVersion() == 4 && actualFmt.minorVersion() < 3)) {
-        QSKIP("No headless GL 4.3 context");
+        REQUIRE_COMPUTE_OR_SKIP(requireComputeEnvSet());
     }
     QOffscreenSurface surface;
     surface.setFormat(actualFmt);
     surface.create();
     if (!surface.isValid() || !ctx.makeCurrent(&surface)) {
-        QSKIP("No headless GL 4.3 context");
+        REQUIRE_COMPUTE_OR_SKIP(requireComputeEnvSet());
     }
 
     using GlCreateShaderFn = GLuint (*)(GLenum);
@@ -3186,7 +3553,7 @@ void TestLinuxSnow::testComputeCursorShoveParity()
         !pMemoryBarrier || !pFinish || !pGetError || !pGenTextures || !pBindTexture ||
         !pTexStorage2D || !pBindImageTexture || !pDeleteTextures) {
         ctx.doneCurrent();
-        QSKIP("No headless GL 4.3 context");
+        REQUIRE_COMPUTE_OR_SKIP(requireComputeEnvSet());
     }
 
     constexpr GLenum kGlComputeShader = 0x91B9;
@@ -4731,18 +5098,18 @@ void TestLinuxSnow::testComputeWindowGustRetentionParity()
     QOpenGLContext ctx;
     ctx.setFormat(fmt);
     if (!ctx.create()) {
-        QSKIP("No headless GL 4.3 context");
+        REQUIRE_COMPUTE_OR_SKIP(requireComputeEnvSet());
     }
     const QSurfaceFormat actualFmt = ctx.format();
     if (actualFmt.majorVersion() < 4 ||
         (actualFmt.majorVersion() == 4 && actualFmt.minorVersion() < 3)) {
-        QSKIP("No headless GL 4.3 context");
+        REQUIRE_COMPUTE_OR_SKIP(requireComputeEnvSet());
     }
     QOffscreenSurface surface;
     surface.setFormat(actualFmt);
     surface.create();
     if (!surface.isValid() || !ctx.makeCurrent(&surface)) {
-        QSKIP("No headless GL 4.3 context");
+        REQUIRE_COMPUTE_OR_SKIP(requireComputeEnvSet());
     }
 
     using GlCreateShaderFn = GLuint (*)(GLenum);
@@ -4822,7 +5189,7 @@ void TestLinuxSnow::testComputeWindowGustRetentionParity()
         !pMemoryBarrier || !pFinish || !pGetError || !pGenTextures || !pBindTexture ||
         !pTexStorage2D || !pBindImageTexture || !pDeleteTextures) {
         ctx.doneCurrent();
-        QSKIP("No headless GL 4.3 context");
+        REQUIRE_COMPUTE_OR_SKIP(requireComputeEnvSet());
     }
 
     constexpr GLenum kGlComputeShader = 0x91B9;
@@ -5405,18 +5772,18 @@ void TestLinuxSnow::testComputeWindowSlideParity()
     QOpenGLContext ctx;
     ctx.setFormat(fmt);
     if (!ctx.create()) {
-        QSKIP("No headless GL 4.3 context");
+        REQUIRE_COMPUTE_OR_SKIP(requireComputeEnvSet());
     }
     const QSurfaceFormat actualFmt = ctx.format();
     if (actualFmt.majorVersion() < 4 ||
         (actualFmt.majorVersion() == 4 && actualFmt.minorVersion() < 3)) {
-        QSKIP("No headless GL 4.3 context");
+        REQUIRE_COMPUTE_OR_SKIP(requireComputeEnvSet());
     }
     QOffscreenSurface surface;
     surface.setFormat(actualFmt);
     surface.create();
     if (!surface.isValid() || !ctx.makeCurrent(&surface)) {
-        QSKIP("No headless GL 4.3 context");
+        REQUIRE_COMPUTE_OR_SKIP(requireComputeEnvSet());
     }
 
     using GlCreateShaderFn = GLuint (*)(GLenum);
@@ -5496,7 +5863,7 @@ void TestLinuxSnow::testComputeWindowSlideParity()
         !pMemoryBarrier || !pFinish || !pGetError || !pGenTextures || !pBindTexture ||
         !pTexStorage2D || !pBindImageTexture || !pDeleteTextures) {
         ctx.doneCurrent();
-        QSKIP("No headless GL 4.3 context");
+        REQUIRE_COMPUTE_OR_SKIP(requireComputeEnvSet());
     }
 
     constexpr GLenum kGlComputeShader = 0x91B9;
@@ -8528,7 +8895,7 @@ void TestLinuxSnow::testComputeUpwardDragScoop()
 {
     OffscreenComputeGl gl;
     if (!gl.init()) {
-        QSKIP("No headless GL 4.3 context");
+        REQUIRE_COMPUTE_OR_SKIP(gl.requiredFailure());
     }
     QByteArray shaderError;
     const GLuint simProgram =
@@ -8779,7 +9146,7 @@ void TestLinuxSnow::testComputeBottomRowRelaxParity()
 {
     OffscreenComputeGl gl;
     if (!gl.init()) {
-        QSKIP("No headless GL 4.3 context");
+        REQUIRE_COMPUTE_OR_SKIP(gl.requiredFailure());
     }
     QByteArray shaderError;
     const GLuint accumProgram =
@@ -8994,7 +9361,7 @@ void TestLinuxSnow::testComputePass0BottomRowNoClamp()
     // excess to the taskbar deposits (10% atmospheric loss) when slide-off is disabled.
     OffscreenComputeGl gl;
     if (!gl.init()) {
-        QSKIP("No headless GL 4.3 context");
+        REQUIRE_COMPUTE_OR_SKIP(gl.requiredFailure());
     }
     QByteArray shaderError;
     const GLuint accumProgram =
@@ -9161,7 +9528,7 @@ void TestLinuxSnow::testComputeResamplePass2Conservation()
     // than a tail sum (the retained endpoint must not be double-counted).
     OffscreenComputeGl gl;
     if (!gl.init()) {
-        QSKIP("No headless GL 4.3 context");
+        REQUIRE_COMPUTE_OR_SKIP(gl.requiredFailure());
     }
     QByteArray shaderError;
     const GLuint accumProgram =
@@ -9836,7 +10203,7 @@ void TestLinuxSnow::testComputeOccludedWindowDepositParity()
 {
     OffscreenComputeGl gl;
     if (!gl.init()) {
-        QSKIP("No headless GL 4.3 context");
+        REQUIRE_COMPUTE_OR_SKIP(gl.requiredFailure());
     }
     QByteArray shaderError;
     const GLuint simProgram =
@@ -11384,6 +11751,395 @@ void TestLinuxSnow::testSnowballPreviewArcParityAndWind()
                                                  std::numeric_limits<float>::infinity(),
                                                  kSamples, kIntervalSec, points.data()),
              0);
+}
+
+void TestLinuxSnow::testShaderProgramsCompileAndRender()
+{
+    // GL 3.3 Core render-path smoke test: compile/link the exact vertex+fragment
+    // program pairs built by OverlayWindow::initializeGL(), verify critical uniforms
+    // resolve, then execute each pass into one offscreen RGBA8 FBO.
+    OffscreenRenderGl gl;
+    if (!gl.init()) {
+        REQUIRE_RENDER_GL_OR_SKIP(gl.requiredFailure());
+    }
+    RenderGlObjectGuard resources;
+    resources.gl = &gl;
+
+    constexpr int kFbWidth = 512;
+    constexpr int kFbHeight = 256;
+    constexpr GLenum kGlFramebuffer = 0x8D40;
+    constexpr GLenum kGlFramebufferComplete = 0x8CD5;
+    constexpr GLenum kGlColorAttachment0 = 0x8CE0;
+    constexpr GLenum kGlTexture2D = 0x0DE1;
+    constexpr GLenum kGlTextureMinFilter = 0x2801;
+    constexpr GLenum kGlTextureMagFilter = 0x2800;
+    constexpr GLenum kGlTextureWrapS = 0x2802;
+    constexpr GLenum kGlTextureWrapT = 0x2803;
+    constexpr GLint kGlNearest = 0x2600;
+    constexpr GLint kGlClampToEdge = 0x812F;
+    constexpr GLint kGlRgba8 = 0x8058;
+    constexpr GLint kGlRg32f = 0x8230;
+    constexpr GLenum kGlRgba = 0x1908;
+    constexpr GLenum kGlRg = 0x8227;
+    constexpr GLenum kGlUnsignedByte = 0x1401;
+    constexpr GLenum kGlFloat = 0x1406;
+    constexpr GLenum kGlArrayBuffer = 0x8892;
+    constexpr GLenum kGlStaticDraw = 0x88E4;
+    constexpr GLenum kGlTriangles = 0x0004;
+    constexpr GLenum kGlColorBufferBit = 0x00004000;
+    constexpr GLenum kGlDepthTest = 0x0B71;
+    constexpr GLenum kGlCullFace = 0x0B44;
+    constexpr GLenum kGlBlend = 0x0BE2;
+    constexpr GLenum kGlNoError = 0;
+    constexpr GLboolean kGlFalse = 0;
+
+    auto configureTexture = [&](GLuint texture) {
+        gl.pBindTexture(kGlTexture2D, texture);
+        gl.pTexParameteri(kGlTexture2D, kGlTextureMinFilter, kGlNearest);
+        gl.pTexParameteri(kGlTexture2D, kGlTextureMagFilter, kGlNearest);
+        gl.pTexParameteri(kGlTexture2D, kGlTextureWrapS, kGlClampToEdge);
+        gl.pTexParameteri(kGlTexture2D, kGlTextureWrapT, kGlClampToEdge);
+    };
+
+    // Color-only 512x256 RGBA8 FBO. No depth attachment is needed: the app's GL 3.3
+    // render path disables depth test and requests a 0-bit depth/stencil surface.
+    GLuint fbo = 0;
+    gl.pGenFramebuffers(1, &fbo);
+    resources.fbos.push_back(fbo);
+    GLuint colorTexture = 0;
+    gl.pGenTextures(1, &colorTexture);
+    resources.textures.push_back(colorTexture);
+    configureTexture(colorTexture);
+    gl.pTexImage2D(kGlTexture2D, 0, kGlRgba8, kFbWidth, kFbHeight, 0, kGlRgba,
+                   kGlUnsignedByte, nullptr);
+    gl.pBindFramebuffer(kGlFramebuffer, fbo);
+    gl.pFramebufferTexture2D(kGlFramebuffer, kGlColorAttachment0, kGlTexture2D,
+                             colorTexture, 0);
+    QCOMPARE(gl.pCheckFramebufferStatus(kGlFramebuffer), kGlFramebufferComplete);
+
+    // Opaque white 4x4 sampler input for the sprite pass.
+    GLuint whiteTexture = 0;
+    gl.pGenTextures(1, &whiteTexture);
+    resources.textures.push_back(whiteTexture);
+    configureTexture(whiteTexture);
+    std::array<unsigned char, 4 * 4 * 4> whitePixels{};
+    whitePixels.fill(255);
+    gl.pTexImage2D(kGlTexture2D, 0, kGlRgba8, 4, 4, 0, kGlRgba, kGlUnsignedByte,
+                   whitePixels.data());
+
+    // Height/visibility RG32F input for accumulation: 8px of visible snow everywhere.
+    GLuint heightTexture = 0;
+    gl.pGenTextures(1, &heightTexture);
+    resources.textures.push_back(heightTexture);
+    configureTexture(heightTexture);
+    std::array<float, 4 * 4 * 2> heightPixels{};
+    for (size_t i = 0; i < 16; ++i) {
+        heightPixels[i * 2] = 8.0f;
+        heightPixels[i * 2 + 1] = 1.0f;
+    }
+    gl.pTexImage2D(kGlTexture2D, 0, kGlRg32f, 4, 4, 0, kGlRg, kGlFloat,
+                   heightPixels.data());
+    gl.pBindTexture(kGlTexture2D, 0);
+    gl.pBindFramebuffer(kGlFramebuffer, 0);
+    QCOMPARE(gl.pGetError(), kGlNoError);
+
+    struct ProgramSpec {
+        const char *name;
+        const char *vertFile;
+        const char *fragFile;
+        const char *criticalUniforms[5];
+        bool checkNonBlack;
+    };
+    // Pairings mirror OverlayWindow::initializeGL() exactly.
+    const std::array<ProgramSpec, 8> programSpecs = {{
+        {"snow", "snow.vert", "snow.frag",
+         {"uViewportSize", "uHasTexture", "uFlakeStyle", "uSpriteCount", "uBrightness"},
+         true},
+        {"accumulation", "accumulation.vert", "accumulation.frag",
+         {"uViewportSize", "uHeightTex", "uBandHeight", "uBottomPad", "uBrightness"},
+         true},
+        {"sprite", "sprite.vert", "sprite.frag",
+         {"uViewportSize", "uPos", "uSize", "uSpriteTex", "uFrameCount"}, true},
+        {"lights", "sprite.vert", "lights.frag",
+         {"uViewportSize", "uPos", "uSize", "uStripSize", "uLightsTheme"}, true},
+        {"tree", "sprite.vert", "tree.frag",
+         {"uViewportSize", "uPos", "uSize", "uRenderPass", "uHasTreeTex"}, true},
+        {"frost", "sprite.vert", "frost.frag",
+         {"uViewportSize", "uPos", "uSize", "uOpacity", "uTime"}, false},
+        {"icicles", "sprite.vert", "icicles.frag",
+         {"uViewportSize", "uPos", "uSize", "uStripSize", "uGrowth"}, false},
+        {"gift", "sprite.vert", "gift.frag",
+         {"uViewportSize", "uPos", "uSize", "uStyle", "uLandProgress"}, true},
+    }};
+
+    std::array<GLuint, 8> programs{};
+    for (size_t i = 0; i < programSpecs.size(); ++i) {
+        const ProgramSpec &spec = programSpecs[i];
+        QByteArray error;
+        const GLuint program = gl.compileProgramFile(resolveShaderPath(spec.vertFile),
+                                                     resolveShaderPath(spec.fragFile), error);
+        QVERIFY2(program != 0,
+                 qPrintable(QStringLiteral("%1 (%2 + %3): %4")
+                                .arg(QLatin1String(spec.name))
+                                .arg(QLatin1String(spec.vertFile))
+                                .arg(QLatin1String(spec.fragFile))
+                                .arg(QString::fromUtf8(error))));
+        programs[i] = program;
+        resources.programs.push_back(program);
+
+        for (const char *uniformName : spec.criticalUniforms) {
+            const GLint location = gl.pGetUniformLocation(program, uniformName);
+            QVERIFY2(location >= 0,
+                     qPrintable(QStringLiteral("%1 program did not resolve critical uniform %2")
+                                    .arg(QLatin1String(spec.name))
+                                    .arg(QLatin1String(uniformName))));
+        }
+    }
+    QCOMPARE(gl.pGetError(), kGlNoError);
+
+    const std::array<float, 12> kQuadVertices = {
+        -0.5f, -0.5f, 0.5f, -0.5f, -0.5f, 0.5f,
+         0.5f, -0.5f, 0.5f,  0.5f, -0.5f, 0.5f,
+    };
+
+    auto buildInterleavedVao = [&](const std::vector<float> &vertexData,
+                                   const std::vector<int> &attribComponents) -> GLuint {
+        int strideFloats = 0;
+        for (int components : attribComponents) {
+            strideFloats += components;
+        }
+        GLuint vao = 0;
+        gl.pGenVertexArrays(1, &vao);
+        resources.vaos.push_back(vao);
+        GLuint vbo = 0;
+        gl.pGenBuffers(1, &vbo);
+        resources.buffers.push_back(vbo);
+        gl.pBindVertexArray(vao);
+        gl.pBindBuffer(kGlArrayBuffer, vbo);
+        gl.pBufferData(kGlArrayBuffer,
+                       static_cast<GLsizeiptr>(vertexData.size() * sizeof(float)),
+                       vertexData.data(), kGlStaticDraw);
+        int offsetFloats = 0;
+        for (size_t attr = 0; attr < attribComponents.size(); ++attr) {
+            gl.pEnableVertexAttribArray(static_cast<GLuint>(attr));
+            gl.pVertexAttribPointer(
+                static_cast<GLuint>(attr), attribComponents[attr], kGlFloat, kGlFalse,
+                strideFloats * static_cast<GLsizei>(sizeof(float)),
+                reinterpret_cast<const void *>(static_cast<std::uintptr_t>(offsetFloats) *
+                                               sizeof(float)));
+            offsetFloats += attribComponents[attr];
+        }
+        gl.pBindVertexArray(0);
+        gl.pBindBuffer(kGlArrayBuffer, 0);
+        return vao;
+    };
+
+    const std::vector<float> quadData(kQuadVertices.begin(), kQuadVertices.end());
+    const GLuint simpleVao = buildInterleavedVao(quadData, {2});
+
+    // Snow instance layout: aQuad(2) + aPosSizeRot(4) + aStyle(4).
+    std::vector<float> snowData;
+    snowData.reserve(6 * 10);
+    for (size_t v = 0; v < 6; ++v) {
+        snowData.push_back(kQuadVertices[v * 2]);
+        snowData.push_back(kQuadVertices[v * 2 + 1]);
+        snowData.insert(snowData.end(), {256.0f, 128.0f, 200.0f, 0.0f,
+                                         1.0f, 0.3f, 0.0f, 0.5f});
+    }
+    const GLuint snowVao = buildInterleavedVao(snowData, {2, 4, 4});
+
+    // Accumulation instance layout: aQuad(2) + aSurfaceRect(4) + aUvMeta(4) + aCornerMeta(4).
+    std::vector<float> accumulationData;
+    accumulationData.reserve(6 * 14);
+    for (size_t v = 0; v < 6; ++v) {
+        accumulationData.push_back(kQuadVertices[v * 2]);
+        accumulationData.push_back(kQuadVertices[v * 2 + 1]);
+        accumulationData.insert(accumulationData.end(),
+                                {0.0f, 0.0f, 512.0f, 256.0f,
+                                 0.5f, 0.0f, 1.0f, 512.0f,
+                                 0.0f, 0.0f, 0.0f, 0.0f});
+    }
+    const GLuint accumulationVao = buildInterleavedVao(accumulationData, {2, 4, 4, 4});
+
+    auto set1i = [&](GLuint program, const char *name, GLint value) {
+        const GLint loc = gl.pGetUniformLocation(program, name);
+        if (loc >= 0) {
+            gl.pUniform1i(loc, value);
+        }
+    };
+    auto set1f = [&](GLuint program, const char *name, GLfloat value) {
+        const GLint loc = gl.pGetUniformLocation(program, name);
+        if (loc >= 0) {
+            gl.pUniform1f(loc, value);
+        }
+    };
+    auto set2f = [&](GLuint program, const char *name, GLfloat x, GLfloat y) {
+        const GLint loc = gl.pGetUniformLocation(program, name);
+        if (loc >= 0) {
+            gl.pUniform2f(loc, x, y);
+        }
+    };
+    auto set3f = [&](GLuint program, const char *name, GLfloat x, GLfloat y, GLfloat z) {
+        const GLint loc = gl.pGetUniformLocation(program, name);
+        if (loc >= 0) {
+            gl.pUniform3f(loc, x, y, z);
+        }
+    };
+    auto set4f = [&](GLuint program, const char *name, GLfloat x, GLfloat y, GLfloat z,
+                     GLfloat w) {
+        const GLint loc = gl.pGetUniformLocation(program, name);
+        if (loc >= 0) {
+            gl.pUniform4f(loc, x, y, z, w);
+        }
+    };
+    auto setSpriteQuad = [&](GLuint program, GLfloat posX, GLfloat posY, GLfloat width,
+                             GLfloat height) {
+        set2f(program, "uViewportSize", 512.0f, 256.0f);
+        set2f(program, "uPos", posX, posY);
+        set2f(program, "uSize", width, height);
+        set1f(program, "uRotation", 0.0f);
+        set1f(program, "uFlipX", 1.0f);
+    };
+
+    for (size_t i = 0; i < programSpecs.size(); ++i) {
+        const ProgramSpec &spec = programSpecs[i];
+        const GLuint program = programs[i];
+        const QString programName = QString::fromLatin1(spec.name);
+
+        gl.pBindFramebuffer(kGlFramebuffer, fbo);
+        gl.pViewport(0, 0, kFbWidth, kFbHeight);
+        gl.pDisable(kGlDepthTest);
+        gl.pDisable(kGlCullFace);
+        gl.pDisable(kGlBlend);
+        gl.pClearColor(0.0f, 0.0f, 0.0f, 0.0f);
+        gl.pClear(kGlColorBufferBit);
+        gl.pUseProgram(program);
+
+        GLuint vao = simpleVao;
+        if (programName == QLatin1String("snow")) {
+            set2f(program, "uViewportSize", 512.0f, 256.0f);
+            set1f(program, "uBrightness", 1.0f);
+            set1i(program, "uHasTexture", 0);
+            set1i(program, "uFlakeStyle", 0);
+            set1f(program, "uSpriteCount", 1.0f);
+            set1f(program, "uSpriteAspect", 1.0f);
+            set2f(program, "uDepthRange", 0.0f, 1.0f);
+            set1i(program, "uSnowTex", 0);
+            vao = snowVao;
+        } else if (programName == QLatin1String("accumulation")) {
+            set2f(program, "uViewportSize", 512.0f, 256.0f);
+            set1f(program, "uBandHeight", 12.0f);
+            set1f(program, "uBottomPad", 0.5f);
+            set1f(program, "uBrightness", 1.0f);
+            set1f(program, "uTime", 0.0f);
+            set1i(program, "uHeightTex", 0);
+            gl.pBindTexture(kGlTexture2D, heightTexture);
+            vao = accumulationVao;
+        } else if (programName == QLatin1String("sprite")) {
+            setSpriteQuad(program, 256.0f, 128.0f, 200.0f, 200.0f);
+            set1f(program, "uAlpha", 1.0f);
+            set1f(program, "uTime", 0.0f);
+            set1f(program, "uBrightness", 1.0f);
+            set1i(program, "uFrameCount", 1);
+            set1i(program, "uSpriteTex", 0);
+            gl.pBindTexture(kGlTexture2D, whiteTexture);
+        } else if (programName == QLatin1String("lights")) {
+            // A 38px strip at vUv.y=0.5 maps to px.y=19, below the garland wire
+            // (garlandY ~3..9px). Shift the strip up so the garland crosses the
+            // FBO center 8x8 readback region.
+            setSpriteQuad(program, 256.0f, 139.0f, 512.0f, 38.0f);
+            set1i(program, "uHasLightsTex", 0);
+            set1i(program, "uRenderPass", 0);
+            set1i(program, "uLightsTheme", 0);
+            set1i(program, "uLightsPattern", 2);
+            set3f(program, "uAccentColor", 0.2f, 0.6f, 1.0f);
+            set1f(program, "uBrightness", 1.0f);
+            set1i(program, "uLightsTex", 0);
+            set2f(program, "uStripSize", 512.0f, 38.0f);
+            set1f(program, "uTileWidth", 512.0f);
+            set1f(program, "uOriginPx", 0.0f);
+            set4f(program, "uGarlandClip", 0.0f, 0.0f, 0.0f, 0.0f);
+            set1f(program, "uTime", 0.0f);
+            set1f(program, "uTwinkleSpeed", 1.0f);
+            set1f(program, "uWindBias", 0.0f);
+            set1f(program, "uAudioLevel", 0.0f);
+            set1f(program, "uAudioBass", 0.0f);
+        } else if (programName == QLatin1String("tree")) {
+            setSpriteQuad(program, 256.0f, 128.0f, 256.0f, 256.0f);
+            set1i(program, "uHasTreeTex", 0);
+            set1i(program, "uRenderPass", 0);
+            set1i(program, "uUseAccent", 0);
+            set3f(program, "uAccentColor", 0.2f, 0.6f, 1.0f);
+            set1f(program, "uBrightness", 1.0f);
+            set1f(program, "uWindBias", 0.0f);
+            set1i(program, "uTreeTex", 0);
+            set1f(program, "uTime", 0.0f);
+            set1f(program, "uTwinkleSpeed", 1.0f);
+        } else if (programName == QLatin1String("frost")) {
+            setSpriteQuad(program, 256.0f, 128.0f, 256.0f, 256.0f);
+            set1f(program, "uOpacity", 0.6f);
+            set1f(program, "uTime", 0.0f);
+        } else if (programName == QLatin1String("icicles")) {
+            setSpriteQuad(program, 256.0f, 19.0f, 512.0f, 38.0f);
+            set2f(program, "uStripSize", 512.0f, 38.0f);
+            set1f(program, "uGrowth", 0.6f);
+            set1f(program, "uOriginPx", 0.0f);
+            set1f(program, "uWindowWidth", 512.0f);
+            set1f(program, "uEdgeInsetPx", 0.0f);
+            set1f(program, "uSeed", 1.25f);
+            set1f(program, "uTime", 0.0f);
+            set1f(program, "uBrightness", 1.0f);
+            set1f(program, "uWindBias", 0.0f);
+            set1f(program, "uMeltBoost", 0.0f);
+        } else if (programName == QLatin1String("gift")) {
+            // Shift the gift quad up so its box center (vUv 0.5, 0.725) lands on the
+            // FBO center readback block.
+            setSpriteQuad(program, 256.0f, 83.0f, 200.0f, 200.0f);
+            set1i(program, "uStyle", 0);
+            set1i(program, "uRibbonStyle", 0);
+            set1i(program, "uChuteStyle", 0);
+            set1i(program, "uChuteColor", 0);
+            set1f(program, "uAlpha", 1.0f);
+            set1f(program, "uLandProgress", 0.0f);
+            set1f(program, "uBrightness", 1.0f);
+            set1f(program, "uTime", 0.0f);
+            set1f(program, "uOpenPulse", 0.0f);
+            set1f(program, "uHover", 0.0f);
+        }
+
+        gl.pBindVertexArray(vao);
+        gl.pDrawArrays(kGlTriangles, 0, 6);
+        gl.pBindVertexArray(0);
+        gl.pBindTexture(kGlTexture2D, 0);
+        gl.pUseProgram(0);
+
+        const GLenum error = gl.pGetError();
+        QVERIFY2(error == kGlNoError,
+                 qPrintable(QStringLiteral("%1 render pass raised GL error 0x%2")
+                                .arg(programName)
+                                .arg(static_cast<unsigned int>(error), 0, 16)));
+
+        // frost and icicles may legitimately render nothing for minimal inputs
+        // (frost needs corner-anchored degenerate UVs/opacity; icicles depend on
+        // strip growth/seed masks), so they assert link+uniforms+GL_NO_ERROR only.
+        if (spec.checkNonBlack) {
+            std::array<unsigned char, 8 * 8 * 4> pixels{};
+            gl.pReadPixels(kFbWidth / 2 - 4, kFbHeight / 2 - 4, 8, 8, kGlRgba,
+                           kGlUnsignedByte, pixels.data());
+            bool anyChannel = false;
+            for (unsigned char channel : pixels) {
+                if (channel > 0) {
+                    anyChannel = true;
+                    break;
+                }
+            }
+            QVERIFY2(anyChannel,
+                     qPrintable(QStringLiteral("%1 pass rendered an entirely black center 8x8 region")
+                                    .arg(programName)));
+        }
+    }
+
+    gl.pBindFramebuffer(kGlFramebuffer, 0);
 }
 
 int main(int argc, char **argv)
