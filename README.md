@@ -194,7 +194,7 @@ Persistent KWin 6 bridge package (optional; runtime auto-load works without this
 
 ## Configuration
 
-Settings persist to `~/.config/linux-snow/config.json` (`configVersion` 13) and custom presets live in `~/.config/linux-snow/presets/*.json`. Editing `config.json` or replacing PNGs under `assets/` reloads live via `QFileSystemWatcher`.
+Settings persist to `~/.config/linux-snow/config.json` (`configVersion` 14) and custom presets live in `~/.config/linux-snow/presets/*.json`. Editing `config.json` or replacing PNGs under `assets/` reloads live via `QFileSystemWatcher`.
 
 <details>
 <summary>CLI Flags and Exit Codes</summary>
@@ -267,9 +267,9 @@ id	class	x	y	w	h	stack	active	titlebarMask	fullscreen
 </details>
 
 <details>
-<summary>Config v13 Keys and Seasonal Schedule</summary>
+<summary>Config v14 Keys and Seasonal Schedule</summary>
 
-`configVersion` is `13`. Older configs migrate cleanly with neutral defaults (`accumulationGain 1.0`, `autoGustStrength 1.0`, `autoGustCooldownSec 32`, `autoGustDurationSec 4.2`, `windowPileHeightLimit 0` inheriting `accumulationHeightLimit`); `persistAccumulation` defaults to `true`. Built-in presets preserve all Config v13 and seasonal schedule fields; custom presets overlay only the keys present in the file.
+`configVersion` is `14`. Older configs migrate cleanly with neutral defaults (`accumulationGain 1.0`, `autoGustStrength 1.0`, `autoGustCooldownSec 32`, `autoGustDurationSec 4.2`, `windowPileHeightLimit 0` inheriting `accumulationHeightLimit`, `tintDecorWithAccent false` keeping classic red snowman decor); `persistAccumulation` defaults to `true`. Built-in presets preserve all Config v14 and seasonal schedule fields; custom presets overlay only the keys present in the file.
 
 | Section | JSON key | Default | Range / values |
 |---|---|---|---|
@@ -282,6 +282,7 @@ id	class	x	y	w	h	stack	active	titlebarMask	fullscreen
 | Dynamic Weather | `weatherAllowBlizzard` | `true` | bool |
 | Mouse | `cursorShoveEnabled` | `true` | bool |
 | Mouse | `cursorShoveForce` | `1.0` | `0.2–2.0` |
+| Mouse | `cursorMeltEnabled` | `false` | bool (mutually exclusive with `cursorShoveEnabled`) |
 | Piling | `accumulationGain` | `1.0` | `0.35–2.50` |
 | Piling | `persistAccumulation` | `true` | bool |
 | Window Piling | `windowPileHeightLimit` | `0` | `0–120` px (`0` = inherit Max Depth) |
@@ -307,6 +308,7 @@ id	class	x	y	w	h	stack	active	titlebarMask	fullscreen
 | Audio Lights | `audioReactiveLightsEnabled` | `false` | bool (PipeWire capture) |
 | Audio Lights | `audioReactiveSensitivity` | `1.0` | `0.25–2.5` |
 | Audio Lights | `lightsPattern` | `0` | `0` Twinkle, `1` Chase Wave, `2` Steady Glow, `3` Audio Pulse |
+| Decor & Lights | `tintDecorWithAccent` | `false` | bool (tint snowman/tree with active accent) |
 | Seasonal Schedule | `seasonalScheduleEnabled` | `false` | bool |
 | Seasonal Schedule | `scheduleStartMonth` / `scheduleStartDay` | `11` / `1` | inclusive; wraps across year boundary |
 | Seasonal Schedule | `scheduleEndMonth` / `scheduleEndDay` | `1` / `31` | inclusive; Feb allows 29 |

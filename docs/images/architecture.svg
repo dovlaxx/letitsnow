@@ -80,7 +80,7 @@
     <rect x="0" y="0" width="96" height="26" rx="6" fill="#16263b" stroke="#2d4c6e" stroke-width="1"/>
     <text x="48" y="17" text-anchor="middle" class="mono pillTxt">C++20 / Qt6</text>
     <rect x="106" y="0" width="94" height="26" rx="6" fill="#16263b" stroke="#2d4c6e" stroke-width="1"/>
-    <text x="153" y="17" text-anchor="middle" class="mono pillTxt">Config v13</text>
+    <text x="153" y="17" text-anchor="middle" class="mono pillTxt">Config v14</text>
     <rect x="210" y="0" width="90" height="26" rx="6" fill="#162b2a" stroke="#2d6e54" stroke-width="1"/>
     <text x="255" y="17" text-anchor="middle" class="mono" font-size="10" font-weight="600" fill="#5fd39a">GL 3.3 / 4.3</text>
   </g>
@@ -185,7 +185,7 @@
     <!-- Sub-module pills -->
     <g transform="translate(12, 74)">
       <rect width="168" height="44" rx="7" fill="#0f1e30" stroke="#2d4c6e" stroke-width="1"/>
-      <text x="10" y="18" class="mono subPillTxt" font-weight="700">SnowConfig (v13)</text>
+      <text x="10" y="18" class="mono subPillTxt" font-weight="700">SnowConfig (v14)</text>
       <text x="10" y="34" class="sans body">config.json + presets/*.json</text>
     </g>
     <g transform="translate(12, 128)">

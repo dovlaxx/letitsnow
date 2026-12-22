@@ -28,6 +28,7 @@
 #include <QSaveFile>
 #include <QScreen>
 #include <QShortcut>
+#include <QSignalBlocker>
 #include <QSizePolicy>
 #include <QStandardPaths>
 #include <QStyle>
@@ -1480,6 +1481,9 @@ void SettingsDialog::syncWidgetsFromConfig()
     m_cursorShoveForceSlider->setValue(qRound(m_config.cursorShoveForce * 100.0f));
     m_cursorShoveForceLabel->setText(QString::number(m_config.cursorShoveForce, 'f', 2) + QStringLiteral("x"));
     setFeatureRowEnabled(m_cursorShoveForceRow, m_config.cursorShoveEnabled);
+    if (m_cursorMeltCheck) {
+        m_cursorMeltCheck->setChecked(m_config.cursorMeltEnabled);
+    }
 
     // Piling & Melting
     m_accumLimitSlider->setValue(qRound(m_config.accumulationHeightLimit));
@@ -1589,6 +1593,12 @@ void SettingsDialog::syncWidgetsFromConfig()
     m_treeScaleLabel->setText(QString::number(m_config.treeScale, 'f', 2) + QStringLiteral("x"));
     if (m_treeScaleRow) {
         m_treeScaleRow->setEnabled(anySceneDecor);
+    }
+    if (m_tintDecorAccentCheck) {
+        m_tintDecorAccentCheck->setChecked(m_config.tintDecorWithAccent);
+    }
+    if (m_tintDecorAccentRow) {
+        m_tintDecorAccentRow->setEnabled(anySceneDecor);
     }
 
     m_frostSlider->setValue(qRound(m_config.cornerFrostOpacity * 100.0f));
@@ -1941,7 +1951,27 @@ void SettingsDialog::emitUpdatedConfig(bool immediate)
     m_config.mouseRepulsionRadius = static_cast<float>(m_repulsionRadiusSlider->value());
     m_config.mouseRepulsionForce = static_cast<float>(m_repulsionForceSlider->value());
     m_config.cursorAccumulationEnabled = m_cursorAccumCheck->isChecked();
+    const bool prevShove = m_config.cursorShoveEnabled;
+    const bool prevMelt = m_config.cursorMeltEnabled;
     m_config.cursorShoveEnabled = m_cursorShoveCheck->isChecked();
+    if (m_cursorMeltCheck) {
+        m_config.cursorMeltEnabled = m_cursorMeltCheck->isChecked();
+    }
+    if (m_config.cursorShoveEnabled && m_config.cursorMeltEnabled) {
+        if (!prevShove) {
+            m_config.cursorMeltEnabled = false;
+        } else if (!prevMelt) {
+            m_config.cursorShoveEnabled = false;
+        } else {
+            m_config.cursorMeltEnabled = false;
+        }
+        const QSignalBlocker b1(m_cursorShoveCheck);
+        if (m_cursorMeltCheck) {
+            const QSignalBlocker b2(m_cursorMeltCheck);
+            m_cursorMeltCheck->setChecked(m_config.cursorMeltEnabled);
+        }
+        m_cursorShoveCheck->setChecked(m_config.cursorShoveEnabled);
+    }
     m_config.cursorShoveForce = static_cast<float>(m_cursorShoveForceSlider->value()) / 100.0f;
 
     m_config.accumulationHeightLimit = static_cast<float>(m_accumLimitSlider->value());
@@ -2019,6 +2049,9 @@ void SettingsDialog::emitUpdatedConfig(bool immediate)
     }
     if (m_snowmanCornerCombo) {
         m_config.snowmanCorner = m_snowmanCornerCombo->currentData().toInt();
+    }
+    if (m_tintDecorAccentCheck) {
+        m_config.tintDecorWithAccent = m_tintDecorAccentCheck->isChecked();
     }
 
     if (m_scheduleCheck) {

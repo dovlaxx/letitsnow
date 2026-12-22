@@ -48,6 +48,9 @@ void SnowConfig::clamp()
     cursorShoveForce =
         std::clamp(cursorShoveForce, config_limits::kCursorShoveForceMin,
                    config_limits::kCursorShoveForceMax);
+    if (cursorShoveEnabled) {
+        cursorMeltEnabled = false;
+    }
 
     accumulationHeightLimit = std::clamp(accumulationHeightLimit, 0.0f, 120.0f);
     accumulationGain = std::clamp(accumulationGain, config_limits::kAccumulationGainMin,
@@ -360,6 +363,9 @@ void applyJsonObjectToConfig(const QJsonObject &obj, SnowConfig &cfg, int defaul
         }
         cfg.accentColorSync = ac;
     }
+    if (obj.contains("tintDecorWithAccent")) {
+        cfg.tintDecorWithAccent = obj["tintDecorWithAccent"].toBool(cfg.tintDecorWithAccent);
+    }
     if (obj.contains("batteryPreset")) cfg.batteryPreset = obj["batteryPreset"].toString(cfg.batteryPreset);
     if (obj.contains("excludedAppClasses")) cfg.excludedAppClasses = obj["excludedAppClasses"].toString(cfg.excludedAppClasses);
     if (obj.contains("activeWindowDimmingEnabled")) {
@@ -420,6 +426,7 @@ void applyJsonObjectToConfig(const QJsonObject &obj, SnowConfig &cfg, int defaul
 
     if (obj.contains("cursorShoveEnabled")) cfg.cursorShoveEnabled = obj["cursorShoveEnabled"].toBool(cfg.cursorShoveEnabled);
     if (obj.contains("cursorShoveForce")) cfg.cursorShoveForce = static_cast<float>(obj["cursorShoveForce"].toDouble(cfg.cursorShoveForce));
+    if (obj.contains("cursorMeltEnabled")) cfg.cursorMeltEnabled = obj["cursorMeltEnabled"].toBool(cfg.cursorMeltEnabled);
 
     if (obj.contains("windowSnowBoost")) cfg.windowSnowBoost = static_cast<float>(obj["windowSnowBoost"].toDouble(cfg.windowSnowBoost));
     if (obj.contains("windowMeltScale")) cfg.windowMeltScale = static_cast<float>(obj["windowMeltScale"].toDouble(cfg.windowMeltScale));
@@ -508,6 +515,7 @@ QJsonObject SnowConfig::toJsonObject() const
     obj["cursorAccumulationEnabled"] = cursorAccumulationEnabled;
     obj["cursorShoveEnabled"] = cursorShoveEnabled;
     obj["cursorShoveForce"] = static_cast<double>(cursorShoveForce);
+    obj["cursorMeltEnabled"] = cursorMeltEnabled;
 
     obj["accumulationHeightLimit"] = static_cast<double>(accumulationHeightLimit);
     obj["accumulationGain"] = static_cast<double>(accumulationGain);
@@ -585,6 +593,7 @@ QJsonObject SnowConfig::toJsonObject() const
     obj["nightLightSync"] = nightLightSync;
     obj["accentColorSync"] = accentColorSync;
     obj["customAccentColor"] = customAccentColor;
+    obj["tintDecorWithAccent"] = tintDecorWithAccent;
     obj["batteryPreset"] = batteryPreset;
     obj["excludedAppClasses"] = excludedAppClasses;
     obj["adaptiveQualityEnabled"] = adaptiveQualityEnabled;

@@ -3766,7 +3766,7 @@ void SnowSimulation::relaxSurfaces(float dt)
 
         // Warm cursor proximity melting: melt accumulated snow smoothly to zero at warmRadius
         if (!m_cursorCapActive && m_hasCursor &&
-            m_config.mouseRepulsionForce > 0.1f && !isCursorCap) {
+            m_config.cursorMeltEnabled && !m_config.cursorShoveEnabled && !isCursorCap) {
             if (m_cursorX >= surf.localX - warmRadius && m_cursorX <= surf.localX + surf.width + warmRadius &&
                 m_cursorY >= surf.localY - surfLimit - 18.0f &&
                 m_cursorY <= surf.localY + 22.0f) {

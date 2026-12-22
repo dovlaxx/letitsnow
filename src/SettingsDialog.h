@@ -209,6 +209,7 @@ private:
     QFrame *m_snowmanCornerRow = nullptr;
     QFrame *m_snowmanWindRow = nullptr;
     QFrame *m_treeScaleRow = nullptr;
+    QFrame *m_tintDecorAccentRow = nullptr;
     QFrame *m_lightsThemeRow = nullptr;
     QFrame *m_lightsScaleRow = nullptr;
     QFrame *m_twinkleRow = nullptr;
@@ -301,6 +302,7 @@ private:
     QCheckBox *m_cursorShoveCheck = nullptr;
     QSlider *m_cursorShoveForceSlider = nullptr;
     QLabel *m_cursorShoveForceLabel = nullptr;
+    QCheckBox *m_cursorMeltCheck = nullptr;
 
     // Category 2: Piling & Icicles
     QSlider *m_accumLimitSlider = nullptr;
@@ -364,6 +366,7 @@ private:
     QCheckBox *m_snowmanCheck = nullptr;
     QCheckBox *m_snowmanWindCheck = nullptr;
     QComboBox *m_snowmanCornerCombo = nullptr;
+    QCheckBox *m_tintDecorAccentCheck = nullptr;
 
     // Category 4: Sleigh & Gifts
     QCheckBox *m_reindeerCheck = nullptr;

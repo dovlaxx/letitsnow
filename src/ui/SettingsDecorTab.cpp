@@ -97,6 +97,17 @@ void SettingsDialog::buildDecorLightsPage(QVBoxLayout *catDecorLights)
         [](SnowConfig &c) { c.treeScale = SnowConfig{}.treeScale; },
         false, true);
 
+    m_tintDecorAccentRow = addSwitchRow(
+        2, decorCard,
+        QStringLiteral("Tint tree & snowman with accent"),
+        QStringLiteral("Uses the active Plasma or custom accent color; off keeps classic holiday red"),
+        QStringLiteral("Blends the active accent color into the snowman scarf, mittens, hat band, and selected tree ornaments/gift."),
+        QStringLiteral("accent color tint scarf red snowman tree ornament"),
+        &m_tintDecorAccentCheck,
+        [](const SnowConfig &c, const SnowConfig &d) { return c.tintDecorWithAccent != d.tintDecorWithAccent; },
+        [](SnowConfig &c) { c.tintDecorWithAccent = SnowConfig{}.tintDecorWithAccent; },
+        false, true);
+
     addSliderRow(2, decorCard,
                  QStringLiteral("Corner Frost"),
                  QString(),

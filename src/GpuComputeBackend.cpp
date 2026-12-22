@@ -1265,7 +1265,7 @@ bool GpuComputeBackend::stepAndDraw(float dt,
             m_accumProgram->setUniformValue("uCursorPos", QVector2D(cx, cy));
             m_accumProgram->setUniformValue(
                 "uPlowRadius",
-                (config.mouseRepulsionForce > 0.1f) ? simulation.warmCursorRadius() : 0.0f);
+                (config.cursorMeltEnabled && !config.cursorShoveEnabled) ? simulation.warmCursorRadius() : 0.0f);
             // Wave 4A mouse shovel: the accum shader gates its gather pass on these uniforms.
             m_accumProgram->setUniformValue("uCursorVel", QVector2D(cvx, cvy));
             m_accumProgram->setUniformValue("uCursorShoveForce", config.cursorShoveForce);

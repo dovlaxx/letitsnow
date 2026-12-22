@@ -1851,6 +1851,51 @@ void TestLinuxSnowGui::testConfigV13SettingsRows()
         QVERIFY2(after == expected,
                  qPrintable(QStringLiteral("Reset did not target only its own field: ") + spec.first));
     }
+
+    dialog.setConfig(defaults);
+    spy.clear();
+    QFrame *tintRow = rowFor(QStringLiteral("Tint tree & snowman with accent"));
+    QCheckBox *tintSwitch = findSwitchInRow(tintRow);
+    QVERIFY(tintSwitch != nullptr);
+    QVERIFY(!tintSwitch->isChecked());
+    QVERIFY(tintRow->isEnabled());
+    QVERIFY(findResetButtonInRow(tintRow)->isHidden());
+    tintSwitch->setChecked(true);
+    QCOMPARE(spy.count(), 1);
+    QCOMPARE(spy.takeFirst().at(0).value<SnowConfig>().tintDecorWithAccent, true);
+
+    SnowConfig noScene = defaults;
+    noScene.treeEnabled = false;
+    noScene.snowmanEnabled = false;
+    dialog.setConfig(noScene);
+    QVERIFY(!tintRow->isEnabled());
+
+    SnowConfig tinted = defaults;
+    tinted.tintDecorWithAccent = true;
+    dialog.setConfig(tinted);
+    QToolButton *tintReset = findResetButtonInRow(tintRow);
+    QVERIFY(tintReset != nullptr && !tintReset->isHidden());
+    spy.clear();
+    Q_EMIT tintReset->clicked(false);
+    QCOMPARE(spy.count(), 1);
+    QVERIFY(spy.takeFirst().at(0).value<SnowConfig>() == defaults);
+
+    dialog.setConfig(defaults);
+    spy.clear();
+    QCheckBox *shoveSw = findSwitchInRow(rowFor(QStringLiteral("Shovel with cursor")));
+    QCheckBox *meltSw = findSwitchInRow(rowFor(QStringLiteral("Melt snow under cursor")));
+    QVERIFY(shoveSw != nullptr && meltSw != nullptr);
+    QVERIFY(shoveSw->isChecked() && !meltSw->isChecked());
+    meltSw->setChecked(true);
+    QCOMPARE(spy.count(), 1);
+    SnowConfig afterMelt = spy.takeFirst().at(0).value<SnowConfig>();
+    QVERIFY(afterMelt.cursorMeltEnabled && !afterMelt.cursorShoveEnabled);
+    QVERIFY(!shoveSw->isChecked() && meltSw->isChecked());
+    shoveSw->setChecked(true);
+    QCOMPARE(spy.count(), 1);
+    SnowConfig afterShove = spy.takeFirst().at(0).value<SnowConfig>();
+    QVERIFY(afterShove.cursorShoveEnabled && !afterShove.cursorMeltEnabled);
+    QVERIFY(shoveSw->isChecked() && !meltSw->isChecked());
 }
 
 QTEST_MAIN(TestLinuxSnowGui)

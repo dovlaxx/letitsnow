@@ -242,7 +242,12 @@ void SettingsDialog::buildSnowWindPage(QVBoxLayout *catSnowWind)
         QStringLiteral("cursor shovel push drift shove mouse pile"),
         &m_cursorShoveCheck,
         [](const SnowConfig &c, const SnowConfig &d) { return c.cursorShoveEnabled != d.cursorShoveEnabled; },
-        [](SnowConfig &c) { c.cursorShoveEnabled = SnowConfig{}.cursorShoveEnabled; });
+        [](SnowConfig &c) {
+            c.cursorShoveEnabled = SnowConfig{}.cursorShoveEnabled;
+            if (c.cursorShoveEnabled) {
+                c.cursorMeltEnabled = false;
+            }
+        });
 
 
     m_cursorShoveForceRow = addSliderRow(
@@ -255,6 +260,16 @@ void SettingsDialog::buildSnowWindPage(QVBoxLayout *catSnowWind)
         [](const SnowConfig &c, const SnowConfig &d) { return std::abs(c.cursorShoveForce - d.cursorShoveForce) > 0.005f; },
         [](SnowConfig &c) { c.cursorShoveForce = SnowConfig{}.cursorShoveForce; },
         true, true);
+
+    addSwitchRow(
+        0, mouseCard,
+        QStringLiteral("Melt snow under cursor"),
+        QStringLiteral("Cannot be enabled at the same time as Shovel with cursor"),
+        QStringLiteral("Melts accumulated snow near the cursor instead of shoveling it into drifts. Enabling this turns off Shovel with cursor."),
+        QStringLiteral("cursor melt warm heat thaw mouse"),
+        &m_cursorMeltCheck,
+        [](const SnowConfig &c, const SnowConfig &d) { return c.cursorMeltEnabled != d.cursorMeltEnabled; },
+        [](SnowConfig &c) { c.cursorMeltEnabled = SnowConfig{}.cursorMeltEnabled; });
 
     catSnowWind->addStretch(1);
 }

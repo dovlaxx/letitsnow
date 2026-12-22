@@ -3856,6 +3856,13 @@ void TestLinuxSnow::testConfigV12FeatureKeysRoundtrip()
     // Mouse defaults
     QCOMPARE(defaults.cursorShoveEnabled, true);
     QVERIFY(std::abs(defaults.cursorShoveForce - 1.0f) < 1e-5f);
+    QCOMPARE(defaults.cursorMeltEnabled, false);
+    SnowConfig both = defaults;
+    both.cursorShoveEnabled = true;
+    both.cursorMeltEnabled = true;
+    both.clamp();
+    QCOMPARE(both.cursorShoveEnabled, true);
+    QCOMPARE(both.cursorMeltEnabled, false);
     // Window piling defaults
     QVERIFY(std::abs(defaults.windowSnowBoost - 1.0f) < 1e-5f);
     QVERIFY(std::abs(defaults.windowMeltScale - 0.75f) < 1e-5f);
@@ -3972,7 +3979,7 @@ void TestLinuxSnow::testConfigV12FeatureKeysRoundtrip()
     cfg.idleFpsCap = 45;
 
     const QJsonObject obj = cfg.toJsonObject();
-    QCOMPARE(obj.value(QStringLiteral("configVersion")).toInt(), 13);
+    QCOMPARE(obj.value(QStringLiteral("configVersion")).toInt(), SnowConfig::kConfigVersion);
     const QStringList newKeys = {
         QStringLiteral("weatherCycleEnabled"),
         QStringLiteral("weatherCyclePeriodMin"),
@@ -4075,7 +4082,8 @@ void TestLinuxSnow::testConfigV11ToV12Migration()
 void TestLinuxSnow::testConfigV13FeatureKeysRoundtrip()
 {
     const SnowConfig defaults;
-    QCOMPARE(SnowConfig::kConfigVersion, 13);
+    QCOMPARE(SnowConfig::kConfigVersion, 14);
+    QCOMPARE(defaults.tintDecorWithAccent, false);
     QVERIFY(std::abs(defaults.accumulationGain - 1.0f) < 1e-5f);
     QCOMPARE(defaults.persistAccumulation, true);
     QVERIFY(std::abs(defaults.autoGustStrength - 1.0f) < 1e-5f);
@@ -4116,16 +4124,18 @@ void TestLinuxSnow::testConfigV13FeatureKeysRoundtrip()
     cfg.autoGustCooldownSec = 75.0f;
     cfg.autoGustDurationSec = 6.5f;
     cfg.windowPileHeightLimit = 42.0f;
+    cfg.tintDecorWithAccent = true;
 
     const QJsonObject obj = cfg.toJsonObject();
-    QCOMPARE(obj.value(QStringLiteral("configVersion")).toInt(), 13);
+    QCOMPARE(obj.value(QStringLiteral("configVersion")).toInt(), 14);
     const QStringList keys = {
         QStringLiteral("accumulationGain"),
         QStringLiteral("persistAccumulation"),
         QStringLiteral("autoGustStrength"),
         QStringLiteral("autoGustCooldownSec"),
         QStringLiteral("autoGustDurationSec"),
-        QStringLiteral("windowPileHeightLimit")};
+        QStringLiteral("windowPileHeightLimit"),
+        QStringLiteral("tintDecorWithAccent")};
     for (const QString &key : keys) {
         QVERIFY2(obj.contains(key), qPrintable(QStringLiteral("Missing JSON key: ") + key));
     }
@@ -4137,6 +4147,47 @@ void TestLinuxSnow::testConfigV13FeatureKeysRoundtrip()
     QVERIFY(std::abs(rt.autoGustCooldownSec - 75.0f) < 1e-4f);
     QVERIFY(std::abs(rt.autoGustDurationSec - 6.5f) < 1e-4f);
     QVERIFY(std::abs(rt.windowPileHeightLimit - 42.0f) < 1e-4f);
+    QCOMPARE(rt.tintDecorWithAccent, true);
+
+    // Check shovel disables warm-cursor melt and melt works only when shovel is off.
+    {
+        SnowSimulation sim;
+        sim.resize(QRectF(0.0, 0.0, 1280.0, 720.0));
+        SnowConfig c;
+        c.flakeDensity = 100; c.fallSpeed = 0.2f; c.windStrength = 0.0f;
+        c.autoGustsEnabled = false; c.meltRate = 0.0f; c.iciclesEnabled = false;
+        c.reindeerEnabled = false; c.windowSnowEnabled = false; c.cursorAccumulationEnabled = false;
+        c.cursorShoveEnabled = true; c.cursorMeltEnabled = true;
+        sim.applyConfig(c);
+        QJsonObject seedSurf;
+        seedSurf[QStringLiteral("kind")] = static_cast<int>(SurfaceKind::Bottom);
+        seedSurf[QStringLiteral("id")] = sim.surfaces()[0].id;
+        seedSurf[QStringLiteral("localX")] = sim.surfaces()[0].localX;
+        seedSurf[QStringLiteral("localY")] = sim.surfaces()[0].localY;
+        seedSurf[QStringLiteral("width")] = sim.surfaces()[0].width;
+        QJsonArray heights;
+        for (size_t i = 0; i < sim.surfaces()[0].heights.size(); ++i) heights.append(16.0);
+        seedSurf[QStringLiteral("heights")] = heights;
+        QJsonObject state;
+        state[QStringLiteral("schemaVersion")] = 1;
+        state[QStringLiteral("surfaces")] = QJsonArray{seedSurf};
+        QCOMPARE(sim.importAccumulationState(state, c), 1);
+        sim.setCursorGlobal(QPointF(640.0, sim.surfaces()[0].localY - 8.0));
+        GlobalSleighState sl;
+        for (int f = 0; f < 30; ++f) sim.step(1.0f / 60.0f, sl);
+        const float hShoveOn = sim.surfaces()[0].heights[320];
+        QVERIFY2(hShoveOn > 15.5f, qPrintable(QStringLiteral("Melt ran while shovel active: %1").arg(hShoveOn)));
+
+        c.cursorShoveEnabled = false; c.cursorMeltEnabled = true;
+        sim.applyConfig(c);
+        for (int f = 0; f < 30; ++f) sim.step(1.0f / 60.0f, sl);
+        const float hMeltOn = sim.surfaces()[0].heights[320];
+        QVERIFY2(hMeltOn < hShoveOn - 1.0f, qPrintable(QStringLiteral("Melt did not reduce pile: %1 -> %2").arg(hShoveOn).arg(hMeltOn)));
+    }
+
+    SnowConfig blizzardPreset;
+    QVERIFY(SnowConfig::resolvePreset(QStringLiteral("Blizzard"), blizzardPreset));
+    QCOMPARE(SnowConfig::mergeWeatherPreset(blizzardPreset, rt).tintDecorWithAccent, true);
 
     // Missing keys fall back to defaults; out-of-range JSON values clamp.
     QJsonObject missing;
@@ -4148,6 +4199,7 @@ void TestLinuxSnow::testConfigV13FeatureKeysRoundtrip()
     QVERIFY(std::abs(defaulted.autoGustCooldownSec - defaults.autoGustCooldownSec) < 1e-5f);
     QVERIFY(std::abs(defaulted.autoGustDurationSec - defaults.autoGustDurationSec) < 1e-5f);
     QVERIFY(std::abs(defaulted.windowPileHeightLimit) < 1e-5f);
+    QCOMPARE(defaulted.tintDecorWithAccent, false);
 
     QJsonObject outOfRange;
     outOfRange[QStringLiteral("configVersion")] = 13;
@@ -4187,7 +4239,8 @@ void TestLinuxSnow::testConfigV12ToV13Migration()
     QVERIFY(std::abs(migrated.autoGustCooldownSec - defaults.autoGustCooldownSec) < 1e-5f);
     QVERIFY(std::abs(migrated.autoGustDurationSec - defaults.autoGustDurationSec) < 1e-5f);
     QVERIFY(std::abs(migrated.windowPileHeightLimit) < 1e-5f);
-    QCOMPARE(migrated.toJsonObject().value(QStringLiteral("configVersion")).toInt(), 13);
+    QCOMPARE(migrated.toJsonObject().value(QStringLiteral("configVersion")).toInt(), 14);
+    QCOMPARE(migrated.tintDecorWithAccent, false);
 
     // A v12 file that already carries v13 keys keeps the explicit values.
     QJsonObject v12WithKeys;
@@ -7886,6 +7939,7 @@ SnowConfig makeAllNonDefaultConfig()
     cfg.cursorAccumulationEnabled = false;
     cfg.cursorShoveEnabled = false;
     cfg.cursorShoveForce = 1.5f;
+    cfg.cursorMeltEnabled = true;
 
     // Accumulation & weather interactions
     cfg.accumulationHeightLimit = 48.0f;
@@ -7988,6 +8042,7 @@ SnowConfig makeAllNonDefaultConfig()
     cfg.weatherAutoLocate = true;
     cfg.weatherSyncIntervalMin = 90;
     cfg.weatherInfluence = 1.5f;
+    cfg.tintDecorWithAccent = true;
 
     cfg.disabledMonitors = {QStringLiteral("DP-1")};
     MonitorOverride ov;

@@ -229,11 +229,7 @@ void OverlayWindow::bindScreenSignals(QScreen *scr)
 
 void OverlayWindow::updateAccentFlag()
 {
-    // Custom accent is in use whenever Plasma accent sync is on or the configured custom
-    // color is valid. Comparing against the fallback hex (#3daee9) treated an explicitly
-    // chosen #3daee9 as "no accent" even though currentAccentColor() returns it.
-    const QColor custom(m_config.customAccentColor);
-    m_useCustomAccent = m_config.accentColorSync || custom.isValid();
+    m_useCustomAccent = m_config.tintDecorWithAccent;
 }
 
 void OverlayWindow::setDBusBridge(DBusBridge *bridge)
@@ -353,7 +349,8 @@ void OverlayWindow::applyConfig(const SnowConfig &config)
     m_lastEffectiveConfig = config;
     m_hasLastEffectiveConfig = true;
     const bool accentChanged = (m_config.accentColorSync != config.accentColorSync ||
-                                m_config.customAccentColor != config.customAccentColor);
+                                m_config.customAccentColor != config.customAccentColor ||
+                                m_config.tintDecorWithAccent != config.tintDecorWithAccent);
     const bool prevBehind = effectiveBehindWindows();
     const bool prevDecorHere = effectiveDrawDecorHere();
     const bool computeChanged = (m_config.computeShaderEnabled != config.computeShaderEnabled);

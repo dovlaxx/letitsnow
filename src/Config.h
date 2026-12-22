@@ -39,6 +39,7 @@ struct SnowConfig {
     bool cursorAccumulationEnabled = true;   // Pile snow on cursor after 15s still
     bool cursorShoveEnabled = true;          // Shovel / push piles while moving cursor through snow
     float cursorShoveForce = 1.0f;           // Multiplier for cursor shove strength (0.2 - 2.0)
+    bool cursorMeltEnabled = false;          // Warm-cursor melt (mutually exclusive with cursorShoveEnabled)
 
     // Accumulation & weather interactions
     float accumulationHeightLimit = 24.0f; // Max snow pile height in px (0 - 120)
@@ -123,6 +124,7 @@ struct SnowConfig {
     bool nightLightSync = true;         // Soften snow & light brightness during KDE Night Light
     bool accentColorSync = true;        // Sync bulb/ornament palette with KDE Plasma accent color
     QString customAccentColor = QStringLiteral("#3daee9"); // Custom accent color when Plasma sync is off
+    bool tintDecorWithAccent = false;   // Blend active accent into snowman scarf/mittens/hat and tree ornaments/gift
     bool activeWindowDimmingEnabled = false; // Fade brightness when focused on coding/terminal apps
     QStringList dimmedAppClasses = {
         QStringLiteral("konsole"),
@@ -164,7 +166,7 @@ struct SnowConfig {
     QJsonObject toJsonObject() const;
 
     // Current config schema version; bumped when keys are added.
-    static constexpr int kConfigVersion = 13;
+    static constexpr int kConfigVersion = 14;
     bool save() const;
     static QStringList builtInPresetNames();
 
