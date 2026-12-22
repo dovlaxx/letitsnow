@@ -717,6 +717,7 @@ private Q_SLOTS:
     void testCustomPresetOverlaySemantics();
     void testSnowballComputeAndHorizontalDragParity();
     void testConfigLimitsMatchHistoricalBounds();
+    void testShippedDefaultsPinned();
     void testSnowballSharedLaunchMath();
     void testSnowballPointerCancelStateMachine();
     void testSnowballPreviewArcParityAndWind();
@@ -8380,6 +8381,156 @@ void TestLinuxSnow::testSnowballComputeAndHorizontalDragParity()
     QVERIFY(src.contains(QStringLiteral("0.15")));
     // Drift conservation: 2% loss during gusts, 4% while calm (mirrors CPU relaxSurfaces).
     QVERIFY(src.contains(QStringLiteral("gustActive ? 0.98 : 0.96")));
+}
+
+void TestLinuxSnow::testShippedDefaultsPinned()
+{
+    // Literal pin of every shipped SnowConfig default: every row documented in the
+    // README "Config v14 Keys and Seasonal Schedule" table, the v14 keys, and the
+    // remaining Config.h defaults. A deliberate default retune must update this
+    // table, README.md and the affected fixtures together; accidental drift fails here.
+    const SnowConfig d;
+
+    QCOMPARE(SnowConfig::kConfigVersion, 14);
+    QCOMPARE(d.toJsonObject().value(QStringLiteral("configVersion")).toInt(), 14);
+
+    // Snow physics & visuals
+    QCOMPARE(d.flakeDensity, 750);
+    QCOMPARE(d.flakeScale, 1.0f);
+    QCOMPARE(d.snowflakeStyle, 0);
+    QCOMPARE(d.fallSpeed, 1.0f);
+    QCOMPARE(d.windStrength, 1.0f);
+    QCOMPARE(d.windMode, 0);
+    QCOMPARE(d.autoGustsEnabled, true);
+    QCOMPARE(d.autoGustStrength, 1.0f);
+    QCOMPARE(d.autoGustCooldownSec, 45.0f);
+    QCOMPARE(d.autoGustDurationSec, 4.2f);
+    QCOMPARE(d.parallaxDepth, 1.0f);
+
+    // Dynamic weather cycle
+    QCOMPARE(d.weatherCycleEnabled, false);
+    QCOMPARE(d.weatherCyclePeriodMin, 20);
+    QCOMPARE(d.weatherIntensityScale, 1.0f);
+    QCOMPARE(d.weatherAllowBlizzard, true);
+
+    // Mouse interactivity
+    QCOMPARE(d.mouseRepulsionRadius, 84.0f);
+    QCOMPARE(d.mouseRepulsionForce, 860.0f);
+    QCOMPARE(d.cursorAccumulationEnabled, true);
+    QCOMPARE(d.cursorShoveEnabled, true);
+    QCOMPARE(d.cursorShoveForce, 1.0f);
+    QCOMPARE(d.cursorMeltEnabled, false);
+
+    // Accumulation & window piling
+    QCOMPARE(d.accumulationHeightLimit, 24.0f);
+    QCOMPARE(d.accumulationGain, 1.0f);
+    QCOMPARE(d.windowPileHeightLimit, 18.0f);
+    QCOMPARE(d.persistAccumulation, true);
+    QCOMPARE(d.taskbarOffset, 44);
+    QCOMPARE(d.autoDetectTaskbar, true);
+    QCOMPARE(d.meltRate, 0.012f);
+    QCOMPARE(d.linkMeltToFallRate, false);
+    QCOMPARE(d.windowSnowEnabled, true);
+    QCOMPARE(d.windowShakeAvalanche, true);
+    QCOMPARE(d.windowSnowBoost, 1.0f);
+    QCOMPARE(d.windowMeltScale, 0.65f);
+    QCOMPARE(d.windowGustRetention, 0.75f);
+    QCOMPARE(d.windowSlideEnabled, true);
+    QCOMPARE(d.windowSlideScale, 1.0f);
+    QCOMPARE(d.iciclesEnabled, true);
+    QCOMPARE(d.topIciclesEnabled, true);
+    QCOMPARE(d.windowIciclesEnabled, true);
+    QCOMPARE(d.icicleScale, 1.0f);
+
+    // Festive decorations
+    QCOMPARE(d.lightsTop, true);
+    QCOMPARE(d.lightsBottom, false);
+    QCOMPARE(d.lightsLeft, false);
+    QCOMPARE(d.lightsRight, false);
+    QCOMPARE(d.activeWindowLightsEnabled, false);
+    QCOMPARE(d.lightsTheme, 0);
+    QCOMPARE(d.lightsPattern, 0);
+    QCOMPARE(d.audioReactiveLightsEnabled, false);
+    QCOMPARE(d.audioReactiveSensitivity, 1.0f);
+    QCOMPARE(d.lightsScale, 1.0f);
+    QCOMPARE(d.twinkleSpeed, 2.4f);
+    QCOMPARE(d.lightsWindEnabled, true);
+    QCOMPARE(d.cornerFrostOpacity, 0.12f);
+    QCOMPARE(d.reindeerEnabled, true);
+    QCOMPARE(d.reindeerIntervalSec, 105.0f);
+    QCOMPARE(d.sleighScale, 1.15f);
+    QCOMPARE(d.sleighGiftDropEnabled, true);
+    QCOMPARE(d.giftMaxCount, 4);
+    QCOMPARE(d.giftScale, 1.0f);
+    QCOMPARE(d.giftFallSpeed, 1.0f);
+    QCOMPARE(d.giftClickEnabled, true);
+
+    // Snowball throwing
+    QCOMPARE(d.snowballEnabled, false);
+    QCOMPARE(d.snowballScale, 1.0f);
+    QCOMPARE(d.snowballThrowSpeed, 1.0f);
+    QCOMPARE(d.snowballCooldownMs, 400);
+    QCOMPARE(d.snowballArmTimeoutSec, 10);
+
+    // Corner decor
+    QCOMPARE(d.treeEnabled, true);
+    QCOMPARE(d.treeWindEnabled, true);
+    QCOMPARE(d.treeScale, 1.15f);
+    QCOMPARE(d.treeOnLeft, false);
+    QCOMPARE(d.snowmanEnabled, true);
+    QCOMPARE(d.snowmanWindEnabled, true);
+    QCOMPARE(d.snowmanCorner, 0);
+    QCOMPARE(d.overlayBrightness, 1.0f);
+
+    // Seasonal schedule
+    QCOMPARE(d.seasonalScheduleEnabled, false);
+    QCOMPARE(d.scheduleStartMonth, 11);
+    QCOMPARE(d.scheduleStartDay, 1);
+    QCOMPARE(d.scheduleEndMonth, 1);
+    QCOMPARE(d.scheduleEndDay, 31);
+
+    // Power, KDE Plasma sync & media awareness
+    QCOMPARE(d.maxFps, 0);
+    QCOMPARE(d.vsyncEnabled, true);
+    QCOMPARE(d.computeShaderEnabled, false);
+    QCOMPARE(d.perfDebugEnabled, false);
+    QCOMPARE(d.behindWindows, false);
+    QCOMPARE(d.decorPrimaryOnly, false);
+    QCOMPARE(d.powerAwareThrottling, true);
+    QCOMPARE(d.pauseOnScreenLock, true);
+    QCOMPARE(d.idleThrottleEnabled, true);
+    QCOMPARE(d.idleTimeoutSec, 120);
+    QCOMPARE(d.idleFpsCap, 30);
+    QCOMPARE(d.autoPauseOnMedia, true);
+    QCOMPARE(d.nightLightSync, true);
+    QCOMPARE(d.accentColorSync, true);
+    QCOMPARE(d.customAccentColor, QStringLiteral("#3daee9"));
+    QCOMPARE(d.tintDecorWithAccent, false);
+    QCOMPARE(d.activeWindowDimmingEnabled, true);
+    QVERIFY(d.dimmedAppClasses ==
+            QStringList({QStringLiteral("konsole"), QStringLiteral("alacritty"),
+                         QStringLiteral("kitty"), QStringLiteral("code"),
+                         QStringLiteral("kdevelop"), QStringLiteral("jetbrains-*")}));
+    QCOMPARE(d.dimmedOverlayBrightness, 0.55f);
+    QCOMPARE(d.batteryPreset, QString());
+    QCOMPARE(d.excludedAppClasses, QStringLiteral("mpv, vlc, kodi, steam_app_*"));
+
+    // Adaptive quality
+    QCOMPARE(d.adaptiveQualityEnabled, false);
+    QCOMPARE(d.adaptiveQualityMinScale, 0.45f);
+    QCOMPARE(d.adaptiveQualitySensitivity, 1.0f);
+
+    // Real-weather sync
+    QCOMPARE(d.weatherSyncEnabled, false);
+    QCOMPARE(d.weatherLatitude, QString());
+    QCOMPARE(d.weatherLongitude, QString());
+    QCOMPARE(d.weatherAutoLocate, false);
+    QCOMPARE(d.weatherSyncIntervalMin, 30);
+    QCOMPARE(d.weatherInfluence, 1.0f);
+
+    // Monitor lists
+    QVERIFY(d.disabledMonitors.isEmpty());
+    QVERIFY(d.monitorOverrides.isEmpty());
 }
 
 void TestLinuxSnow::testConfigLimitsMatchHistoricalBounds()
