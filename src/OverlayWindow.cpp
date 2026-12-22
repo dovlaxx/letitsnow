@@ -1036,7 +1036,7 @@ void OverlayWindow::initializeGL()
 
         glEnableVertexAttribArray(2);
         glVertexAttribPointer(2, 4, GL_FLOAT, GL_FALSE, sizeof(SnowInstanceData),
-                              static_cast<const char *>(nullptr) + offsetof(SnowInstanceData, alpha));
+                              reinterpret_cast<void *>(offsetof(SnowInstanceData, alpha)));
         glVertexAttribDivisor(2, 1);
     }
 
@@ -1060,7 +1060,7 @@ void OverlayWindow::initializeGL()
     glVertexAttribDivisor(1, 1);
     glEnableVertexAttribArray(2);
     glVertexAttribPointer(2, 4, GL_FLOAT, GL_FALSE, sizeof(SnowInstanceData),
-                          static_cast<const char *>(nullptr) + offsetof(SnowInstanceData, alpha));
+                          reinterpret_cast<void *>(offsetof(SnowInstanceData, alpha)));
     glVertexAttribDivisor(2, 1);
 
     glGenVertexArrays(1, &m_simpleVao);
@@ -1082,11 +1082,11 @@ void OverlayWindow::initializeGL()
     glVertexAttribDivisor(1, 1);
     glEnableVertexAttribArray(2);
     glVertexAttribPointer(2, 4, GL_FLOAT, GL_FALSE, sizeof(AccumInstanceData),
-                          static_cast<const char *>(nullptr) + offsetof(AccumInstanceData, rowV));
+                          reinterpret_cast<void *>(offsetof(AccumInstanceData, rowV)));
     glVertexAttribDivisor(2, 1);
     glEnableVertexAttribArray(3);
     glVertexAttribPointer(3, 4, GL_FLOAT, GL_FALSE, sizeof(AccumInstanceData),
-                          static_cast<const char *>(nullptr) + offsetof(AccumInstanceData, worldXOffset));
+                          reinterpret_cast<void *>(offsetof(AccumInstanceData, worldXOffset)));
     glVertexAttribDivisor(3, 1);
 
     glBindVertexArray(0);

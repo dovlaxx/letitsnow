@@ -30,7 +30,7 @@ private:
     void stopCapture();
 
     bool m_active = false;
-    bool m_loggedError = false;
+    [[maybe_unused]] bool m_loggedError = false;
     std::atomic<float> m_sensitivity{1.0f};
     std::atomic<float> m_level{0.0f};
     std::atomic<float> m_bass{0.0f};
@@ -42,6 +42,6 @@ private:
     float m_envLevel = 0.0f;
     float m_envBass = 0.0f;
 
-    pw_thread_loop *m_loop = nullptr;
-    pw_stream *m_stream = nullptr;
+    [[maybe_unused]] pw_thread_loop *m_loop = nullptr;
+    [[maybe_unused]] pw_stream *m_stream = nullptr;
 };

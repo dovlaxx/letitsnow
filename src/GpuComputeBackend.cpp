@@ -76,7 +76,7 @@ bool GpuComputeBackend::initialize(GLuint quadVbo)
 
         glEnableVertexAttribArray(2);
         glVertexAttribPointer(2, 4, GL_FLOAT, GL_FALSE, sizeof(SnowInstanceData),
-                              static_cast<const char *>(nullptr) + offsetof(SnowInstanceData, alpha));
+                              reinterpret_cast<void *>(offsetof(SnowInstanceData, alpha)));
         glVertexAttribDivisor(2, 1);
     }
     glBindVertexArray(0);

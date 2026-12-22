@@ -216,7 +216,7 @@ bool SnowballArmController::pointerPress(float x, float y, float viewWidth, floa
     return true;
 }
 
-bool SnowballArmController::pointerMove(float x, float y)
+bool SnowballArmController::pointerMove(float /*x*/, float /*y*/)
 {
     if (!acceptsInput() || !m_pressed) {
         return false;
