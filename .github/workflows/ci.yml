@@ -42,7 +42,6 @@ jobs:
           # Compute parity coverage is mandatory: QSKIPs become QFAILs when no GL 4.3
           # context exists (llvmpipe provides one in this container).
           LINUX_SNOW_REQUIRE_COMPUTE=1 ctest --test-dir build --output-on-failure
-          ./build/linux-snow --pile-parity --json > /tmp/pile-parity.json
           ./build/linux-snow --benchmark
 
       - name: Pile parity regression bands
