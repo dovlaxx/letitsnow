@@ -101,7 +101,6 @@ public:
     void setDocksGlobal(const QVector<QRectF> &docks);
     void setSleighFlight(const SleighFlightSpec &flight);
     void clearAccumulation();
-    void syncAccumulationForSave();
     void reloadTextures();
     void setSnowballArmed(bool armed);
     // Multi-monitor catcher targeting: only the overlay whose screen contains the pointer

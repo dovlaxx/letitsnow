@@ -26,16 +26,6 @@ void SettingsDialog::buildPilingIciclesPage(QVBoxLayout *catPilingIcicles)
         [](SnowConfig &c) { c.accumulationGain = SnowConfig{}.accumulationGain; },
         false, true);
 
-    addSwitchRow(1, pilingCard,
-                 QStringLiteral("Remember snow between restarts"),
-                 QStringLiteral("Restore accumulated snow when Linux Snow starts again"),
-                 QStringLiteral("Saves accumulated snow and snowpiles to disk when Linux Snow exits or periodically, and restores them on the next start."),
-                 QStringLiteral("persist accumulation save restore restart snow state"),
-                 &m_persistAccumulationCheck,
-                 [](const SnowConfig &c, const SnowConfig &d) { return c.persistAccumulation != d.persistAccumulation; },
-                 [](SnowConfig &c) { c.persistAccumulation = SnowConfig{}.persistAccumulation; },
-                 false, true);
-
     m_windowSnowRow = addSwitchRow(
         1, pilingCard,
         QStringLiteral("Window snow"),

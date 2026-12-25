@@ -81,11 +81,6 @@ TrayController::TrayController(QObject *parent)
     QAction *clearAction = m_menu->addAction(QStringLiteral("Clear Accumulated Snow"));
     connect(clearAction, &QAction::triggered, this, &TrayController::clearSnowRequested);
 
-    QAction *clearSavedAction = m_menu->addAction(QStringLiteral("Clear Saved Snow"));
-    clearSavedAction->setToolTip(
-        QStringLiteral("Clear live snow and delete saved snow so old piles do not return on restart"));
-    connect(clearSavedAction, &QAction::triggered, this, &TrayController::clearSavedSnowRequested);
-
     QAction *reindeerAction = m_menu->addAction(QStringLiteral("Fly Reindeer Now"));
     connect(reindeerAction, &QAction::triggered, this, &TrayController::triggerReindeerRequested);
 

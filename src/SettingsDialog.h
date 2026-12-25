@@ -311,7 +311,6 @@ private:
     QLabel *m_accumulationGainLabel = nullptr;
     QSlider *m_windowPileHeightLimitSlider = nullptr;
     QLabel *m_windowPileHeightLimitLabel = nullptr;
-    QCheckBox *m_persistAccumulationCheck = nullptr;
 
     QSlider *m_taskbarOffsetSlider = nullptr;
     QLabel *m_taskbarOffsetLabel = nullptr;

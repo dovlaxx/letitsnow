@@ -70,7 +70,6 @@ private Q_SLOTS:
     void onPaletteChanged();
     void onOpenSettings();
     void onClearSnow();
-    void onClearSavedSnow();
     void onTriggerReindeer();
     void onTriggerGust();
     void onPresetRequested(const QString &name);
@@ -119,9 +118,6 @@ private:
     bool isClassDimmed(const QString &resourceClass) const;
     void rebuildDimmedRegexCache();
     void updateActiveWindowDimming();
-    void restorePersistedAccumulationForOverlay(OverlayWindow *overlay);
-    void savePersistedAccumulation();
-    QJsonObject persistedStateForOverlay(const OverlayWindow *overlay) const;
     QRectF virtualDesktopBounds() const;
     QString formatAssetsStatus() const;
     QString formatPowerStatus() const;
@@ -180,10 +176,6 @@ private:
     QElapsedTimer m_lastSelfSaveTimer;
     QTimer m_configSaveTimer;
     bool m_configSaveFailedNotified = false;
-    QTimer m_accumulationSaveTimer;
-    QJsonObject m_persistedStateCache;
-    bool m_persistedStateLoaded = false;
-    QSet<const OverlayWindow *> m_persistenceRestoreAttempted;
     bool m_dynamicallyLoadedKWinScript = false;
     int m_loadedKWinScriptId = -1;
     QString m_runtimeKWinScriptPath;

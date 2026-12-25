@@ -197,11 +197,7 @@ public:
     void setWindowsGlobal(const QVector<WindowSurfaceInfo> &windows);
     void setDocksGlobal(const QVector<QRectF> &docks);
     void clearAccumulation();
-    // Persistence: snapshot/restore per-surface accumulation and live clumps. The import
-    // matches stored windows by id first, then by localY+width within 2 px, clamps restored
-    // heights to the active limits and skips surfaces whose window no longer exists.
-    QJsonObject exportAccumulationState() const;
-    int importAccumulationState(const QJsonObject &state, const SnowConfig &cfg);
+    static void resampleHeights(const std::vector<float> &src, std::vector<float> &dst);
     void triggerGust();
     void spawnDecorPuff(float x, float y, float width, int count);
     bool findHoveredGiftRect(float giftScale, QRectF &outBoxRect, int *outGiftIndex = nullptr) const;
@@ -384,6 +380,16 @@ private:
         std::vector<float> heights;
     };
 
+    struct HiddenWindowSnow {
+        QString id;
+        float width = 0.0f;
+        float unclippedWidth = 0.0f;
+        int clipBinOffset = 0;
+        float icicleGrowth = 0.0f;
+        std::vector<float> heights;
+    };
+    static constexpr size_t kMaxHiddenWindowCache = 64;
+
     int maxParticlePoolCount() const;
     float effectiveWindowPileHeightLimit() const;
     float surfacePileLimit(const AccumSurface &surf) const;
@@ -507,7 +513,7 @@ private:
     float m_giftSparkleAccum = 0.0f;
     float m_landedGiftSparkleAccum = 0.0f;
     float m_relaxDtAccum = 0.0f;
-    float m_gustCooldown = 14.0f;
+    float m_gustCooldown = 38.0f;
     float m_gustTimer = 0.0f;
     float m_gustDuration = 4.2f;
     float m_gustDir = 1.0f;
@@ -541,9 +547,11 @@ private:
 
     // Surfaces[0] is always the screen bottom; [1..N] are visible windows
     std::vector<AccumSurface> m_surfaces;
+    std::vector<HiddenWindowSnow> m_hiddenWindowCache;
     std::vector<PrevSurfState> m_prevSurfacesScratch;
     std::vector<float> m_savedCursorHeightsScratch;
     std::vector<ExposedSpan> m_occlusionScratch;
     std::vector<float> m_visScratch;
+    std::vector<float> m_relaxScratch;
     std::vector<int> m_avalancheBinsScratch;
 };

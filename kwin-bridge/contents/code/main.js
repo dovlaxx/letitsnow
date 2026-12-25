@@ -132,7 +132,7 @@ function sendCursorNow() {
     const dx = Math.abs(pos.x - lastCursorX);
     const dy = Math.abs(pos.y - lastCursorY);
     const now = Date.now();
-    if (dx < 1.0 && dy < 1.0 && (now - lastCursorSentMs) < 120) {
+    if (dx < 0.4 && dy < 0.4 && (now - lastCursorSentMs) < 40) {
         return;
     }
     lastCursorX = pos.x;
@@ -550,6 +550,8 @@ safeConnect(workspace.windowAdded, function (w) {
     attachWindow(w);
     if (trackedWindows.has(w)) {
         scheduleWindowsSync(true);
+    } else if (isOwnOverlayWindow(w)) {
+        forceResync();
     }
 });
 safeConnect(workspace.windowRemoved, detachWindow);

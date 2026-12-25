@@ -299,7 +299,7 @@ void main()
                         float visibleWeightSum = 0.0;
                         for (int k = 0; k < 5; ++k) {
                             int nb = bin + (k - 2);
-                            float w = (k == 0 || k == 4) ? 0.10 : ((k == 1 || k == 3) ? 0.22 : 0.36);
+                            float w = (k == 0 || k == 4) ? 0.14 : ((k == 1 || k == 3) ? 0.22 : 0.28);
                             if (nb >= 0 && nb < bins && surfaceVis[base + nb] > 0.5) {
                                 visibleWeightSum += w;
                             }
@@ -317,7 +317,7 @@ void main()
                             int fixedSum = 0;
                             for (int k = 0; k < 5; ++k) {
                                 int nb = bin + (k - 2);
-                                float w = (k == 0 || k == 4) ? 0.10 : ((k == 1 || k == 3) ? 0.22 : 0.36);
+                                float w = (k == 0 || k == 4) ? 0.14 : ((k == 1 || k == 3) ? 0.22 : 0.28);
                                 if (nb >= 0 && nb < bins && surfaceVis[base + nb] > 0.5) {
                                     fixedShares[k] = int(round(invVisible * w));
                                     fixedSum += fixedShares[k];
@@ -375,7 +375,7 @@ void main()
                         int fixedSum = 0;
                         for (int k = 0; k < 5; ++k) {
                             int nb = bin + (k - 2);
-                            float w = (k == 0 || k == 4) ? 0.10 : ((k == 1 || k == 3) ? 0.22 : 0.36);
+                            float w = (k == 0 || k == 4) ? 0.14 : ((k == 1 || k == 3) ? 0.22 : 0.28);
                             float share = gain * w;
                             if (nb >= 0 && nb < bins && surfaceVis[base + nb] > 0.5) {
                                 fixedShares[k] = int(round(share));

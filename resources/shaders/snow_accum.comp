@@ -95,9 +95,9 @@ void emitSlideEvent(int row, int bin, float massPx)
     }
 }
 
-const float kShoveMinSpeed = 90.0;
-const float kShoveMinMotionStrength = 0.04;
-const float kShoveRatePerPx = 0.04;
+const float kShoveMinSpeed = 6.0;
+const float kShoveMinMotionStrength = 0.003;
+const float kShoveRatePerPx = 0.045;
 const float kShoveMaxRate = 0.75;
 const int kShoveHalfWidthBins = 20; // 40 px at uBinWidth == 2
 const float kShoveMinHeight = 0.05;
@@ -313,12 +313,12 @@ void main()
                     for (int nbk = -2; nbk <= 2; ++nbk) {
                         int nb = uExtraDeposits[k].x + nbk;
                         if (nb >= 0 && nb < bins && surfaceVis[row * uMaxBins + nb] > 0.5) {
-                            float w = (nbk == 0) ? 0.36 : ((abs(nbk) == 1) ? 0.22 : 0.10);
+                            float w = (nbk == 0) ? 0.28 : ((abs(nbk) == 1) ? 0.22 : 0.14);
                             visibleWeightSum += w;
                         }
                     }
                     if (visibleWeightSum > 1e-4) {
-                        float w = (dist == 0) ? 0.36 : ((dist == 1) ? 0.22 : 0.10);
+                        float w = (dist == 0) ? 0.28 : ((dist == 1) ? 0.22 : 0.14);
                         depPx += float(uExtraDeposits[k].y) * 0.001 * w / visibleWeightSum;
                     }
                 }
@@ -336,12 +336,12 @@ void main()
                     for (int nbk = -2; nbk <= 2; ++nbk) {
                         int nb = uExtraRowDeposits[k].y + nbk;
                         if (nb >= 0 && nb < bins && surfaceVis[row * uMaxBins + nb] > 0.5) {
-                            float w = (nbk == 0) ? 0.36 : ((abs(nbk) == 1) ? 0.22 : 0.10);
+                            float w = (nbk == 0) ? 0.28 : ((abs(nbk) == 1) ? 0.22 : 0.14);
                             visibleWeightSum += w;
                         }
                     }
                     if (visibleWeightSum > 1e-4) {
-                        float w = (dist == 0) ? 0.36 : ((dist == 1) ? 0.22 : 0.10);
+                        float w = (dist == 0) ? 0.28 : ((dist == 1) ? 0.22 : 0.14);
                         depPx += float(uExtraRowDeposits[k].z) * 0.001 * w / visibleWeightSum;
                     }
                 }
@@ -357,7 +357,7 @@ void main()
             // Wind-driven snowdrift erosion along the surface (amplified across all surfaces during gusts)
             float wind = s_rowWind;
             bool gustActive = (uGustFactor > 0.08);
-            float gustMult = gustActive ? (1.0 + ((row == 0) ? 2.1 : 4.0) * uGustFactor) : 1.0;
+            float gustMult = gustActive ? (1.0 + ((row == 0) ? 1.3 : 2.0) * uGustFactor) : 1.0;
             float driftGain = gustActive ? 0.0068 : 0.0045;
             float driftRate = clamp(abs(wind) * driftGain * gustMult * uDt, 0.0, 0.36);
             float minDriftH = gustActive ? 0.15 : 0.60;
@@ -483,7 +483,7 @@ void main()
                 float speedX = abs(uCursorVel.x);
                 if (speedX >= kShoveMinSpeed) {
                     float sweepPx = speedX * uDt;
-                    float shoveRate = clamp(sweepPx * kShoveRatePerPx * uCursorShoveForce,
+                    float shoveRate = clamp((sweepPx * kShoveRatePerPx + 0.6 * uDt) * uCursorShoveForce,
                                             0.0, kShoveMaxRate);
                     int cBin = int(floor((uCursorPos.x - surf.rect.x) / uBinWidth));
                     int rel = bin - cBin;
@@ -515,18 +515,35 @@ void main()
             float hLeft = (bin > 0) ? surfaceData[idx - 1].y : hCenter;
             float hRight = (bin + 1 < bins) ? surfaceData[idx + 1].y : hCenter;
 
-            const float maxSlope = 0.52;
-            float relaxRate = clamp(12.5 * uDt, 0.0, 0.24);
+            const float maxSlope = 0.42;
+            float relaxRate = clamp(12.5 * uDt, 0.0, 0.20);
+            float smoothRate = clamp(0.85 * uDt, 0.0, 0.03);
+            int smoothMinBin = (isWindow && bins >= 14) ? 6 : 0;
+            int smoothMaxBin = (isWindow && bins >= 14) ? (bins - 7) : (bins - 1);
             float delta = 0.0;
-            if (hLeft - hCenter > maxSlope) {
-                delta += (hLeft - hCenter - maxSlope) * relaxRate;
-            } else if (hCenter - hLeft > maxSlope) {
-                delta -= (hCenter - hLeft - maxSlope) * relaxRate;
-            }
-            if (hRight - hCenter > maxSlope) {
-                delta += (hRight - hCenter - maxSlope) * relaxRate;
-            } else if (hCenter - hRight > maxSlope) {
-                delta -= (hCenter - hRight - maxSlope) * relaxRate;
+            if (vis > 0.5) {
+                if (bin > 0 && surfaceVis[idx - 1] > 0.5) {
+                    float diffL = hLeft - hCenter;
+                    if (diffL > maxSlope) {
+                        delta += (diffL - maxSlope) * relaxRate;
+                    } else if (-diffL > maxSlope) {
+                        delta -= (-diffL - maxSlope) * relaxRate;
+                    }
+                    if (bin > smoothMinBin && bin <= smoothMaxBin) {
+                        delta += diffL * smoothRate;
+                    }
+                }
+                if (bin + 1 < bins && surfaceVis[idx + 1] > 0.5) {
+                    float diffR = hRight - hCenter;
+                    if (diffR > maxSlope) {
+                        delta += (diffR - maxSlope) * relaxRate;
+                    } else if (-diffR > maxSlope) {
+                        delta -= (-diffR - maxSlope) * relaxRate;
+                    }
+                    if (bin >= smoothMinBin && bin < smoothMaxBin) {
+                        delta += diffR * smoothRate;
+                    }
+                }
             }
 
             float rawFinal = hCenter + delta + shoveDelta;
@@ -544,7 +561,7 @@ void main()
             // Strong gust blow-off from open windows down to taskbar (row 0)
             if (isWindow && uGustFactor > 0.45 && finalH > 0.45 && vis > 0.5) {
                 float blowOffScale = 1.0 - clamp(uWindowGustRetention, 0.0, 1.0);
-                float blowOffRate = clamp(0.27 * uGustFactor * uWindStrength * uDt, 0.0, 0.06) * blowOffScale;
+                float blowOffRate = clamp(0.15 * uGustFactor * uWindStrength * uDt, 0.0, 0.04) * blowOffScale;
                 float loss = finalH * blowOffRate;
                 finalH -= loss;
                 GpuSurface bottomSurf = surfaces[0];

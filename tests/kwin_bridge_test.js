@@ -766,3 +766,27 @@ test('(j) missing registerShortcut logs once and bridge still streams', () => {
     const cursorCalls = callsByMethod(env, 'updateCursorPos');
     assert.ok(cursorCalls.length >= 1);
 });
+
+test('(k) adding own overlay window forces immediate window resync', () => {
+    const env = createEnv();
+    env.makeOutput({ name: 'A', geometry: { x: 0, y: 0, width: 1920, height: 1080 } });
+    const normal = env.makeWindow({
+        resourceClass: 'konsole',
+        internalId: 'win-1',
+        frameGeometry: { x: 100, y: 100, width: 800, height: 600 }
+    });
+    env.workspace.activeWindow = normal;
+    env.load();
+
+    env.resetCalls();
+    const overlay = env.makeWindow({
+        resourceClass: 'linux-snow',
+        internalId: 'own-overlay',
+        frameGeometry: { x: 0, y: 0, width: 1920, height: 1080 }
+    });
+    env.workspace.windowAdded.emit(overlay);
+
+    const compactCalls = callsByMethod(env, 'updateWindowsCompact');
+    assert.equal(compactCalls.length, 1);
+    assert.match(compactCalls[0][4], /win-1/);
+});

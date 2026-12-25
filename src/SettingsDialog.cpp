@@ -1499,7 +1499,6 @@ void SettingsDialog::syncWidgetsFromConfig()
     } else {
         m_windowPileHeightLimitLabel->setText(QStringLiteral("Follow Max Depth"));
     }
-    m_persistAccumulationCheck->setChecked(m_config.persistAccumulation);
 
     const bool pilingActive = m_config.accumulationHeightLimit > 0.5f;
     m_windowSnowCheck->setChecked(m_config.windowSnowEnabled);
@@ -1977,7 +1976,6 @@ void SettingsDialog::emitUpdatedConfig(bool immediate)
     m_config.accumulationHeightLimit = static_cast<float>(m_accumLimitSlider->value());
     m_config.accumulationGain = static_cast<float>(m_accumulationGainSlider->value()) / 100.0f;
     m_config.windowPileHeightLimit = static_cast<float>(m_windowPileHeightLimitSlider->value());
-    m_config.persistAccumulation = m_persistAccumulationCheck->isChecked();
     m_config.autoDetectTaskbar = m_autoTaskbarCheck->isChecked();
     m_config.taskbarOffset = m_taskbarOffsetSlider->value();
     m_config.meltRate = static_cast<float>(m_meltRateSlider->value()) / 1000.0f;

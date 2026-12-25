@@ -63,15 +63,11 @@ Boxes are only ticked for checks actually observed; the evidence is quoted.
   `OpenGL initialized: ... GL 4.6 Compute GPU Sim` + `Compute shader verified: ...` and telemetry stayed
   `comp 1` at ~60 fps (sandbox) / ~144 fps (isolated real-session run).
 
-## Persistence
+## Session Window Snow Restore
 
-- [x] **Periodic 5-minute save** — `<XDG_STATE_HOME>/linux-snow/accumulation.json` written ~5 min after launch
-  (sandbox: 18,917 B, 17:30; isolated real-session run: 23,889 B, 17:16:09).
-- [x] **Clean-exit save** — `./build/linux-snow --quit` → rc 0, state written; sandbox panel-44 run:
-  `__bottom__` sum 4699.57 px, max 8.18 px; isolated real-session run: 3 surfaces, 5974.55 px total,
-  960 non-zero bins, max 13.15 px.
-- [x] **Restore on relaunch** — log: `Restored accumulated snow surfaces: 1 for monitor: "Virtual-0"` (bottom
-  surface; window surfaces skipped when those windows no longer matched).
+- Cross-restart `accumulation.json` disk persistence and `Clear Saved Snow` were replaced with in-session
+  minimized-window snow caching (`SnowSimulation::m_hiddenWindowCache` / `GpuComputeBackend::m_hiddenGpuRows`),
+  covered by `TestLinuxSnow::testMinimizedWindowRestoresSnow` and `TestAppController::testNoAccumulationFileWrittenOnStartOrExit`.
 
 ## Taskbar auto-detect (`autoDetectTaskbar=true`, sandbox panel)
 
@@ -112,14 +108,9 @@ Boxes are only ticked for checks actually observed; the evidence is quoted.
   released. Defaults confirmed in config: `activeWindowDimmingEnabled=true`,
   `dimmedOverlayBrightness=0.55`, `dimmedAppClasses` includes `konsole` and `code`.
 
-## Clear Saved Snow (tray action)
+## Clear Accumulated Snow (tray action)
 
-- [x] **Tray → Clear Saved Snow** — triggered through the app's StatusNotifierItem DBusMenu
-  (`com.canonical.dbusmenu.Event` on item id 4, label `Clear Saved Snow`, on the SNI connection):
-  - sandbox `accumulation.json` removed immediately (state dir empty right after the event);
-  - live drift cleared: bright pixels in the 20 px band above the panel dropped 10,503 → 1,671 on the next
-    capture; the following clean-exit save had `__bottom__` sum 353 px (max 1.81 px, i.e. only the fresh
-    seconds of snowfall since the clear) instead of ~4,800 px.
+- [x] **Tray → Clear Accumulated Snow** — clears live snow and resets any cached minimized-window snow.
 
 ## Release media (headless sandbox recapture)
 

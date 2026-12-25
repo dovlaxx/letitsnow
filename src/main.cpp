@@ -494,21 +494,18 @@ int main(int argc, char *argv[])
             }
             return static_cast<int>(CliValidation::ExitCode::Success);
         }
-        bool forwardedAny = false;
         if (parser.isSet(opts.paused)) {
             const int code = forwardOrFail(QStringLiteral("setPaused"), {true},
                                            QStringLiteral("--paused"), nullptr);
             if (code != 0) {
                 return code;
             }
-            forwardedAny = true;
         } else if (parser.isSet(opts.toggle)) {
             const int code = forwardOrFail(QStringLiteral("togglePause"), {},
                                            QStringLiteral("--toggle"), nullptr);
             if (code != 0) {
                 return code;
             }
-            forwardedAny = true;
         }
         if (parser.isSet(opts.clear)) {
             const int code = forwardOrFail(QStringLiteral("clearSnow"), {},
@@ -516,7 +513,6 @@ int main(int argc, char *argv[])
             if (code != 0) {
                 return code;
             }
-            forwardedAny = true;
         }
         if (parser.isSet(opts.reindeer)) {
             const int code = forwardOrFail(QStringLiteral("triggerReindeer"), {},
@@ -524,7 +520,6 @@ int main(int argc, char *argv[])
             if (code != 0) {
                 return code;
             }
-            forwardedAny = true;
         }
         if (parser.isSet(opts.gust)) {
             const int code = forwardOrFail(QStringLiteral("triggerGust"), {},
@@ -532,7 +527,6 @@ int main(int argc, char *argv[])
             if (code != 0) {
                 return code;
             }
-            forwardedAny = true;
         }
         if (parser.isSet(opts.preset)) {
             const QString presetName = parser.value(opts.preset);
@@ -557,14 +551,10 @@ int main(int argc, char *argv[])
                 err.flush();
                 return static_cast<int>(CliValidation::ExitCode::UsageError);
             }
-            forwardedAny = true;
         }
-        if (parser.isSet(opts.settings) || !forwardedAny) {
+        if (parser.isSet(opts.settings)) {
             const int code = forwardOrFail(
-                QStringLiteral("openSettings"), {},
-                parser.isSet(opts.settings) ? QStringLiteral("--settings")
-                                            : QStringLiteral("openSettings"),
-                nullptr);
+                QStringLiteral("openSettings"), {}, QStringLiteral("--settings"), nullptr);
             if (code != 0) {
                 return code;
             }

@@ -113,7 +113,7 @@ Live configuration runs inside a Qt6 Breeze-styled dialog (`src/SettingsDialog.c
 - **Procedural GLSL asset set:** 13 embedded shaders (`resources/shaders/`) cover flakes, heightmap drifts, hanging icicles, edge string lights, corner pine tree, snowman, frost corners, gifts, and sleigh silhouettes. Transparent PNG overrides in `assets/` or `~/.config/linux-snow/assets/` replace individual sprites without recompiling.
 - **KWin 6 bridge lifecycle:** Loads the persistent `linux-snow-bridge` package when installed, or falls back automatically to writing the embedded `:/kwin-bridge/main.js` into `<cache>/linux-snow/kwin-bridge/main.js` and registering it as `linux-snow-runtime` via `org.kde.kwin.Scripting`. Clean exit unloads the runtime script and deletes cached files; a `QDBusServiceWatcher` re-registers after KWin restarts.
 - **Adaptive Quality (`src/AdaptiveQuality.h`):** Disabled by default. Evaluates measured CPU/GPU work cost against the frame budget using a `1.05x` over-budget / `0.85x` headroom deadband (`1.0 s` step-down, `5.0 s` step-up, `12.0 s` post-step-up cooldown dwell), and pauses whenever idle throttling is active.
-- **Persistence & desktop sync:** Saves snow heightmaps, parked slide buffers, and live clumps atomically to `$XDG_STATE_HOME/linux-snow/accumulation.json` (fallback `~/.local/state/linux-snow/accumulation.json`) every 5 minutes and on clean exit. Syncs brightness with KDE Night Light, follows Plasma or custom accent colors, throttles on battery (`UPower` / `PowerProfiles`), pauses per monitor over fullscreen windows (≥50% output area), and pauses globally for `GameMode` or excluded window classes (`mpv, vlc, kodi, steam_app_*`).
+- **Window snow restore & desktop sync:** Preserves accumulated snow and icicles on minimized/hidden windows within the active session (automatically resampled if resized while minimized) and clears them on `Clear Accumulated Snow`. Syncs brightness with KDE Night Light, follows Plasma or custom accent colors, throttles on battery (`UPower` / `PowerProfiles`), pauses per monitor over fullscreen windows (≥50% output area), and pauses globally for `GameMode` or excluded window classes (`mpv, vlc, kodi, steam_app_*`).
 
 ---
 
@@ -269,7 +269,7 @@ id	class	x	y	w	h	stack	active	titlebarMask	fullscreen
 <details>
 <summary>Config v14 Keys and Seasonal Schedule</summary>
 
-`configVersion` is `14`. Older configs migrate cleanly with neutral defaults (`accumulationGain 1.0`, `autoGustStrength 1.0`, `autoGustCooldownSec 45`, `autoGustDurationSec 4.2`, `windowPileHeightLimit 18`, `tintDecorWithAccent false` keeping classic red snowman decor); `persistAccumulation` defaults to `true`. v1.2.0 ships retuned defaults: `flakeDensity 750`, `autoGustCooldownSec 45`, `windowPileHeightLimit 18`, `windowMeltScale 0.65`, `cornerFrostOpacity 0.12`, `reindeerIntervalSec 105`, `autoDetectTaskbar true`, and `activeWindowDimmingEnabled true` at `dimmedOverlayBrightness 0.55`; `cursorMeltEnabled` and `tintDecorWithAccent` stay opt-in (`false`). Built-in presets preserve all Config v14 and seasonal schedule fields; custom presets overlay only the keys present in the file.
+`configVersion` is `14`. Older configs migrate cleanly with neutral defaults (`accumulationGain 1.0`, `autoGustStrength 1.0`, `autoGustCooldownSec 45`, `autoGustDurationSec 4.2`, `windowPileHeightLimit 18`, `tintDecorWithAccent false` keeping classic red snowman decor). v1.2.0 ships retuned defaults: `flakeDensity 750`, `autoGustCooldownSec 45`, `windowPileHeightLimit 18`, `windowMeltScale 0.65`, `cornerFrostOpacity 0.12`, `reindeerIntervalSec 105`, `autoDetectTaskbar true`, and `activeWindowDimmingEnabled true` at `dimmedOverlayBrightness 0.55`; `cursorMeltEnabled` and `tintDecorWithAccent` stay opt-in (`false`). Built-in presets preserve all Config v14 and seasonal schedule fields; custom presets overlay only the keys present in the file.
 
 | Section | JSON key | Default | Range / values |
 |---|---|---|---|
@@ -296,7 +296,6 @@ id	class	x	y	w	h	stack	active	titlebarMask	fullscreen
 | Mouse | `cursorMeltEnabled` | `false` | bool (mutually exclusive with `cursorShoveEnabled`) |
 | Piling | `accumulationHeightLimit` | `24` | `0–120` px |
 | Piling | `accumulationGain` | `1.0` | `0.35–2.50` |
-| Piling | `persistAccumulation` | `true` | bool |
 | Piling | `taskbarOffset` | `44` | `0–200` px |
 | Piling | `autoDetectTaskbar` | `true` | bool (snap to non-44 px KWin panels) |
 | Piling | `meltRate` | `0.012` | `0.0–10.0` px/s |

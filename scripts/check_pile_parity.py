@@ -4,9 +4,10 @@
 Reads the JSON from `--json PATH` or from stdin (default / "-") and exits
 non-zero if any scenario median lands outside its band.
 
-Bands are re-centered on the Config v14 shipped defaults (flakeDensity 750,
-windowMeltScale 0.65, autoGustCooldownSec 45): measured at t=120 s
-default 6.204/4.834, quiescent 6.495/6.282, ratio 0.967.
+Bands are re-centered on the Config v14 shipped defaults with rounded drift
+relaxation and calmer gusts (flakeDensity 750, windowMeltScale 0.65,
+autoGustCooldownSec 45): measured at t=120 s default 6.601/5.343,
+quiescent 7.239/6.544, ratio 0.904.
 """
 
 import argparse
@@ -17,10 +18,10 @@ T_CHECK_SEC = 120.0
 
 # (metric, low, high)
 BANDS = (
-    ("default.bottom_med", 5.75, 6.65),
-    ("default.window_med", 4.4, 5.3),
-    ("quiescent.bottom_med", 6.05, 6.95),
-    ("quiescent.window_med", 5.85, 6.75),
+    ("default.bottom_med", 6.15, 7.05),
+    ("default.window_med", 4.85, 5.80),
+    ("quiescent.bottom_med", 6.75, 7.70),
+    ("quiescent.window_med", 6.05, 7.00),
 )
 RATIO_NAME = "quiescent.ratio(window_med/bottom_med)"
 RATIO_LOW = 0.85

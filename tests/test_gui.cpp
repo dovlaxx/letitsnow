@@ -1717,13 +1717,6 @@ void TestLinuxSnowGui::testConfigV13SettingsRows()
         QVERIFY2(reset != nullptr, qPrintable(spec.title));
         QVERIFY2(reset->isHidden(), qPrintable(QStringLiteral("Reset visible at defaults: ") + spec.title));
     }
-    QFrame *persistRow = rowFor(QStringLiteral("Remember snow between restarts"));
-    QCheckBox *persistSwitch = findSwitchInRow(persistRow);
-    QVERIFY(persistSwitch != nullptr);
-    QVERIFY(persistSwitch->isChecked());
-    QVERIFY(findResetButtonInRow(persistRow) != nullptr);
-    QVERIFY(findResetButtonInRow(persistRow)->isHidden());
-
     auto valueLabelFor = [&](const QString &title) -> QLabel * {
         QFrame *row = rowFor(title);
         QList<QLabel *> labels = row->findChildren<QLabel *>(QStringLiteral("valuePill"));
@@ -1741,7 +1734,6 @@ void TestLinuxSnowGui::testConfigV13SettingsRows()
     SnowConfig modified = defaults;
     modified.accumulationGain = 1.75f;
     modified.windowPileHeightLimit = 22.0f;
-    modified.persistAccumulation = false;
     modified.autoGustStrength = 1.5f;
     modified.autoGustCooldownSec = 60.0f;
     modified.autoGustDurationSec = 3.5f;
@@ -1752,13 +1744,11 @@ void TestLinuxSnowGui::testConfigV13SettingsRows()
     QCOMPARE(sliderFor(QStringLiteral("Gust cooldown"))->value(), 60);
     QCOMPARE(sliderFor(QStringLiteral("Gust duration"))->value(), 35);
     QCOMPARE(valueLabelFor(QStringLiteral("Window pile limit"))->text(), QStringLiteral("22 px"));
-    QVERIFY(!findSwitchInRow(persistRow)->isChecked());
     for (const QString &title : {QStringLiteral("Snow pile amount"),
                                  QStringLiteral("Window pile limit"),
                                  QStringLiteral("Gust strength"),
                                  QStringLiteral("Gust cooldown"),
-                                 QStringLiteral("Gust duration"),
-                                 QStringLiteral("Remember snow between restarts")}) {
+                                 QStringLiteral("Gust duration")}) {
         QToolButton *reset = findResetButtonInRow(rowFor(title));
         QVERIFY2(reset != nullptr && !reset->isHidden(),
                  qPrintable(QStringLiteral("Reset hidden while modified: ") + title));
@@ -1798,19 +1788,6 @@ void TestLinuxSnowGui::testConfigV13SettingsRows()
     emitted = spy.takeFirst().at(0).value<SnowConfig>();
     QVERIFY(std::abs(emitted.autoGustDurationSec - 3.5f) < 1e-4f);
 
-    dialog.setConfig(defaults);
-    spy.clear();
-    QCheckBox *persist = findSwitchInRow(rowFor(QStringLiteral("Remember snow between restarts")));
-    QVERIFY(persist != nullptr);
-    persist->setChecked(false);
-    QCOMPARE(spy.count(), 1);
-    emitted = spy.takeFirst().at(0).value<SnowConfig>();
-    QCOMPARE(emitted.persistAccumulation, false);
-    dialog.setConfig(modified);
-    QVERIFY(!findSwitchInRow(rowFor(QStringLiteral("Remember snow between restarts")))->isChecked());
-    dialog.setConfig(defaults);
-    QVERIFY(findSwitchInRow(rowFor(QStringLiteral("Remember snow between restarts")))->isChecked());
-
     // Enable gating: auto-gust rows follow autoGustsEnabled; window pile limit follows window snow.
     SnowConfig gustsOff = defaults;
     gustsOff.autoGustsEnabled = false;
@@ -1831,8 +1808,6 @@ void TestLinuxSnowGui::testConfigV13SettingsRows()
     const std::vector<std::pair<QString, FieldReset>> resetSpecs = {
         {QStringLiteral("Snow pile amount"), [](SnowConfig &c) { c.accumulationGain = 1.0f; }},
         {QStringLiteral("Window pile limit"), [](SnowConfig &c) { c.windowPileHeightLimit = 18.0f; }},
-        {QStringLiteral("Remember snow between restarts"),
-         [](SnowConfig &c) { c.persistAccumulation = true; }},
         {QStringLiteral("Gust strength"), [](SnowConfig &c) { c.autoGustStrength = 1.0f; }},
         {QStringLiteral("Gust cooldown"), [](SnowConfig &c) { c.autoGustCooldownSec = 45.0f; }},
         {QStringLiteral("Gust duration"), [](SnowConfig &c) { c.autoGustDurationSec = 4.2f; }}};

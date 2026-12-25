@@ -45,7 +45,6 @@ struct SnowConfig {
     float accumulationHeightLimit = 24.0f; // Max snow pile height in px (0 - 120)
     float accumulationGain = 1.0f;         // Snow deposit gain multiplier (0.35 - 2.50)
     float windowPileHeightLimit = 18.0f;   // Window pile cap in px (0 = inherit accumulationHeightLimit)
-    bool persistAccumulation = true;       // Restore accumulated snow across restarts
     int taskbarOffset = 44;                // Bottom panel height offset in px (0 - 200)
     bool autoDetectTaskbar = true;         // Optional KWin MaximizeArea panel snap
     float meltRate = 0.012f;               // Equilibrium melt rate in px/s (0.0 - 10.0)

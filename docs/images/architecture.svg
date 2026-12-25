@@ -210,7 +210,7 @@
     </g>
     <g transform="translate(12, 344)">
       <rect width="168" height="36" rx="7" fill="#102438" stroke="#3c6d99" stroke-width="1"/>
-      <text x="84" y="22" text-anchor="middle" class="mono" font-size="9.5" fill="#9bd2fb">accumulation.json (5m)</text>
+      <text x="84" y="22" text-anchor="middle" class="mono" font-size="9.5" fill="#9bd2fb">Minimized-Win Cache</text>
     </g>
   </g>
 

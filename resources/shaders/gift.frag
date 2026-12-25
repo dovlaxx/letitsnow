@@ -374,10 +374,14 @@ void main()
         }
 
         // 2a. Soft Warm Radiant Golden Glow behind the Gift Box (straight-alpha safe)
-        vec2 gp = p - vec2(0.0, 0.05);
+        vec2 gp = p - vec2(0.0, -0.02);
         float rSq = dot(gp, gp);
+        float rLen = sqrt(rSq);
         float pulseGlow = 0.88 + 0.12 * sin(uTime * 3.4 + float(uStyle) * 1.4);
-        float haloFade = smoothstep(1.65, 0.55, sqrt(rSq));
+        // Smoothly taper glow before quad bounds so bottom/side edges never clip sharply.
+        float quadEdgeFade = smoothstep(0.005, 0.08, vUv.x) * smoothstep(0.995, 0.92, vUv.x)
+                           * smoothstep(0.005, 0.08, vUv.y) * smoothstep(0.995, 0.86, vUv.y);
+        float haloFade = smoothstep(1.30, 0.38, rLen) * quadEdgeFade;
         float halo = exp(-rSq * 1.95) * 0.48 * pulseGlow * (1.0 + 0.45 * uHover + 1.25 * uOpenPulse) * haloFade;
 
         // Crisp celebratory 8-ray golden Christmas starburst during uOpenPulse
@@ -390,7 +394,7 @@ void main()
                      + exp(-abs(rp.y) * 16.0) * exp(-abs(rp.x) * 1.6);
             float r2 = (exp(-abs(rp45.x) * 20.0) * exp(-abs(rp45.y) * 2.2)
                      +  exp(-abs(rp45.y) * 20.0) * exp(-abs(rp45.x) * 2.2)) * 0.72;
-            burstRays = clamp(r1 + r2, 0.0, 1.25) * burstEnv * 0.85 * smoothstep(1.65, 0.30, sqrt(rSq));
+            burstRays = clamp(r1 + r2, 0.0, 1.25) * burstEnv * 0.85 * smoothstep(1.35, 0.30, rLen) * quadEdgeFade;
         }
 
         float totalHaloA = clamp(halo * 0.72 + burstRays * 0.78, 0.0, 0.92);

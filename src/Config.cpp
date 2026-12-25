@@ -453,10 +453,8 @@ void applyJsonObjectToConfig(const QJsonObject &obj, SnowConfig &cfg, int defaul
     if (obj.contains("weatherSyncIntervalMin")) cfg.weatherSyncIntervalMin = obj["weatherSyncIntervalMin"].toInt(cfg.weatherSyncIntervalMin);
     if (obj.contains("weatherInfluence")) cfg.weatherInfluence = static_cast<float>(obj["weatherInfluence"].toDouble(cfg.weatherInfluence));
 
-    // Config v13 feature keys (missing keys on older files fall back to defaults; neutral defaults
-    // reproduce prior behavior except persistAccumulation which enables snow persistence).
+    // Config v13 feature keys (missing keys on older files fall back to defaults).
     if (obj.contains("accumulationGain")) cfg.accumulationGain = static_cast<float>(obj["accumulationGain"].toDouble(cfg.accumulationGain));
-    if (obj.contains("persistAccumulation")) cfg.persistAccumulation = obj["persistAccumulation"].toBool(cfg.persistAccumulation);
     if (obj.contains("autoGustStrength")) cfg.autoGustStrength = static_cast<float>(obj["autoGustStrength"].toDouble(cfg.autoGustStrength));
     if (obj.contains("autoGustCooldownSec")) cfg.autoGustCooldownSec = static_cast<float>(obj["autoGustCooldownSec"].toDouble(cfg.autoGustCooldownSec));
     if (obj.contains("autoGustDurationSec")) cfg.autoGustDurationSec = static_cast<float>(obj["autoGustDurationSec"].toDouble(cfg.autoGustDurationSec));
@@ -522,7 +520,6 @@ QJsonObject SnowConfig::toJsonObject() const
     obj["accumulationHeightLimit"] = static_cast<double>(accumulationHeightLimit);
     obj["accumulationGain"] = static_cast<double>(accumulationGain);
     obj["windowPileHeightLimit"] = static_cast<double>(windowPileHeightLimit);
-    obj["persistAccumulation"] = persistAccumulation;
     obj["taskbarOffset"] = taskbarOffset;
     obj["autoDetectTaskbar"] = autoDetectTaskbar;
     obj["meltRate"] = static_cast<double>(meltRate);

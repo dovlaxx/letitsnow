@@ -331,8 +331,70 @@ void GpuComputeBackend::syncSurfaceBuffers(bool forceClearAccum,
     }
 
     const bool canPreserveRows = !sizeChanged && !forceClearAccum;
+    if (!canPreserveRows) {
+        m_hiddenGpuRows.clear();
+    }
     m_prevTrackedRows.swap(m_trackedRows);
     m_trackedRows.assign(static_cast<size_t>(texH), TrackedSurfaceRow{});
+
+    // Cache live GPU heights for windows that vanished (e.g. minimized) before rows are cleared/reused.
+    if (canPreserveRows && m_lastWindowSnowEnabled && curLayoutRev != m_trackedRowsLayoutRev &&
+        m_heightSbo != 0) {
+        for (int pr = 1; pr < prevSurfaceCount; ++pr) {
+            const TrackedSurfaceRow &prev = m_prevTrackedRows[static_cast<size_t>(pr)];
+            if (prev.id.isEmpty() || prev.id == QLatin1String("__cursor__") || prev.bins <= 0) {
+                continue;
+            }
+            bool stillActive = false;
+            for (int r = 1; r < m_surfaceCount; ++r) {
+                if (surfaces[static_cast<size_t>(r)].id == prev.id) {
+                    stillActive = true;
+                    break;
+                }
+            }
+            if (stillActive) {
+                continue;
+            }
+            ensureComputeToBufferUpdateBarrier();
+            const int readBins = std::min(texW, prev.bins);
+            m_clipHeightScratch.resize(static_cast<size_t>(readBins) * 2);
+            const GLintptr srcOff = static_cast<GLintptr>(
+                static_cast<size_t>(pr) * static_cast<size_t>(texW) * 2 * sizeof(float));
+            glBindBuffer(GL_SHADER_STORAGE_BUFFER, m_heightSbo);
+            glGetBufferSubData(GL_SHADER_STORAGE_BUFFER, srcOff,
+                               static_cast<GLsizeiptr>(m_clipHeightScratch.size() * sizeof(float)),
+                               m_clipHeightScratch.data());
+            bool anySnow = false;
+            std::vector<float> cachedHeights(static_cast<size_t>(readBins), 0.0f);
+            for (int b = 0; b < readBins; ++b) {
+                const float h = m_clipHeightScratch[static_cast<size_t>(b) * 2 + 0];
+                cachedHeights[static_cast<size_t>(b)] = h;
+                if (h > 0.01f) {
+                    anySnow = true;
+                }
+            }
+            if (anySnow) {
+                HiddenGpuWindowRow entry;
+                entry.id = prev.id;
+                entry.bins = readBins;
+                entry.clipBinOffset = prev.clipBinOffset;
+                entry.unclippedWidth = prev.unclippedWidth;
+                entry.heights = std::move(cachedHeights);
+                const auto existing = std::find_if(
+                    m_hiddenGpuRows.begin(), m_hiddenGpuRows.end(),
+                    [&prev](const HiddenGpuWindowRow &h) { return h.id == prev.id; });
+                if (existing != m_hiddenGpuRows.end()) {
+                    *existing = std::move(entry);
+                } else {
+                    if (m_hiddenGpuRows.size() >= kMaxHiddenGpuRows) {
+                        m_hiddenGpuRows.erase(m_hiddenGpuRows.begin());
+                    }
+                    m_hiddenGpuRows.push_back(std::move(entry));
+                }
+            }
+        }
+        glBindBuffer(GL_SHADER_STORAGE_BUFFER, 0);
+    }
 
     bool anyRowNeedsBackup = false;
     if (canPreserveRows) {
@@ -547,7 +609,43 @@ void GpuComputeBackend::syncSurfaceBuffers(bool forceClearAccum,
                                          GL_RG, GL_FLOAT, nullptr);
                     m_forceImageStore = true;
 
-                    if (row < m_surfaceCount && surfaces[static_cast<size_t>(row)].hasSnow) {
+                    bool restoredHidden = false;
+                    if (!newRow.id.isEmpty() && m_lastWindowSnowEnabled) {
+                        const auto hidIt = std::find_if(
+                            m_hiddenGpuRows.begin(), m_hiddenGpuRows.end(),
+                            [&newRow](const HiddenGpuWindowRow &h) { return h.id == newRow.id; });
+                        if (hidIt != m_hiddenGpuRows.end() && row < m_surfaceCount) {
+                            const int dstBins = std::min<int>(texW, newRow.bins);
+                            std::vector<float> restored(static_cast<size_t>(dstBins), 0.0f);
+                            if (std::abs(newRow.unclippedWidth - hidIt->unclippedWidth) < 1.0f) {
+                                const int shift = newRow.clipBinOffset - hidIt->clipBinOffset;
+                                const int srcBins = static_cast<int>(hidIt->heights.size());
+                                for (int b = 0; b < dstBins; ++b) {
+                                    const int sb = b + shift;
+                                    if (sb >= 0 && sb < srcBins) {
+                                        restored[static_cast<size_t>(b)] =
+                                            hidIt->heights[static_cast<size_t>(sb)];
+                                    }
+                                }
+                            } else {
+                                SnowSimulation::resampleHeights(hidIt->heights, restored);
+                            }
+                            m_zeroRowHeightsScratch.assign(static_cast<size_t>(texW) * 2, 0.0f);
+                            for (int b = 0; b < dstBins; ++b) {
+                                m_zeroRowHeightsScratch[static_cast<size_t>(b) * 2 + 0] =
+                                    restored[static_cast<size_t>(b)];
+                            }
+                            glBindBuffer(GL_SHADER_STORAGE_BUFFER, m_heightSbo);
+                            glBufferSubData(
+                                GL_SHADER_STORAGE_BUFFER, rowOffsetH,
+                                static_cast<GLsizeiptr>(m_zeroRowHeightsScratch.size() * sizeof(float)),
+                                m_zeroRowHeightsScratch.data());
+                            m_hiddenGpuRows.erase(hidIt);
+                            restoredHidden = true;
+                        }
+                    }
+                    if (!restoredHidden && row < m_surfaceCount &&
+                        surfaces[static_cast<size_t>(row)].hasSnow) {
                         seedRowHeights(row, surfaces[static_cast<size_t>(row)]);
                     }
                 }
@@ -877,6 +975,7 @@ bool GpuComputeBackend::stepAndDraw(float dt,
             m_forceImageStore = true;
         }
         glBindBuffer(GL_SHADER_STORAGE_BUFFER, 0);
+        m_hiddenGpuRows.clear();
     }
     m_lastWindowSnowEnabled = config.windowSnowEnabled;
 

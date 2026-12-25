@@ -46,10 +46,29 @@ void main()
     float worldXOffset = vCornerMeta.x;
     vec2 cornerRadii = vCornerMeta.yz;
 
-    // Sample height & visibility before any non-uniform discard
+    // Sample height & visibility with a 5-tap horizontal filter so bin transitions stay curved
     float sampleU = uOffset + vUv.x * uScale;
-    vec2 hv = texture(uHeightTex, vec2(sampleU, rowV)).rg;
-    float baseH = hv.r * hv.g;
+    vec2 hvCenter = texture(uHeightTex, vec2(sampleU, rowV)).rg;
+    float baseH = 0.0;
+    if (hvCenter.g > 0.01) {
+        float texW = float(max(textureSize(uHeightTex, 0).x, 1));
+        float stepU = 1.0 / texW;
+        float uMin = uOffset;
+        float uMax = uOffset + uScale;
+        const float tapW[5] = float[5](0.12, 0.22, 0.32, 0.22, 0.12);
+        float wSum = 0.0;
+        float hSum = 0.0;
+        for (int i = -2; i <= 2; ++i) {
+            float u = clamp(sampleU + float(i) * stepU, uMin, uMax);
+            vec2 tap = texture(uHeightTex, vec2(u, rowV)).rg;
+            if (tap.g > 0.5) {
+                float w = tapW[i + 2];
+                hSum += tap.r * w;
+                wSum += w;
+            }
+        }
+        baseH = (wSum > 0.01 ? (hSum / wSum) : hvCenter.r) * hvCenter.g;
+    }
 
     float cornerDrop = 0.0;
     float invX = 1.0 - vUv.x;
@@ -82,7 +101,7 @@ void main()
     float n1 = valueNoise1D(worldX * 0.015 + seed);
     float n2 = valueNoise1D(worldX * 0.040 + seed * 1.7);
     float driftWave = 0.55 * n1 + 0.25 * n2;
-    float snowH = max(0.0, baseH + driftWave * min(1.1, baseH * 0.18));
+    float snowH = max(0.0, baseH + driftWave * min(1.5, baseH * 0.20));
 
     // vUv.y == 0 at top of band, 1 at bottom of band; hug rounded window corners gently downward
     float heightAboveBase = (1.0 - vUv.y) * uBandHeight - uBottomPad + cornerDrop * 0.55;

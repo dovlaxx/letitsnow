@@ -1,6 +1,7 @@
 #include "AppController.h"
 #include "Config.h"
 #include "DBusBridge.h"
+#include "GpuComputeBackend.h"
 #include "OverlayWindow.h"
 #include "TrayController.h"
 
@@ -11,10 +12,14 @@
 #include <QFileInfo>
 #include <QGuiApplication>
 #include <QMenu>
+#include <QOffscreenSurface>
+#include <QOpenGLContext>
+#include <QOpenGLFunctions>
 #include <QRectF>
 #include <QSaveFile>
 #include <QSignalSpy>
 #include <QStandardPaths>
+#include <QSurfaceFormat>
 #include <QSystemTrayIcon>
 #include <QtTest>
 #include <cmath>
@@ -270,7 +275,6 @@ private Q_SLOTS:
         QVERIFY(report.contains(QStringLiteral("Config:")));
         QVERIFY(report.contains(QStringLiteral("Telemetry:")));
         QVERIFY(report.contains(QStringLiteral("accumulationGain=")));
-        QVERIFY(report.contains(QStringLiteral("persistAccumulation=")));
         QVERIFY(report.contains(QStringLiteral("autoGustStrength=")));
         QVERIFY(report.contains(QStringLiteral("autoGustCooldownSec=")));
         QVERIFY(report.contains(QStringLiteral("autoGustDurationSec=")));
@@ -334,7 +338,7 @@ private Q_SLOTS:
         }
     }
 
-    void testTrayClearSavedSnowAction()
+    void testTrayClearSnowAction()
     {
         TrayController tray;
         QSystemTrayIcon *icon = tray.findChild<QSystemTrayIcon *>();
@@ -342,29 +346,18 @@ private Q_SLOTS:
         QMenu *rootMenu = icon->contextMenu();
         QVERIFY(rootMenu != nullptr);
 
-        const QList<QAction *> actions = rootMenu->actions();
         QAction *clearSnowAction = nullptr;
-        QAction *clearSavedAction = nullptr;
-        for (QAction *act : actions) {
+        for (QAction *act : rootMenu->actions()) {
             if (act->text() == QStringLiteral("Clear Accumulated Snow")) {
                 clearSnowAction = act;
-            } else if (act->text() == QStringLiteral("Clear Saved Snow")) {
-                clearSavedAction = act;
             }
+            QVERIFY(act->text() != QStringLiteral("Clear Saved Snow"));
         }
         QVERIFY(clearSnowAction != nullptr);
-        QVERIFY(clearSavedAction != nullptr);
-        const int clearIndex = actions.indexOf(clearSnowAction);
-        QVERIFY(clearIndex >= 0);
-        QCOMPARE(actions.indexOf(clearSavedAction), clearIndex + 1);
 
         QSignalSpy clearSpy(&tray, &TrayController::clearSnowRequested);
-        QSignalSpy clearSavedSpy(&tray, &TrayController::clearSavedSnowRequested);
         clearSnowAction->trigger();
         QCOMPARE(clearSpy.count(), 1);
-        QCOMPARE(clearSavedSpy.count(), 0);
-        clearSavedAction->trigger();
-        QCOMPARE(clearSavedSpy.count(), 1);
     }
 
     void testTrayClearError()
@@ -907,7 +900,7 @@ private Q_SLOTS:
         QVERIFY(!QFileInfo::exists(cacheBase + QStringLiteral("/linux-snow")));
     }
 
-    void testAccumulationPersistenceIsolation()
+    void testNoAccumulationFileWrittenOnStartOrExit()
     {
         const QString stateHome = qEnvironmentVariable("XDG_STATE_HOME");
         QVERIFY(!stateHome.isEmpty());
@@ -916,95 +909,13 @@ private Q_SLOTS:
         QDir().mkpath(dir);
         QFile::remove(path);
 
-        // Under LINUX_SNOW_TEST_ISOLATION the destructor must not write state.
         {
             AppController ctrl;
             ctrl.start(false, false, 0, QString(), false);
             QVERIFY(!ctrl.m_overlays.empty());
-            QVERIFY(!QFileInfo::exists(path));
         }
         QVERIFY2(!QFileInfo::exists(path),
-                 "AppController wrote accumulation state despite test isolation");
-
-        // A pre-existing state file must be ignored and never rewritten under isolation.
-        const QByteArray sentinel = QByteArrayLiteral(
-            R"({"schemaVersion":1,"monitors":[],"sentinel":"isolation"})");
-        {
-            QFile f(path);
-            QVERIFY(f.open(QIODevice::WriteOnly | QIODevice::Truncate));
-            f.write(sentinel);
-        }
-        {
-            AppController ctrl;
-            ctrl.start(false, false, 0, QString(), false);
-            QVERIFY(!ctrl.m_overlays.empty());
-        }
-        {
-            QFile f(path);
-            QVERIFY(f.open(QIODevice::ReadOnly));
-            QCOMPARE(f.readAll(), sentinel);
-        }
-        QFile::remove(path);
-    }
-
-    void testClearSavedSnow()
-    {
-        ScopedEnvVar isolationGuard("LINUX_SNOW_TEST_ISOLATION");
-        const QString stateHome = qEnvironmentVariable("XDG_STATE_HOME");
-        QVERIFY(!stateHome.isEmpty());
-        const QString stateDir = stateHome + QStringLiteral("/linux-snow");
-        const QString statePath = stateDir + QStringLiteral("/accumulation.json");
-        QVERIFY(QDir().mkpath(stateDir));
-        QFile::remove(statePath);
-        {
-            QFile file(statePath);
-            QVERIFY(file.open(QIODevice::WriteOnly | QIODevice::Truncate));
-            QVERIFY(file.write(R"({"schemaVersion":1,"monitors":[],"sentinel":"saved"})") > 0);
-        }
-        QVERIFY(QFileInfo::exists(statePath));
-
-        AppController ctrl;
-        ctrl.start(false, false, 0, QString(), false);
-        QVERIFY(!ctrl.m_overlays.empty());
-        OverlayWindow *overlay = ctrl.m_overlays.front().get();
-        QSystemTrayIcon *icon = ctrl.m_tray.findChild<QSystemTrayIcon *>();
-        QVERIFY(icon != nullptr);
-        QMenu *rootMenu = icon->contextMenu();
-        QVERIFY(rootMenu != nullptr);
-        QAction *clearSavedAction = nullptr;
-        for (QAction *act : rootMenu->actions()) {
-            if (act->text() == QStringLiteral("Clear Saved Snow")) {
-                clearSavedAction = act;
-                break;
-            }
-        }
-        QVERIFY(clearSavedAction != nullptr);
-
-        ctrl.m_persistedStateCache =
-            QJsonObject{{QStringLiteral("schemaVersion"), 1}};
-        overlay->simulation().consumeClearAccumRequested();
-        ctrl.m_accumulationSaveTimer.start(60000);
-        QVERIFY(ctrl.m_accumulationSaveTimer.isActive());
-
-        // Under LINUX_SNOW_TEST_ISOLATION the handler still clears live snow, clears the
-        // in-memory cache and stops the pending save, but leaves the file untouched.
-        clearSavedAction->trigger();
-        QVERIFY(!ctrl.m_accumulationSaveTimer.isActive());
-        QVERIFY(overlay->simulation().consumeClearAccumRequested());
-        QVERIFY(ctrl.m_persistedStateCache.isEmpty());
-        QVERIFY(QFileInfo::exists(statePath));
-        QVERIFY(!ctrl.m_effectivePaused);
-
-        // Temporarily lift isolation (XDG_STATE_HOME still points into the test temp tree)
-        // to exercise the real deletion path on the isolated state file.
-        qunsetenv("LINUX_SNOW_TEST_ISOLATION");
-        ctrl.m_accumulationSaveTimer.start(60000);
-        clearSavedAction->trigger();
-        qputenv("LINUX_SNOW_TEST_ISOLATION", "1");
-        QVERIFY(!QFileInfo::exists(statePath));
-        QVERIFY(!ctrl.m_accumulationSaveTimer.isActive());
-        QVERIFY(overlay->simulation().consumeClearAccumRequested());
-        QVERIFY(!ctrl.m_effectivePaused);
+                 "AppController must not write accumulation.json");
     }
 
     void testRealConfigMtimeUntouchedByIsolation()
@@ -1028,6 +939,102 @@ private Q_SLOTS:
         } else {
             QVERIFY(!afterInfo.exists());
         }
+    }
+
+    void testGpuComputeMinimizedWindowRestoresSnow()
+    {
+        QSurfaceFormat fmt;
+        fmt.setVersion(4, 3);
+        fmt.setProfile(QSurfaceFormat::CoreProfile);
+        fmt.setRenderableType(QSurfaceFormat::OpenGL);
+        QOpenGLContext ctx;
+        ctx.setFormat(fmt);
+        const bool reqCompute = qEnvironmentVariableIsSet("LINUX_SNOW_REQUIRE_COMPUTE");
+        if (!ctx.create() || ctx.format().majorVersion() < 4 ||
+            (ctx.format().majorVersion() == 4 && ctx.format().minorVersion() < 3)) {
+            if (reqCompute) QFAIL("GL 4.3 context unavailable under LINUX_SNOW_REQUIRE_COMPUTE");
+            QSKIP("GL 4.3 context unavailable");
+        }
+        QOffscreenSurface surface;
+        surface.setFormat(ctx.format());
+        surface.create();
+        if (!surface.isValid() || !ctx.makeCurrent(&surface)) {
+            if (reqCompute) QFAIL("Failed to make GL 4.3 context current");
+            QSKIP("Failed to make GL 4.3 context current");
+        }
+
+        QOpenGLFunctions *f = ctx.functions();
+        GLuint quadVbo = 0, instanceVbo = 0, snowVao = 0, heightTex = 0;
+        f->glGenBuffers(1, &quadVbo);
+        f->glGenBuffers(1, &instanceVbo);
+        const float quad[12] = {0, 0, 1, 0, 1, 1, 0, 0, 1, 1, 0, 1};
+        f->glBindBuffer(GL_ARRAY_BUFFER, quadVbo);
+        f->glBufferData(GL_ARRAY_BUFFER, sizeof(quad), quad, GL_STATIC_DRAW);
+        f->glBindBuffer(GL_ARRAY_BUFFER, 0);
+
+        GpuComputeBackend backend;
+        QVERIFY(backend.initialize(quadVbo));
+
+        SnowConfig cfg;
+        cfg.computeShaderEnabled = true;
+        cfg.windowSnowEnabled = true;
+        cfg.meltRate = 0.0f;
+        cfg.windStrength = 0.0f;
+        cfg.autoGustsEnabled = false;
+        cfg.accumulationHeightLimit = 24.0f;
+        cfg.windowPileHeightLimit = 18.0f;
+
+        SnowSimulation sim;
+        sim.resize(QRectF(0.0, 0.0, 1280.0, 720.0));
+        sim.applyConfig(cfg);
+        sim.setComputeMode(true);
+
+        WindowSurfaceInfo win;
+        win.id = QStringLiteral("gpu-min-win");
+        win.rect = QRectF(200.0, 200.0, 600.0, 320.0);
+        win.stackingOrder = 1;
+        sim.setWindowsGlobal({win});
+        QCOMPARE(static_cast<int>(sim.surfaces().size()), 2);
+
+        int heightTexWidth = 0;
+        size_t instanceCap = 0;
+        GlobalSleighState sleigh;
+        auto noopAccum = [](int) {};
+        auto noopSnow = [](int, GLuint, float, float) {};
+        QVERIFY(backend.stepAndDraw(1.0f / 60.0f, 1, false, 1280.0f, 720.0f, cfg, sleigh, sim,
+                                    heightTex, heightTexWidth, instanceVbo, instanceCap, snowVao,
+                                    noopAccum, noopSnow));
+
+        // Read back initial GPU snow on the window row.
+        backend.readbackHeights(sim);
+        double beforeMass = 0.0;
+        for (float h : sim.surfaces()[1].heights) beforeMass += h;
+        QVERIFY2(beforeMass > 10.0, qPrintable(QStringLiteral("beforeMass=%1").arg(beforeMass)));
+
+        // Minimize window -> GPU caches its live heights before row 1 is cleared.
+        sim.setWindowsGlobal({});
+        QCOMPARE(static_cast<int>(sim.surfaces().size()), 1);
+        QVERIFY(backend.stepAndDraw(1.0f / 60.0f, 1, false, 1280.0f, 720.0f, cfg, sleigh, sim,
+                                    heightTex, heightTexWidth, instanceVbo, instanceCap, snowVao,
+                                    noopAccum, noopSnow));
+
+        // Un-minimize window -> GPU restores cached snow onto row 1.
+        sim.setWindowsGlobal({win});
+        QCOMPARE(static_cast<int>(sim.surfaces().size()), 2);
+        QVERIFY(backend.stepAndDraw(1.0f / 60.0f, 1, false, 1280.0f, 720.0f, cfg, sleigh, sim,
+                                    heightTex, heightTexWidth, instanceVbo, instanceCap, snowVao,
+                                    noopAccum, noopSnow));
+        backend.readbackHeights(sim);
+        double afterMass = 0.0;
+        for (float h : sim.surfaces()[1].heights) afterMass += h;
+        QVERIFY2(std::abs(afterMass - beforeMass) <= 5.0,
+                 qPrintable(QStringLiteral("before=%1 after=%2").arg(beforeMass).arg(afterMass)));
+
+        backend.destroy();
+        if (heightTex) f->glDeleteTextures(1, &heightTex);
+        f->glDeleteBuffers(1, &instanceVbo);
+        f->glDeleteBuffers(1, &quadVbo);
+        ctx.doneCurrent();
     }
 };
 

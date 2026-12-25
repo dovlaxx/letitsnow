@@ -71,6 +71,15 @@ private:
         float unclippedWidth = 0.0f;
     };
 
+    struct HiddenGpuWindowRow {
+        QString id;
+        int bins = 0;
+        int clipBinOffset = 0;
+        float unclippedWidth = 0.0f;
+        std::vector<float> heights;
+    };
+    static constexpr size_t kMaxHiddenGpuRows = 64;
+
     static std::unique_ptr<CachedShaderProgram> compileComputeProgram(const char *compRes);
     void setUniformValueUint(CachedShaderProgram &program, const char *name, GLuint value);
     void syncSurfaceBuffers(bool forceClearAccum,
@@ -149,4 +158,5 @@ private:
     std::vector<float> m_avalancheHeightsScratch;
     std::vector<float> m_clipHeightScratch;
     std::vector<uint32_t> m_clipDepositScratch;
+    std::vector<HiddenGpuWindowRow> m_hiddenGpuRows;
 };
